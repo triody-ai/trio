@@ -53,10 +53,10 @@ def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> P
 ```
 inputs    mic, cam
 perceive  stride 16000                              <- mic, cam        -> perceive.tokens
-cesium      autoregressive                            <- perceive.tokens -> cesium.text, cesium.hidden
-speech    autoregressive                            <- cesium.hidden     -> speech.s3
+omni      autoregressive                            <- perceive.tokens -> omni.text, omni.hidden
+speech    autoregressive                            <- omni.hidden     -> speech.s3
 flow      stride 25, lookback 72                    <- speech.s3       -> flow.pcm
-outputs   cesium.text, flow.pcm
+outputs   omni.text, flow.pcm
 ```
 
 ## 要改的数据，五条
@@ -106,7 +106,7 @@ MiniCPM-o 的 `pcm` 不给时钟，它的截止日全部从 `mic` 继承。Perso
 
 ### 3. 读流的自回归节点：取一个元素，采到停，等下一个
 
-今天读页的自回归节点是 talker 的规则：每步读一页、采一个。MiniCPM-o 的 `cesium`
+今天读页的自回归节点是 talker 的规则：每步读一页、采一个。MiniCPM-o 的 `omni`
 一拍要读一个 74 页的元素整个铺进去，然后采样到这一拍的结束符，然后等下一拍；
 `speech` 是读一页 hidden，采若干 S3 token 到边界。
 
@@ -119,7 +119,7 @@ stepper 声明每个元素只采一个。`Reading { warmup, consumed }` 里 `con
 变成「元素数加当前元素是否说完」，`runnable` 里「需要下一页或输入已关」那一行变成
 「说完了就需要下一个元素，没说完就继续采」。
 
-第一个使用者：MiniCPM-o 的 `cesium` 和 `speech`。
+第一个使用者：MiniCPM-o 的 `omni` 和 `speech`。
 
 ### 4. 自回归节点的 lookback：有界 KV
 
@@ -140,7 +140,7 @@ stepper 的事：Moshi 环形缓冲、位置继续数；MiniCPM-o 官方 demo �
 
 ### 5. 读页的节点也能截断
 
-`rewindable` 今天拒绝读页的节点。MiniCPM-o 的 `response.cancel` 恰好要截断 `cesium.text`：
+`rewindable` 今天拒绝读页的节点。MiniCPM-o 的 `response.cancel` 恰好要截断 `omni.text`：
 丢掉那个位置之后采样的 token，`speech`、`flow` 随之回滚。它读过的页还在输入流的
 lookback 里，所以回到元素中间也成立。放开这一条，`cancel` 就是已有的 `truncate`，
 不写新代码。SGLang-Omni 为同一件事写了「丢掉没发的音频、约一秒后 `response.done`、
@@ -246,7 +246,7 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 
 - `mimi_enc`、`moshi`、`mimi_dec`：transformers 自带 Moshi 和 Mimi，tiny 随机 config，
   token 和波形一致。
-- `perceive`、`cesium`、`speech`：MiniCPM-o 的 `trust_remote_code` 建模文件，一拍的
+- `perceive`、`omni`、`speech`：MiniCPM-o 的 `trust_remote_code` 建模文件，一拍的
   「视觉 → 音频 → 输出」顺序和 `[listen]` 都在里面，照着铺，token 一致。
 - `flow`：CosyVoice2 参考实现，固定噪声，波形一致。
 - `sched.rs`，CPU：
