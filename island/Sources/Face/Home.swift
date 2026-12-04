@@ -1,8 +1,8 @@
 import Sessions
 import SwiftUI
 
-/// taco's window after the first run: what taco is doing and has done, where its jobs go, and its
-/// settings.  The notch is taco; this is where it is looked at from a chair.
+/// taco's window after the first run: a page for each thing taco does, and one for how it looks
+/// and behaves.  The notch is taco; this is where it is looked at from a chair.
 struct Home: View {
     @ObservedObject var setup: Setup
 
@@ -15,9 +15,9 @@ struct Home: View {
             ScrollView {
                 Group {
                     switch setup.room {
-                    case .home: Today(setup: setup)
-                    case .jobs: Jobs(setup: setup)
-                    case .projects: Projects(setup: setup)
+                    case .voice: VoicePage(setup: setup)
+                    case .jobs: JobsPage(setup: setup)
+                    case .ahead: AheadPage(setup: setup)
                     case .settings: SettingsPage(setup: setup)
                     }
                 }
@@ -109,9 +109,9 @@ private struct Side: View {
         static func glyph(_ room: Room) -> [String] {
             let rows: String
             switch room {
-            case .home: rows = "0011100 0100010 1000001 1000001 1000001 0100010 0011100"
+            case .voice: rows = "0011100 0100010 1000001 1000001 1000001 0100010 0011100"
             case .jobs: rows = "1111111 0000000 1111111 0000000 1111111 0000000 1111111"
-            case .projects: rows = "1111100 1000010 1011001 1000001 1011101 1000001 1111111"
+            case .ahead: rows = "1110000 0100000 0100000 0101011 0100000 0100000 1110000"
             case .settings: rows = "0001000 0111110 0110110 1101011 0110110 0111110 0001000"
             }
             return rows.split(separator: " ").map(String.init)
@@ -128,7 +128,6 @@ enum Hearing {
         case .asleep: "ASLEEP"
         case .off: "OFF"
         case .unset: "NO VOICE"
-        case .sealed: "KEY LOCKED"
         case .deaf: "NO MICROPHONE"
         case .barred: "KEY REFUSED"
         case .unpaid: "OUT OF CREDIT"
@@ -139,17 +138,17 @@ enum Hearing {
         switch silence {
         case nil: Ink.accent
         case .dialling, .asleep, .off, .unset: Ink.ink3
-        case .deaf, .barred, .sealed, .unpaid: Ink.seal
+        case .deaf, .barred, .unpaid: Ink.seal
         }
     }
 }
 
-// MARK: Home
+// MARK: Voice
 
-/// The first page: taco itself, how it stands and the switch for it, what to say to it, and what
-/// it has at work.
-private struct Today: View {
+/// taco's voice: how it stands and the switch for it, then the little it needs to hear and speak.
+private struct VoicePage: View, Settings {
     @ObservedObject var setup: Setup
+    @State private var key = ""
 
     private var on: Bool { setup.silence == nil || setup.silence == .dialling }
 
@@ -160,18 +159,22 @@ private struct Today: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(headline).font(Ink.text(26, .semibold)).foregroundStyle(Ink.ink)
                         .id(headline).transition(.opacity)
-                    Text(sentence).font(Ink.text(13.5)).foregroundStyle(Ink.ink2).lineSpacing(4)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-                    HStack(spacing: 14) {
-                        Button(on ? "Turn Off" : setup.silence == .asleep ? "Wake" : "Turn On") { setup.wish(.turn(!on)) }
-                            .buttonStyle(Pill(filled: !on))
-                        if setup.silence == .unpaid {
-                            Button("Top Up") { setup.wish(.site(.moss)) }.buttonStyle(Quiet())
-                        } else {
-                            Text("or click the ring in the notch").font(Ink.text(11.5)).foregroundStyle(Ink.ink3)
-                        }
+                    if let hint {
+                        Text(hint).font(Ink.text(13)).foregroundStyle(Ink.ink2)
+                            .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                            .id(hint).transition(.opacity)
                     }
-                    .padding(.top, 18)
+                    // With no key there is nothing to turn on: the one thing to do is below.
+                    if setup.silence != .unset {
+                        HStack(spacing: 14) {
+                            Button(on ? "Turn Off" : setup.silence == .asleep ? "Wake" : "Turn On") { setup.wish(.turn(!on)) }
+                                .buttonStyle(Pill(filled: !on))
+                            if setup.silence == .unpaid {
+                                Button("Top Up") { setup.wish(.site(.moss)) }.buttonStyle(Quiet())
+                            }
+                        }
+                        .padding(.top, 18)
+                    }
                     let bars = setup.health.bars(setup.silence)
                     if bars != .none {
                         // The model's line, as well as it can be known from here: how quickly it
@@ -187,49 +190,51 @@ private struct Today: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.bottom, 34)
+            .padding(.bottom, 36)
 
-            Heading("Try saying")
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(examples, id: \.self) { example in
-                    HStack(spacing: 12) {
-                        Text("\u{201C}\(example)\u{201D}").font(Ink.text(13.5)).foregroundStyle(Ink.ink)
-                        Spacer()
+            Heading("Setup")
+            VStack(spacing: 0) {
+                row("MOSS-Live", moss.0, moss.1) {
+                    switch setup.standing[.voice] {
+                    case .met: Button("Remove") { setup.wish(.forget) }.buttonStyle(Key(filled: false))
+                    case .asking: EmptyView()
+                    default: Button("Get a Key") { setup.wish(.site(.moss)) }.buttonStyle(Quiet())
                     }
-                    .padding(.horizontal, 16).frame(height: 40)
-                    .background(Tile())
                 }
-                Text("Say more to change the job before it goes. Tab sends it, Esc drops it.")
-                    .font(Ink.text(11.5)).foregroundStyle(Ink.ink3).padding(.top, 4)
-            }
-            .padding(.bottom, 32)
-
-            Heading("At work")
-            let working = setup.jobs.filter { $0.phase != .idle && $0.phase != .done }
-            if working.isEmpty {
-                Empty(words: "Nothing is at work. Whatever taco hands to Claude Code shows here while it is being done.")
-            } else {
-                VStack(spacing: 6) {
-                    ForEach(working) { row in JobRow(row: row, open: { setup.wish(.open(row)) }, terminal: { setup.wish(.terminal(row)) }) }
+                if setup.standing[.voice] != .met, setup.standing[.voice] != .asking {
+                    KeyField(prompt: "MOSS API key", key: $key) { setup.wish(.key($0)) }
+                }
+                line
+                row("Microphone", microphone.0, microphone.1) {
+                    if setup.standing[.microphone] != .met {
+                        Button(setup.standing[.microphone] == .unmet ? "Allow" : "Open Settings") { setup.wish(.microphone) }
+                            .buttonStyle(Key(filled: false))
+                    }
+                }
+                line
+                row("Sleep after", asleep.0, asleep.1) {
+                    if case .refused = setup.wake {
+                        Button("Open Settings") { setup.wish(.wake) }.buttonStyle(Key(filled: false))
+                    } else if setup.wake != .absent {
+                        Dial(values: Self.naps, chosen: setup.sleep, label: Self.nap) { setup.wish(.sleep($0)) }
+                    }
                 }
             }
-
-            HStack(spacing: 10) {
-                Figure(number: setup.jobs.count, label: "JOBS HANDED OVER")
-                Figure(number: setup.jobs.filter { $0.phase == .done || $0.phase == .idle }.count, label: "FINISHED")
-                Figure(number: setup.jobs.map(\.used).reduce(0, +), label: "TOOLS USED")
-            }
-            .padding(.top, 32)
+            .background(Tile())
         }
         .animation(.easeOut(duration: 0.2), value: setup.silence)
+        .animation(.easeOut(duration: 0.18), value: setup.standing)
+        .onChange(of: setup.standing[.voice]) { _, now in
+            if now == .met { key = "" }
+        }
     }
 
     private var health: (String, Color) {
         switch setup.health.bars(setup.silence) {
         case .lit(0): ("MOSS-LIVE  \u{00B7}  \(Hearing.word(setup.silence))", Ink.seal)
         case .lit(let n): ("MOSS-LIVE  \u{00B7}  \(setup.health.ping ?? 0) MS  \u{00B7}  \(n == 3 ? "QUICK" : n == 2 ? "SLOW" : "VERY SLOW")", n == 3 ? Ink.ink3 : Ink.ink2)
-        case .sweep(true): ("MOSS-LIVE  \u{00B7}  THE LINE DROPPED, CALLING AGAIN", Ink.seal)
-        case .sweep(false): ("MOSS-LIVE  \u{00B7}  CALLING", Ink.ink3)
+        case .sweep(true): ("MOSS-LIVE  \u{00B7}  RECONNECTING", Ink.seal)
+        case .sweep(false): ("MOSS-LIVE  \u{00B7}  CONNECTING", Ink.ink3)
         case .none: ("", Ink.ink3)
         }
     }
@@ -237,54 +242,137 @@ private struct Today: View {
     private var headline: String {
         switch setup.silence {
         case nil: "Listening"
-        case .dialling: "Calling MOSS-Live\u{2026}"
-        case .asleep: "taco is asleep"
-        case .off: "taco is off"
-        case .unset: "taco has no voice yet"
-        case .sealed: "taco can\u{2019}t reach its key"
-        case .deaf: "taco can\u{2019}t hear"
-        case .barred: "MOSS-Live refused the key"
-        case .unpaid: "MOSS-Live is out of credit"
+        case .dialling: "Connecting\u{2026}"
+        case .asleep: "Asleep"
+        case .off: "Off"
+        case .unset: "No voice yet"
+        case .deaf: "Can\u{2019}t hear"
+        case .barred: "Key refused"
+        case .unpaid: "Out of credit"
         }
     }
 
-    private var sentence: String {
+    /// The one thing to do, where there is one.
+    private var hint: String? {
         switch setup.silence {
-        case nil: "Say what you want done. What taco can\u{2019}t do itself, it hands to Claude Code, and tells you what came of it."
-        case .dialling: "The microphone opens as soon as the line does."
-        case .asleep: "Nobody spoke to it for a while, so it hung up. It listens on this Mac for \u{201C}taco taco\u{201D} alone, and nothing it hears leaves your Mac. Say it, or click the ring in the notch, and it wakes."
-        case .off: "The microphone is closed: nothing is heard, and nothing is sent. Your sessions still show in the notch."
-        case .unset: "Add a MOSS-Live key in Settings, and taco can hear and speak."
-        case .sealed: "Your MOSS-Live key is in the keychain, and macOS asks again whether taco may read it each time taco is updated. Turn taco on and choose Always Allow."
-        case .deaf: "Allow the microphone in Settings."
-        case .barred: "Put another key in Settings."
-        case .unpaid: "The key is good, and the account it belongs to has nothing left to spend. Top it up on the MOSS platform, then turn taco on."
+        case .asleep: "Say \u{201C}taco taco\u{201D} to wake it."
+        case .unset: "Add a MOSS-Live key below."
+        case .deaf: "Allow the microphone below."
+        case .barred: "Try another key below."
+        case .unpaid: "Top up your MOSS account, then turn it on."
+        default: nil
         }
     }
 
-    private var examples: [String] {
-        let place = setup.place ?? "cesium"
-        return ["The tests in \(place) are failing. Take a look.", "查一下南昌和上海今天的天气", "把今天产品会的笔记整理成纪要"]
+    /// How long taco waits, with nothing said to it, before it sleeps; nil for never.
+    static let naps: [Double?] = [60, 180, 300, 600, 1800, nil]
+
+    static func nap(_ seconds: Double?) -> String {
+        seconds.map { "\(Int($0) / 60) MIN" } ?? "NEVER"
+    }
+
+    private var moss: (String?, Color) {
+        switch setup.standing[.voice] {
+        case .met: ("Key saved", Ink.ink3)
+        case .asking: ("Checking\u{2026}", Ink.ink3)
+        case .refused(let why): (why, Ink.seal)
+        default: (nil, Ink.ink3)
+        }
+    }
+
+    private var microphone: (String?, Color) {
+        switch setup.standing[.microphone] {
+        case .met: ("Allowed", Ink.ink3)
+        case .refused(let why): (why, Ink.seal)
+        default: (nil, Ink.ink3)
+        }
+    }
+
+    private var asleep: (String?, Color) {
+        switch setup.wake {
+        case .refused(let why): (why, Ink.seal)
+        case .absent: ("This Mac can\u{2019}t listen for \u{201C}taco taco\u{201D}, so taco stays awake.", Ink.ink3)
+        default: ("Wakes on \u{201C}taco taco\u{201D}", Ink.ink3)
+        }
     }
 }
 
 // MARK: Jobs
 
-/// Every job taco handed over, newest first: what it was, where, how it stands, and what Claude
-/// Code said at the end.  A click is being there.
-private struct Jobs: View {
+/// What taco handed to Claude Code, newest first, then where jobs go and how taco reaches
+/// Claude Code.  A click on a job is being there.
+private struct JobsPage: View, Settings {
     @ObservedObject var setup: Setup
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Title("Jobs", "Everything taco has handed to Claude Code. Click one to read it.")
+            Title("Jobs")
             if setup.jobs.isEmpty {
-                Empty(words: "No jobs yet. Say what you want done, and send it with Tab.")
+                Empty(words: "Nothing handed over yet.")
             } else {
                 VStack(spacing: 6) {
                     ForEach(setup.jobs) { row in JobRow(row: row, full: true, open: { setup.wish(.open(row)) }, terminal: { setup.wish(.terminal(row)) }) }
                 }
             }
+
+            if !setup.projects.isEmpty {
+                Heading("Projects").padding(.top, 32)
+                VStack(spacing: 6) {
+                    ForEach(setup.projects, id: \.self) { folder in
+                        Project(folder: folder, usual: folder == setup.usual) { setup.wish(.usual(folder)) }
+                    }
+                }
+            }
+
+            Heading("Claude Code").padding(.top, 32)
+            VStack(spacing: 0) {
+                row("Every session in the notch", claude.0, claude.1) {
+                    switch setup.standing[.claude] {
+                    case .absent: Button("Get Claude Code") { setup.wish(.site(.claude)) }.buttonStyle(Key(filled: false))
+                    case .asking: EmptyView()
+                    default: flip(setup.standing[.claude] == .met) { .claude($0) }
+                    }
+                }
+            }
+            .background(Tile())
+        }
+        .animation(.easeOut(duration: 0.18), value: setup.standing)
+    }
+
+    private var claude: (String?, Color) {
+        switch setup.standing[.claude] {
+        case .met: (nil, Ink.ink3)
+        case .asking: ("Connecting\u{2026}", Ink.ink3)
+        case .refused(let why): (why, Ink.seal)
+        case .absent: ("Claude Code isn\u{2019}t on this Mac", Ink.ink3)
+        default: ("Off: only the sessions taco starts show", Ink.ink3)
+        }
+    }
+
+    private struct Project: View {
+        let folder: String
+        let usual: Bool
+        let choose: () -> Void
+        @State private var hovered = false
+
+        var body: some View {
+            HStack(spacing: 14) {
+                Pixels(rows: ["1111100", "1000010", "1011001", "1000001", "1011101", "1000001", "1111111"], palette: ["1": usual ? Ink.accent : Ink.ink3], cell: 1.5)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text((folder as NSString).lastPathComponent).font(Ink.text(13.5, .medium)).foregroundStyle(Ink.ink)
+                    Text((folder as NSString).abbreviatingWithTildeInPath).font(Ink.mono(10.5)).foregroundStyle(Ink.ink3).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 12)
+                if usual {
+                    Text("DEFAULT").font(Ink.label()).tracking(1.2).foregroundStyle(Ink.accent)
+                } else if hovered {
+                    Button("Make Default", action: choose).buttonStyle(Key(filled: false)).transition(.opacity)
+                }
+            }
+            .padding(.horizontal, 16).frame(height: 56)
+            .background(Tile(lit: hovered))
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
         }
     }
 }
@@ -356,115 +444,129 @@ private struct JobRow: View {
     }
 }
 
-// MARK: Projects
+// MARK: Write Ahead
 
-/// Where jobs go: the folders Claude Code has worked in and trusts, and the one a job that names
-/// none goes to.
-private struct Projects: View {
+/// Writing ahead, a page of its own: the switch and where it is working, how today went, and
+/// the two things it needs.
+private struct AheadPage: View, Settings {
     @ObservedObject var setup: Setup
+    @State private var key = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Title("Projects", "Where taco sends jobs: the folders Claude Code has worked in and trusts. Say a project\u{2019}s name, and the job goes there.")
-            if setup.projects.isEmpty {
-                Empty(words: "Claude Code hasn\u{2019}t worked in a folder yet. Run claude in a project once, and it shows here.")
-            } else {
-                VStack(spacing: 6) {
-                    ForEach(setup.projects, id: \.self) { folder in
-                        Project(folder: folder, usual: folder == setup.usual) { setup.wish(.usual(folder)) }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Write Ahead").font(Ink.text(26, .semibold)).foregroundStyle(Ink.ink)
+                Text("PREVIEW").font(Ink.label(8.5)).tracking(1.3).foregroundStyle(Ink.accent)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Capsule().strokeBorder(Ink.accent.opacity(0.5), lineWidth: 1))
+            }
+            .padding(.bottom, 10)
+            HStack(spacing: 7) {
+                Text("Grey text after your caret.").foregroundStyle(Ink.ink2)
+                Keycap(name: "tab")
+                Text("takes it,").foregroundStyle(Ink.ink2)
+                Keycap(name: "esc")
+                Text("drops it.").foregroundStyle(Ink.ink2)
+            }
+            .font(Ink.text(13))
+            .padding(.bottom, 28)
+
+            HStack(alignment: .center, spacing: 16) {
+                Circle().fill(state.1).frame(width: 8, height: 8)
+                    .phaseAnimator([1.0, 0.25]) { dot, phase in dot.opacity(setup.lately.predicting ? phase : 1) } animation: { _ in .easeInOut(duration: 0.42) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(state.0).font(Ink.text(15, .semibold)).foregroundStyle(Ink.ink)
+                        .contentTransition(.opacity)
+                    if let place = state.2 {
+                        Text(place).font(Ink.text(12)).foregroundStyle(Ink.ink3)
                     }
                 }
-                Text("A job that names no project, like the weather, goes to the default: the project the last job went to, until you choose one.")
-                    .font(Ink.text(11.5)).foregroundStyle(Ink.ink3).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 14)
+                Spacer(minLength: 12)
+                flip(setup.ahead) { .ahead($0) }
             }
+            .padding(.horizontal, 18).frame(minHeight: 64)
+            .background(Tile())
+            .padding(.bottom, 10)
+
+            HStack(spacing: 10) {
+                Figure(number: setup.lately.offered, label: "OFFERED TODAY")
+                Figure(number: setup.lately.taken, label: "TAKEN")
+                Figure(number: typical, label: "TYPICAL MS")
+            }
+            .padding(.bottom, 32)
+
+            Heading("Setup")
+            VStack(spacing: 0) {
+                row("Accessibility", sight.0, sight.1) {
+                    if setup.sight != .met { Button("Allow") { setup.wish(.sight) }.buttonStyle(Key(filled: false)) }
+                }
+                line
+                row("DeepSeek", pen.0, pen.1) {
+                    if setup.pen != .met, setup.pen != .asking {
+                        Button("Get a Key") { setup.wish(.site(.deepseek)) }.buttonStyle(Quiet())
+                    }
+                }
+                if setup.pen != .met, setup.pen != .asking {
+                    KeyField(prompt: "DeepSeek API key", key: $key) { setup.wish(.pen($0)) }
+                }
+            }
+            .background(Tile())
+
+            Text("Each time, the text around your caret and what you read, copied and sent in the last half hour go to DeepSeek. Passwords, terminals and code editors are skipped.")
+                .font(Ink.text(11.5)).foregroundStyle(Ink.wash3).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 14).padding(.horizontal, 4)
+        }
+        .animation(.easeOut(duration: 0.18), value: setup.pen)
+        .animation(.easeOut(duration: 0.18), value: setup.sight)
+        .animation(.easeOut(duration: 0.18), value: state.0)
+    }
+
+    /// Where it stands: a word, its colour, and where, if anywhere.
+    private var state: (String, Color, String?) {
+        let lately = setup.lately
+        guard setup.ahead else { return ("Off", Ink.ink3, nil) }
+        guard setup.sight == .met else { return ("Needs Accessibility", Ink.seal, nil) }
+        guard setup.pen == .met else { return ("Needs a DeepSeek key", Ink.seal, nil) }
+        guard let app = lately.app else { return ("On", Ink.accent, nil) }
+        if lately.predicting { return ("Predicting\u{2026}", Ink.accent, "In \(app)") }
+        return lately.field ? ("On", Ink.accent, "Writing in \(app)") : ("On", Ink.accent, "In \(app), no caret to write after")
+    }
+
+    /// How long the model took, the middle of today's times.
+    private var typical: Int {
+        let took = setup.lately.took.sorted()
+        return took.isEmpty ? 0 : Int(took[took.count / 2] * 1000)
+    }
+
+    private var sight: (String?, Color) {
+        switch setup.sight {
+        case .met: ("Allowed", Ink.ink3)
+        case .refused(let why): (why, Ink.seal)
+        default: ("Privacy & Security \u{203A} Accessibility", Ink.seal)
         }
     }
 
-    private struct Project: View {
-        let folder: String
-        let usual: Bool
-        let choose: () -> Void
-        @State private var hovered = false
-
-        var body: some View {
-            HStack(spacing: 14) {
-                Pixels(rows: ["1111100", "1000010", "1011001", "1000001", "1011101", "1000001", "1111111"], palette: ["1": usual ? Ink.accent : Ink.ink3], cell: 1.5)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text((folder as NSString).lastPathComponent).font(Ink.text(13.5, .medium)).foregroundStyle(Ink.ink)
-                    Text((folder as NSString).abbreviatingWithTildeInPath).font(Ink.mono(10.5)).foregroundStyle(Ink.ink3).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 12)
-                if usual {
-                    Text("DEFAULT").font(Ink.label()).tracking(1.2).foregroundStyle(Ink.accent)
-                } else if hovered {
-                    Button("Make Default", action: choose).buttonStyle(Key(filled: false)).transition(.opacity)
-                }
-            }
-            .padding(.horizontal, 16).frame(height: 56)
-            .background(Tile(lit: hovered))
-            .onHover { hovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovered)
+    private var pen: (String?, Color) {
+        switch setup.pen {
+        case .met: ("Key saved \u{00B7} deepseek-flash", Ink.ink3)
+        case .asking: ("Checking\u{2026}", Ink.ink3)
+        case .refused(let why): (why, Ink.seal)
+        default: (nil, Ink.ink3)
         }
     }
 }
 
 // MARK: Settings
 
-/// Each thing taco needs, how it stands, and the one thing to do about it; and how it behaves.
-private struct SettingsPage: View {
+/// How taco looks and behaves, whatever it is doing.
+private struct SettingsPage: View, Settings {
     @ObservedObject var setup: Setup
-    @State private var key = ""
-    @State private var typing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Title("Settings", "What taco needs from this Mac, and how it behaves.")
-            Heading("Needs")
+            Title("Settings")
             VStack(spacing: 0) {
-                row("Voice", voice.0, voice.1) {
-                    switch setup.standing[.voice] {
-                    case .met: Button("Remove Key") { setup.wish(.forget) }.buttonStyle(Key(filled: false))
-                    case .asking: EmptyView()
-                    default: Button(typing ? "Cancel" : "Add Key\u{2026}") { typing.toggle() }.buttonStyle(Key(filled: false))
-                    }
-                }
-                if typing, setup.standing[.voice] != .met {
-                    HStack(spacing: 8) {
-                        SecureField("", text: $key, prompt: Text("MOSS API key").foregroundStyle(Ink.wash3))
-                            .textFieldStyle(.plain).font(Ink.mono(12)).foregroundStyle(Ink.ink)
-                            .padding(.horizontal, 10).frame(height: 28)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Ink.wash1.opacity(0.7)))
-                            .onSubmit(save)
-                        Button("Save", action: save).buttonStyle(Key(filled: false))
-                            .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Get a Key") { setup.wish(.site(.moss)) }.buttonStyle(Quiet())
-                    }
-                    .padding(.horizontal, 16).padding(.bottom, 14)
-                    .transition(.opacity)
-                }
-                line
-                row("Microphone", microphone.0, microphone.1) {
-                    if setup.standing[.microphone] != .met {
-                        Button(setup.standing[.microphone] == .unmet ? "Allow" : "Open System Settings") { setup.wish(.microphone) }
-                            .buttonStyle(Key(filled: false))
-                    }
-                }
-                line
-                row("Claude Code", claude.0, claude.1) {
-                    switch setup.standing[.claude] {
-                    case .absent: Button("Get Claude Code") { setup.wish(.site(.claude)) }.buttonStyle(Key(filled: false))
-                    case .asking: EmptyView()
-                    default: flip(setup.standing[.claude] == .met) { .claude($0) }
-                    }
-                }
-            }
-            .background(Tile())
-            .padding(.bottom, 28)
-
-            Heading("Behaviour")
-            VStack(spacing: 0) {
-                row("Colour", "The ring, and everything that is taco\u{2019}s. What needs you is red either way.", Ink.ink3) {
+                row("Colour", nil) {
                     HStack(spacing: 6) {
                         ForEach(Theme.allCases, id: \.self) { theme in
                             Swatch(theme: theme, chosen: setup.theme == theme) { setup.wish(.theme(theme)) }
@@ -473,110 +575,86 @@ private struct SettingsPage: View {
                 }
                 line
                 if let login = setup.login {
-                    row("Open at login", "taco is in the notch when your Mac starts", Ink.ink3) { flip(login) { .login($0) } }
+                    row("Open at login", nil) { flip(login) { .login($0) } }
                     line
                 }
-                row("Sounds", "A note when a job is ready to hear, and when a session asks", Ink.ink3) { flip(setup.sounds) { .sounds($0) } }
+                row("Sounds", "When a job is ready, and when a session asks") { flip(setup.sounds) { .sounds($0) } }
                 line
-                row("In the notch", "Hover, and the newest sessions show; the rest fold under them. One that asks for you always shows.", Ink.ink3) {
+                row("Sessions in the notch", "One that asks for you always shows") {
                     Dial(values: Array(1...Scene.most), chosen: setup.shown, label: { "\($0)" }) { setup.wish(.shown($0)) }
                 }
                 line
-                row("Sleep", asleep.0, asleep.1) {
-                    if case .refused = setup.wake {
-                        Button("Open System Settings") { setup.wish(.wake) }.buttonStyle(Key(filled: false))
-                    } else if setup.wake != .absent {
-                        Dial(values: Self.naps, chosen: setup.sleep, label: Self.nap) { setup.wish(.sleep($0)) }
-                    }
-                }
-                line
-                row("Keys", "While the notch offers something, Tab sends it and Esc drops it, whatever app you\u{2019}re in. On a job that is done, Tab has taco tell you, and Tab held shows you too. The rest of the time they\u{2019}re your apps\u{2019}.", Ink.ink3) {
-                    HStack(spacing: 5) { Keycap(name: "tab"); Keycap(name: "esc") }
-                }
-                line
-                row("Log", "What taco heard, said and did, in ~/Library/Logs/taco.log", Ink.ink3) {
+                row("Log", "~/Library/Logs/taco.log") {
                     Button("Show") { setup.wish(.log) }.buttonStyle(Key(filled: false))
                 }
             }
             .background(Tile())
         }
-        .animation(.easeOut(duration: 0.18), value: typing)
-        .animation(.easeOut(duration: 0.18), value: setup.standing)
-        .onChange(of: setup.standing[.voice]) { _, now in
-            if now == .met { (typing, key) = (false, "") }
-        }
-    }
-
-    /// How long taco waits, with nothing said to it, before it sleeps; nil for never.
-    static let naps: [Double?] = [60, 180, 300, 600, 1800, nil]
-
-    static func nap(_ seconds: Double?) -> String {
-        seconds.map { "\(Int($0) / 60) MIN" } ?? "NEVER"
-    }
-
-    private var asleep: (String, Color) {
-        switch setup.wake {
-        case .refused(let why): (why, Ink.seal)
-        case .absent: ("This Mac can\u{2019}t hear taco\u{2019}s name by itself, so taco doesn\u{2019}t sleep.", Ink.ink3)
-        default: ("With nothing said to it for a while, taco hangs up and listens on this Mac for \u{201C}taco taco\u{201D} alone. Nothing it hears leaves your Mac while it sleeps.", Ink.ink3)
-        }
-    }
-
-    private func save() {
-        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty { setup.wish(.key(typed)) }
-    }
-
-    private var line: some View { Rectangle().fill(Ink.wash1).frame(height: 1).padding(.horizontal, 16) }
-
-    /// A switch that says what was wished and shows how things stand: it holds nothing itself.
-    private func flip(_ on: Bool, _ wish: @escaping @Sendable (Bool) -> Wish) -> some View {
-        let binding = Binding(get: { on }, set: { [setup] to in MainActor.assumeIsolated { setup.wish(wish(to)) } })
-        return Toggle("", isOn: binding).labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Ink.accent2)
-    }
-
-    private func row(_ name: String, _ detail: String, _ tone: Color, @ViewBuilder control: () -> some View) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(Ink.text(13, .medium)).foregroundStyle(Ink.ink)
-                Text(detail).font(Ink.text(11.5)).foregroundStyle(tone).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 12)
-            control()
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(minHeight: 60)
-    }
-
-    private var voice: (String, Color) {
-        switch setup.standing[.voice] {
-        case .met: ("MOSS-Live, with the key in your keychain", Ink.ink3)
-        case .asking: ("Asking MOSS-Live\u{2026}", Ink.ink3)
-        case .refused(let why): (why, Ink.seal)
-        default: ("No key yet: taco shows your sessions and says nothing", Ink.ink3)
-        }
-    }
-
-    private var microphone: (String, Color) {
-        switch setup.standing[.microphone] {
-        case .met: ("Allowed. It is open only while taco is on.", Ink.ink3)
-        case .refused(let why): (why, Ink.seal)
-        default: ("taco hears through it while it is on", Ink.ink3)
-        }
-    }
-
-    private var claude: (String, Color) {
-        switch setup.standing[.claude] {
-        case .met: ("Connected: every session shows in the notch", Ink.ink3)
-        case .asking: ("Asking Claude Code\u{2026}", Ink.ink3)
-        case .refused(let why): (why, Ink.seal)
-        case .absent: ("It isn\u{2019}t on this Mac yet", Ink.ink3)
-        default: ("Only the sessions taco begins show in the notch", Ink.ink3)
-        }
     }
 }
 
 // MARK: what the pages are made of
+
+/// A page of things to set: rows of a name, what it does, and its control, between rules.
+@MainActor
+private protocol Settings {
+    var setup: Setup { get }
+}
+
+extension Settings {
+    var line: some View { Rectangle().fill(Ink.wash1).frame(height: 1).padding(.horizontal, 16) }
+
+    /// A switch that says what was wished and shows how things stand: it holds nothing itself.
+    func flip(_ on: Bool, _ wish: @escaping @Sendable (Bool) -> Wish) -> some View {
+        let binding = Binding(get: { on }, set: { [setup] to in MainActor.assumeIsolated { setup.wish(wish(to)) } })
+        return Toggle("", isOn: binding).labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Ink.accent2)
+    }
+
+    /// A name, how it stands where there is anything to say, and its control.
+    func row(_ name: String, _ detail: String?, _ tone: Color = Ink.ink3, @ViewBuilder control: () -> some View) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(Ink.text(13, .medium)).foregroundStyle(Ink.ink)
+                if let detail {
+                    Text(detail).font(Ink.text(11.5)).foregroundStyle(tone).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            control()
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .frame(minHeight: 52)
+    }
+}
+
+/// Where a key is pasted, and kept on Return or Save; empty again once it is given.
+private struct KeyField: View {
+    let prompt: String
+    @Binding var key: String
+    let keep: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            SecureField("", text: $key, prompt: Text(prompt).foregroundStyle(Ink.wash3))
+                .textFieldStyle(.plain).font(Ink.mono(12)).foregroundStyle(Ink.ink)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Ink.wash1.opacity(0.7)))
+                .onSubmit(save)
+            Button("Save", action: save).buttonStyle(Key(filled: false))
+                .disabled(typed.isEmpty)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 12)
+        .transition(.opacity)
+    }
+
+    private var typed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func save() {
+        if !typed.isEmpty { keep(typed) }
+        key = ""
+    }
+}
+
 
 /// A colour taco can be in: the ring in it, at rest, and its name.
 /// One of a few, chosen by stepping: the one chosen, between the way to the one before it and
@@ -641,21 +719,14 @@ private struct Swatch: View {
     }
 }
 
-/// A page's name, large, and what the page is for.
+/// A page's name, large.
 private struct Title: View {
     let name: String
-    let words: String
 
-    init(_ name: String, _ words: String) {
-        (self.name, self.words) = (name, words)
-    }
+    init(_ name: String) { self.name = name }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(name).font(Ink.text(26, .semibold)).foregroundStyle(Ink.ink)
-            Text(words).font(Ink.text(13)).foregroundStyle(Ink.ink2).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.bottom, 28)
+        Text(name).font(Ink.text(26, .semibold)).foregroundStyle(Ink.ink).padding(.bottom, 24)
     }
 }
 

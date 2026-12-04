@@ -3,52 +3,61 @@ import AppKit
 import Carbon.HIToolbox
 import Ear
 import Face
-import Security
 import ServiceManagement
 
 /// What taco asks of the Mac it is on, and of nobody else: a place to keep a key, leave to use the
 /// microphone, a start at login, and what a person chose.
 enum Mac {
-    // MARK: the key
+    // MARK: the keys
 
-    private static var item: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "taco-moss", kSecAttrAccount: NSUserName()]
-    }
+    /// A service taco keeps a key for, and the variable that stands in for it.
+    enum Service: String {
+        case moss
+        case deepseek
 
-    /// What there is of the key for MOSS-Live.
-    enum Kept: Equatable {
-        case key(String)
-        case none
-        /// There is one in the keychain, and the keychain would not give it to taco: macOS asks
-        /// a person again whenever taco is a new build of itself, and they said no, or nothing yet.
-        case sealed
-    }
-
-    /// The key for MOSS-Live: the environment's, or the keychain's.  The keychain may ask a person
-    /// whether taco may read it, and waits for the answer, so this is not asked on the main thread.
-    static func key() -> Kept {
-        if let key = ProcessInfo.processInfo.environment["MOSS_API_KEY"], !key.isEmpty { return .key(key) }
-        var found: CFTypeRef?
-        let query = item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
-        switch SecItemCopyMatching(query as CFDictionary, &found) {
-        case errSecSuccess:
-            let key = String(decoding: found as? Data ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return key.isEmpty ? .none : .key(key)
-        case errSecItemNotFound: return .none
-        default: return .sealed
+        var variable: String {
+            switch self {
+            case .moss: "MOSS_API_KEY"
+            case .deepseek: "DEEPSEEK_API_KEY"
+            }
         }
     }
 
-    static func keep(_ key: String) throws {
-        SecItemDelete(item as CFDictionary)
-        let status = SecItemAdd(item.merging([kSecValueData: Data(key.utf8), kSecAttrLabel: "taco: MOSS-Live key"]) { $1 } as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw Taco.Wrong(description: SecCopyErrorMessageString(status, nil) as String? ?? "the keychain said \(status)")
-        }
+    /// The keys, in a file of taco's that only its owner can read: the keychain asked a person for
+    /// their password each time taco was a new build of itself, and a key is not worth that.
+    static let keys = NSHomeDirectory() + "/Library/Application Support/taco/keys.json"
+
+    private static func kept() -> [String: String] {
+        guard let data = FileManager.default.contents(atPath: keys) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
 
-    static func forget() {
-        SecItemDelete(item as CFDictionary)
+    private static func write(_ all: [String: String]) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(atPath: (keys as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let data = try JSONEncoder().encode(all)
+        guard manager.createFile(atPath: keys, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw Taco.Wrong(description: "taco could not write \(keys)")
+        }
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keys)
+    }
+
+    /// A key: the environment's, or the one taco keeps.
+    static func key(_ service: Service = .moss) -> String? {
+        if let key = ProcessInfo.processInfo.environment[service.variable], !key.isEmpty { return key }
+        return kept()[service.rawValue].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static func keep(_ key: String, for service: Service = .moss) throws {
+        var all = kept()
+        all[service.rawValue] = key
+        try write(all)
+    }
+
+    static func forget(_ service: Service = .moss) {
+        var all = kept()
+        all[service.rawValue] = nil
+        try? write(all)
     }
 
     // MARK: the microphone
@@ -174,6 +183,8 @@ enum Mac {
         case off
         /// The notch makes no sound.
         case quiet
+        /// taco writes ahead of a person in other apps.
+        case ahead
     }
 
     static subscript(_ choice: Choice) -> Bool {
@@ -215,6 +226,10 @@ enum Mac {
         case nil: return .unmet
         case false?: return .refused("taco can\u{2019}t hear its name: it may not use Speech Recognition. Allow it in System Settings, Privacy & Security, and taco sleeps when nobody talks to it.")
         }
+    }
+
+    static func openAccessibilitySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
     static func openSpeechSettings() {

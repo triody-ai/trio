@@ -44,7 +44,7 @@ sleeps, its ring grey and breathing, and wakes to "taco taco", heard on
 the Mac alone by Apple's on-device recognition; what came of a job can be
 said only on the line that took it, so that line is kept for it. The
 notch opens from its centre under a mouse. Turned on, taco asks for what
-it lacks (the keychain, the microphone, Speech Recognition) rather than
+it lacks (the microphone, Speech Recognition) rather than
 only saying so, and three bars by its switch say how quickly MOSS-Live
 answers; an account out of credit is said, with the way to top it up,
 rather than dialled again every three seconds.
@@ -55,14 +55,29 @@ taco is seal red, as Triody's mark is, or pine green.
 `island/scripts/dmg.sh` makes a disk image of it for both kinds of Mac. The first time it is opened a
 window asks for what it needs, a page each: the microphone, a key for
 MOSS-Live (which it speaks through for now; the key is asked of MOSS-Live
-and then kept in the keychain), and a place in Claude Code, which it
+and then kept in a file of taco's only you can read), and a place in Claude Code, which it
 takes as a plugin Claude Code installs itself. The line to the model is
 closed while taco is off (the ring in the notch, Triody's mark set
 turning, is the switch), while the Mac sleeps, and while the screen is
 locked. The first run ends on a job of your own:
 its last page suggests one, and follows it from what you say to what
-taco says came of it. After the first run the window is taco's home: how
-it stands, its jobs, where they go, and its settings.
+taco says came of it. After the first run the window has a page for each
+thing taco does (its voice, its jobs and where they go, writing ahead)
+and one for how it looks and behaves.
+
+taco writes ahead of you, a research preview with a page of its own in
+the window, off until turned on there: in any app, where you write at length, what you would type next
+appears in grey after the caret, in the app's own type and inside the
+field, for Tab to take, Esc to drop, or typing
+to eat. It reads what apps say they show, as a screen reader does, never
+a picture: the conversation around the field, and the last half hour of
+your attention across apps (what you stayed on, copied and sent). It
+writes in your words, from what you sent before and, for Claude, from
+what you said in the Claude Code sessions already on the Mac. On, it always
+offers: an empty field a whole message, a begun one the rest of the
+sentence; off, never. Its switch is at the foot of the notch too. While it works the notch
+widens and its ring beats beside PREDICTING. DeepSeek's `deepseek-flash`
+writes it, with its key kept beside MOSS-Live's.
 
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a

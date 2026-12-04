@@ -1,10 +1,12 @@
 import AppKit
 import Combine
 import Ear
+import Eye
 import Face
 import Hand
 import Hooks
 import Moss
+import Pen
 import Sessions
 import Wire
 
@@ -57,6 +59,21 @@ final class App: NSObject, NSApplicationDelegate {
     private var dictatedAt = 0.0
     private var notch: Notch?
     private let keys = Keys()
+    /// Writing ahead, while a person wants it: what reads the apps they are in, what writes, the
+    /// key it writes with, the field they are in, and whether words are drawn after its caret.
+    private var reader: Reader?
+    private var pen: Pen?
+    private var penKey: String?
+    private var writing: Field?
+    private var ghosted = false
+    /// The app taco is working out what comes next in, this moment; and why it is not writing
+    /// ahead, as last said in the log.
+    private var predicting: String?
+    private var unwritten = ""
+    private var sighting: Task<Void, Never>?
+    private lazy var ahead = AheadPane()
+    /// Where the measures of what was last drawn were written in the log: once for each place.
+    private var measured: Int?
 
     private var door: Door?
     private var claude: Claude?
@@ -86,10 +103,8 @@ final class App: NSObject, NSApplicationDelegate {
     private var dozing = false
     private var ears: (wake: Wake, audio: Audio)?
     private var stirred = 0.0
-    /// Why MOSS-Live would not open the line; that the keychain would not give taco the key; that
-    /// the microphone would not start.
+    /// Why MOSS-Live would not open the line; that the microphone would not start.
     private var refused: Refusal?
-    private var sealed = false
     private var broken = false
     /// How the line is, measured every few seconds while it is open, and who measures it.
     private var health = Health()
@@ -149,6 +164,7 @@ final class App: NSObject, NSApplicationDelegate {
         (setup.theme, island.theme) = (Mac.theme, Mac.theme)
         island.silent = options.mute || Mac[.quiet]
         island.turn = { [weak self] in self?.turn($0) }
+        island.write = { [weak self] in self?.grant(.ahead($0)) }
         island.decide = { [weak self] in self?.decide($0) }
         island.open = { [weak self] in self?.read($0) }
         island.terminal = { [weak self] in self?.attach($0) }
@@ -165,6 +181,7 @@ final class App: NSObject, NSApplicationDelegate {
         keys.esc = { [weak self] in self?.esc() }
         keys.press = { [weak self] down in
             guard let self else { return }
+            guard !self.ghosted else { return self.island.pressed = false }
             // Only what is done swells: what is offered goes when Tab comes up.
             guard case .hear(let id) = self.island.scene.tab else { return self.island.pressed = false }
             self.island.pressed = down
@@ -175,6 +192,9 @@ final class App: NSObject, NSApplicationDelegate {
         island.quit = { NSApp.terminate(nil) }
         (setup.version, setup.sounds, setup.login) = (Mac.version, !Mac[.quiet], Mac.login)
         (setup.shown, island.listing, setup.sleep, setup.wake) = (Mac.shown, Mac.shown, Mac.sleep, Mac.wake)
+        (setup.ahead, setup.sight) = (Mac[.ahead], Reader.trusted ? .met : .unmet)
+        // Wanted and not allowed, it is asked for while a person is there to answer.
+        if setup.ahead, !Reader.trusted, options.tape.isEmpty { Reader.ask() }
         setup.wish = { [weak self] in self?.grant($0) }
         reading.hear = { [weak self] in self?.hear($0) }
         reading.attach = { [weak self] in self?.attach($0) }
@@ -186,6 +206,10 @@ final class App: NSObject, NSApplicationDelegate {
         notch?.show()
         sessions()
         hear()
+        Task {
+            await penned()
+            writeAhead()
+        }
         if options.tape.isEmpty, options.welcome || !Mac[.welcomed] {
             setup.stage = .hello
             window.show()
@@ -202,6 +226,8 @@ final class App: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         if options.tape.isEmpty, setup.standing[.microphone] != .asking { setup.standing[.microphone] = Mac.microphone }
         (setup.login, setup.wake) = (Mac.login, Mac.wake)
+        setup.sight = Reader.trusted ? .met : .unmet
+        writeAhead()
         // Or to install Claude Code.
         if setup.standing[.claude] == .absent { grant(.find) }
         settle()
@@ -523,14 +549,10 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The key, looked for again: the keychain may ask a person first, and waits for them.
+    /// The key, looked for again.
     private func fetch() async {
-        switch await Task.detached(operation: { Mac.key() }).value {
-        case .key(let found): (key, sealed) = (found, false)
-        case .none: (key, sealed) = (nil, false)
-        case .sealed: (key, sealed) = (nil, true)
-        }
-        setup.standing[.voice] = key != nil ? .met : sealed ? .refused("macOS would not let taco read the key. Turn taco on and choose Always Allow.") : .unmet
+        key = Mac.key()
+        setup.standing[.voice] = key != nil ? .met : .unmet
     }
 
     /// Why there is to be no line now; nil when there is to be one.
@@ -539,7 +561,7 @@ final class App: NSObject, NSApplicationDelegate {
         if dozing { return .asleep }
         // The first run opens the line at its last stage, when everything was said and agreed to.
         if let stage = setup.stage, stage != .ready { return .off }
-        if key == nil { return sealed ? .sealed : .unset }
+        if key == nil { return .unset }
         if setup.standing[.microphone] != .met || broken { return .deaf }
         switch refused {
         case .key?: return .barred
@@ -863,11 +885,12 @@ final class App: NSObject, NSApplicationDelegate {
         line.order = call.order.map { face($0, fate) } ?? ended
         line.telling = telling?.session
         line.amend = call.amend
+        (line.predicting, line.ahead) = (predicting, setup.ahead)
         line.hears = Set(island.table.rows.filter { call.reports(App.short($0.id)) }.map(\.id))
         // The two keys are taco's for as long as the notch offers something, wherever the
         // keyboard is typing, and for no longer.
         let tab = Scene(rows: island.table.rows, line: line, hovering: island.hovering, fresh: island.fresh, all: island.all, shown: island.listing).tab
-        keys.arm(tab != nil)
+        keys.arm(tab != nil || ghosted)
         line.keyed = keys.armed
         // A session taco can tell of is sounded when, and only when, Tab can ask it to.
         if case .hear(let session)? = tab, session != chimed {
@@ -971,7 +994,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// Everything taco needs that this Mac can be asked for, asked for in turn: the key of the
-    /// keychain, the microphone, and the words of speech its name is listened for in.  A refusal
+    /// key, the microphone, and the words of speech its name is listened for in.  A refusal
     /// already given is not asked again by macOS, so its place in System Settings is opened.
     private func gather() async {
         if key == nil { await fetch() }
@@ -1013,6 +1036,11 @@ final class App: NSObject, NSApplicationDelegate {
     /// The Tab key, while the notch offers something: the offer goes, or taco says what came of
     /// the session that stopped; held, that session is opened to be read instead.
     private func tab(held: Bool = false) {
+        // Words drawn after the caret are nearer the keyboard than anything the notch offers.
+        if ghosted, let words = pen?.take() {
+            today { $0.taken += 1 }
+            return reader?.put(words) ?? ()
+        }
         switch island.scene.tab {
         case .send: decide(true)
         case .hear(let id):
@@ -1030,6 +1058,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The Esc key, in the same while: what the notch offers is put away.
     private func esc() {
+        if ghosted { return pen?.drop() ?? () }
         if island.scene.tab == .send { return decide(false) }
         island.dismiss()
         show()
@@ -1142,11 +1171,11 @@ final class App: NSObject, NSApplicationDelegate {
                 case .success?, .failure(.credit)?:
                     do {
                         try await Task.detached(operation: { try Mac.keep(typed) }).value
-                        (key, sealed, refused) = (typed, false, nil)
+                        (key, refused) = (typed, nil)
                         setup.standing[.voice] = .met
                         if setup.stage == .voice { setup.next() }
                     } catch {
-                        setup.standing[.voice] = .refused("The keychain would not keep the key: \(error).")
+                        setup.standing[.voice] = .refused("taco could not keep the key: \(error).")
                     }
                 case .failure(.key)?:
                     setup.standing[.voice] = .refused("MOSS-Live doesn\u{2019}t take this key.")
@@ -1157,7 +1186,7 @@ final class App: NSObject, NSApplicationDelegate {
             }
         case .forget:
             Mac.forget()
-            (key, sealed, refused) = (nil, false, nil)
+            (key, refused) = (nil, nil)
             setup.standing[.voice] = .unmet
             settle()
         case .claude(let on):
@@ -1210,6 +1239,33 @@ final class App: NSObject, NSApplicationDelegate {
         case .theme(let theme):
             Mac.theme = theme
             (setup.theme, island.theme) = (theme, theme)
+        case .ahead(let on):
+            (Mac[.ahead], setup.ahead) = (on, on)
+            if on, !Reader.trusted {
+                Reader.ask()
+                watchSight()
+            }
+            writeAhead()
+            show()
+        case .sight:
+            Mac.openAccessibilitySettings()
+            watchSight()
+        case .pen(let typed):
+            setup.pen = .asking
+            Task {
+                switch await DeepSeek.takes(typed) {
+                case true?:
+                    do {
+                        try await Task.detached(operation: { try Mac.keep(typed, for: .deepseek) }).value
+                        (penKey, setup.pen) = (typed, .met)
+                        writeAhead()
+                    } catch {
+                        setup.pen = .refused("taco could not keep the key: \(error).")
+                    }
+                case false?: setup.pen = .refused("DeepSeek doesn\u{2019}t take this key.")
+                case nil: setup.pen = .refused("DeepSeek can\u{2019}t be reached. Check your connection, then try again.")
+                }
+            }
         case .usual(let folder):
             Mac.usual = folder
             tell()
@@ -1218,6 +1274,157 @@ final class App: NSObject, NSApplicationDelegate {
         case .quit:
             NSApp.terminate(nil)
         }
+    }
+
+    // MARK: writing ahead
+
+    /// The key DeepSeek is asked with.
+    private func penned() async {
+        penKey = Mac.key(.deepseek)
+        setup.pen = penKey != nil ? .met : .unmet
+    }
+
+    /// Leave to read other apps is given in System Settings, which tells taco nothing: while a
+    /// person wants taco to write ahead and it may not read, it looks every second.
+    private func watchSight() {
+        guard sighting == nil else { return }
+        sighting = Task {
+            while setup.ahead, !Reader.trusted {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            sighting = nil
+            setup.sight = Reader.trusted ? .met : .unmet
+            writeAhead()
+        }
+    }
+
+    /// taco writes ahead while a person wants it to and it has what it needs, and not otherwise.
+    private func writeAhead() {
+        guard setup.ahead, Reader.trusted, let penKey, options.tape.isEmpty else {
+            let why = !setup.ahead ? "off" : !Reader.trusted ? "waiting for Accessibility" : penKey == nil ? "waiting for a DeepSeek key" : "off while a tape plays"
+            if setup.ahead, !Reader.trusted { watchSight() }
+            if why != unwritten { log("ahead: \(why)") }
+            unwritten = why
+            reader?.stop()
+            (reader, pen, writing, predicting) = (nil, nil, nil, nil)
+            today { ($0.app, $0.field, $0.predicting) = (nil, false, false) }
+            show()
+            return shown(nil)
+        }
+        unwritten = ""
+        guard reader == nil else { return }
+        let reader = Reader()
+        self.reader = reader
+        let model = DeepSeek(key: penKey)
+        Task { [weak self] in
+            let examples = await Task.detached(operation: { App.written() + App.spoken() }).value
+            guard let self, self.reader === reader else { return }
+            let pen = Pen(examples: examples, write: { try await model.write($0) }, warm: { await model.warm() })
+            pen.shown = { [weak self] in self?.shown($0) }
+            pen.told = { [weak self] in self?.log($0) }
+            pen.busy = { [weak self] busy in
+                guard let self else { return }
+                self.predicting = busy ? self.writing?.app : nil
+                self.today { $0.predicting = busy }
+                self.show()
+            }
+            pen.answered = { [weak self] seconds, offered in
+                self?.today {
+                    $0.took.append(seconds)
+                    if offered { $0.offered += 1 }
+                }
+            }
+            pen.kept = { example in Task.detached { App.keep(example) } }
+            self.pen = pen
+            reader.field = { [weak self] field in
+                guard let self else { return }
+                // A field whose caret cannot be found is no field to write in: nothing could be
+                // shown there, so nothing is asked.
+                let field = field?.mark == nil ? nil : field
+                self.writing = field
+                self.pen?.saw(field)
+                self.shown(self.pen?.ghost)
+                if (field != nil) != self.setup.lately.field { self.today { $0.field = field != nil } }
+            }
+            reader.moment = { [weak self] in self?.pen?.noticed($0) }
+            reader.watching = { [weak self] app in self?.today { ($0.app, $0.field) = (app, false) } }
+            reader.told = { [weak self] in self?.log($0) }
+            reader.start()
+            self.log("ahead: on, with \(examples.count) things you sent to learn from")
+        }
+    }
+
+    /// How writing ahead has gone today, changed: what is of another day is forgotten first.
+    private func today(_ change: (inout Lately) -> Void) {
+        var lately = setup.lately
+        let day = Date().formatted(.iso8601.year().month().day())
+        if lately.day != day { (lately.day, lately.offered, lately.taken, lately.took) = (day, 0, 0, []) }
+        change(&lately)
+        if lately != setup.lately { setup.lately = lately }
+    }
+
+    /// Words are drawn only where the field says where its caret is; where it does not, they are
+    /// not offered at all, and Tab stays the app's.
+    private func shown(_ ghost: Ghost?) {
+        if let ghost, let field = writing, field.id == ghost.field, let mark = field.mark, let margin = field.margin {
+            ghosted = ahead.show(ghost.rest, mark: mark, margin: margin, field: field.frame, window: field.window, font: field.typeface?.name, size: field.typeface?.size)
+            if ghosted, measured != field.caret {
+                measured = field.caret
+                let type = field.typeface.map { "\($0.name ?? "a font") at \($0.size) pt" } ?? "type unknown"
+                log("ahead: drawn in \(field.app)\(field.before.last?.isNewline == true ? " on a new line" : ""): caret \(Int(mark.height)) pt tall at \(Int(mark.minX)),\(Int(mark.minY)), line from \(Int(margin)), field \(field.frame.map { "\(Int($0.width))×\(Int($0.height))" } ?? "unknown"), \(type)")
+            }
+        } else {
+            ahead.hide()
+            ghosted = false
+        }
+        keys.arm(ghosted || island.scene.tab != nil)
+    }
+
+    nonisolated private static let wrote = NSHomeDirectory() + "/Library/Application Support/taco/wrote.jsonl"
+
+    /// What a person sent, as taco kept it.
+    nonisolated private static func written() -> [Example] {
+        guard let data = FileManager.default.contents(atPath: wrote) else { return [] }
+        let decoder = JSONDecoder()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").suffix(600).compactMap { try? decoder.decode(Example.self, from: Data($0.utf8)) }
+    }
+
+    nonisolated private static func keep(_ example: Example) {
+        let folder = (wrote as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !FileManager.default.fileExists(atPath: wrote) { FileManager.default.createFile(atPath: wrote, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        guard let line = try? JSONEncoder().encode(example), let file = FileHandle(forWritingAtPath: wrote) else { return }
+        defer { try? file.close() }
+        _ = try? file.seekToEnd()
+        file.write(line + Data("\n".utf8))
+    }
+
+    /// What a person said to Claude Code, each time after it had said something: the sessions
+    /// already on this Mac are how they write to it, from the first day.
+    nonisolated private static func spoken(most: Int = 120) -> [Example] {
+        let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
+        let projects = URL(fileURLWithPath: config + "/projects")
+        let manager = FileManager.default
+        let files = (manager.enumerator(at: projects, includingPropertiesForKeys: [.contentModificationDateKey])?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "jsonl" && !$0.path.contains("/subagents/") }
+            .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }
+            .prefix(40)
+        var found: [Example] = []
+        for (file, _) in files.reversed() {
+            guard let data = manager.contents(atPath: file.path) else { continue }
+            var claude: String?
+            for said in Transcript.read(data) {
+                switch said {
+                case .claude(let text): claude = text
+                case .you(let text):
+                    if let to = claude, (2...600).contains(text.count) { found.append(Example(app: "Claude", to: String(to.suffix(400)), wrote: text)) }
+                    claude = nil
+                default: break
+                }
+            }
+        }
+        return Array(found.suffix(most))
     }
 
     // MARK: the hand

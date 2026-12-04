@@ -35,6 +35,10 @@ public struct Line: Equatable, Sendable {
     public var place: String?
     /// How the line to the model is, while there is one.
     public var health = Health()
+    /// The app taco is writing ahead in, while it works out what comes next there.
+    public var predicting: String?
+    /// Writing ahead is on: the notch has its switch beside the voice's.
+    public var ahead = false
 
     public init() {}
 
@@ -48,9 +52,6 @@ public enum Silence: Equatable, Sendable {
     case off
     /// There is no key to MOSS-Live yet.
     case unset
-    /// There is one, in the keychain, and the keychain would not give it to taco: macOS asks
-    /// again whenever taco is a new build of itself.
-    case sealed
     /// taco may not use the microphone.
     case deaf
     /// The line is being dialled.
@@ -85,7 +86,7 @@ public struct Health: Equatable, Sendable {
             guard let ping else { return .sweep(lost: false) }
             return .lit(ping < Health.quick ? 3 : ping < Health.slow ? 2 : 1)
         case .dialling: return .sweep(lost: redialling)
-        case .barred, .sealed, .unpaid: return .lit(0)
+        case .barred, .unpaid: return .lit(0)
         default: return .none
         }
     }
@@ -196,6 +197,9 @@ public struct Scene: Equatable, Sendable {
     /// it is doing at the other; and how many others are at work as well.
     public let live: Row?
     public let others: Int
+    /// The app taco is working out what comes next in: the notch widens around the ring, which
+    /// beats, and says so.
+    public let predicting: String?
 
     public static let most = 8
     /// How many sessions are listed under a mouse, until a person chooses otherwise.
@@ -251,6 +255,10 @@ public struct Scene: Equatable, Sendable {
         } else if !calling.isEmpty {
             (size, listed) = (.open, Array(calling.prefix(3)))
             unfolded = Set([fresh].compactMap { $0 })
+        } else if line.predicting != nil {
+            // Whoever is typing is looking at their caret: what taco writes for it comes before
+            // what a session is doing.
+            (size, listed, unfolded) = (.wide, [], [])
         } else if line.silence == nil, line.voiced {
             (size, listed, unfolded) = (.wide, [], [])
         } else if !working.isEmpty {
@@ -260,6 +268,7 @@ public struct Scene: Equatable, Sendable {
         }
         self.folded = folded
         (live, others) = size == .live ? (working.first, working.count - 1) : (nil, 0)
+        predicting = size == .wide ? line.predicting : nil
         // The key is taken for what the notch shows and for nothing else: an offer; or what a
         // session came to, while that session is the one thing there that stopped.
         let heard = listed.filter { $0.phase == .done && line.hears.contains($0.id) }

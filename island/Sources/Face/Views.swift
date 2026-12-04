@@ -15,6 +15,7 @@ struct IslandBody: View {
     var pressed = false
     var turn: (Bool) -> Void = { _ in }
     var decide: (Bool) -> Void = { _ in }
+    var write: (Bool) -> Void = { _ in }
     var home: () -> Void = {}
     var quit: () -> Void = {}
     var unfold: () -> Void = {}
@@ -40,6 +41,7 @@ struct IslandBody: View {
         .shadow(color: .black.opacity(closed ? 0 : level ? 0.3 : 0.45), radius: 14, y: 8)
         .contextMenu {
             Button(line.on ? "Turn taco Off" : "Turn taco On") { turn(!line.on) }
+            Button(line.ahead ? "Turn Write Ahead Off" : "Turn Write Ahead On") { write(!line.ahead) }
             Button("Open taco…", action: home)
             Divider()
             Button("Quit taco", action: quit)
@@ -56,7 +58,7 @@ struct IslandBody: View {
     private func header(closed: Bool) -> some View {
         HStack(spacing: 0) {
             // The ring is the switch: while taco is on it hears, so turning it off is one click.
-            Button { turn(!line.on) } label: { Hole(voice: scene.voice).frame(height: notch.height).contentShape(Rectangle().inset(by: -8)) }
+            Button { turn(!line.on) } label: { Hole(voice: scene.voice).modifier(Beat(on: scene.predicting != nil)).frame(height: notch.height).contentShape(Rectangle().inset(by: -8)) }
                 .buttonStyle(Lit())
                 .help(line.on ? "taco is listening. Click to turn it off" : "Turn taco on")
             if let live = scene.live {
@@ -67,6 +69,10 @@ struct IslandBody: View {
             }
             if scene.live != nil {
                 EmptyView()
+            } else if scene.predicting != nil {
+                Predicting()
+                    .frame(width: (Scene.wide - notch.width) / 2 - Scene.margin - 10, alignment: .trailing)
+                    .transition(.opacity.combined(with: .offset(x: 6)))
             } else if scene.size == .wide, !line.heard.isEmpty {
                 // Beside the notch, as soon as there are words: the end of what is being heard.
                 Flow(text: line.heard, font: Ink.text(12), color: Ink.ink2, cut: .head)
@@ -84,6 +90,7 @@ struct IslandBody: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: scene.size == .wide && !line.heard.isEmpty)
+        .animation(.easeOut(duration: 0.2), value: scene.predicting != nil)
         .animation(.easeOut(duration: 0.22), value: scene.live?.id)
         .padding(.horizontal, closed ? (Scene.wing - Scene.end) / 2 : Scene.margin)
         .frame(height: notch.height)
@@ -166,6 +173,16 @@ struct IslandBody: View {
                 .padding(.trailing, 14)
                 .transition(.opacity)
             }
+            Button { write(!line.ahead) } label: {
+                HStack(spacing: 7) {
+                    Flip(on: line.ahead)
+                    Text("AHEAD").font(Ink.label()).tracking(1.2).foregroundStyle(line.ahead ? Ink.accent : Ink.ink2)
+                }
+                .contentShape(Rectangle().inset(by: -6))
+            }
+            .buttonStyle(.plain)
+            .help(line.ahead ? "Turn Write Ahead off" : "Turn Write Ahead on: grey text after your caret, in any app")
+            .padding(.trailing, 16)
             Button("OPEN TACO", action: home).buttonStyle(Word())
         }
         .padding(.horizontal, Scene.margin)
@@ -179,7 +196,6 @@ struct IslandBody: View {
         switch line.silence {
         case nil: ("SAY WHAT YOU WANT DONE", Ink.ink3)
         case .dialling: line.health.redialling ? ("THE LINE DROPPED  \u{00B7}  CALLING AGAIN", Ink.seal) : ("CALLING MOSS-LIVE", Ink.ink3)
-        case .sealed: ("THE KEYCHAIN KEEPS THE KEY  \u{00B7}  TURN ON", Ink.seal)
         case .asleep: ("SAY \u{201C}TACO TACO\u{201D} TO WAKE IT", Ink.ink3)
         case .off: ("THE MICROPHONE IS CLOSED", Ink.ink3)
         case .unset: ("NO VOICE YET  \u{00B7}  ADD A KEY", Ink.ink3)
@@ -623,6 +639,47 @@ struct Hairline: View {
     }
 }
 
+/// The ring while taco works out what comes next where a person is typing: it beats, quickly,
+/// as a thing thinking does.
+struct Beat: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on {
+            content.phaseAnimator([1.0, 0.3]) { ring, phase in
+                ring.opacity(phase).scaleEffect(0.9 + 0.1 * phase)
+            } animation: { _ in .easeInOut(duration: 0.42) }
+        } else {
+            content
+        }
+    }
+}
+
+/// Beside the notch while taco writes ahead: the word, and three dots that run after it.
+struct Predicting: View {
+    @Environment(\.still) private var still
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("PREDICTING").font(Ink.label(8.5)).tracking(1.4).foregroundStyle(Ink.ink2)
+            if let still {
+                dots(Double(still) / 12)
+            } else {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { time in dots(time.date.timeIntervalSinceReferenceDate) }
+            }
+        }
+    }
+
+    private func dots(_ time: Double) -> some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { at in
+                Circle().fill(Ink.accent).frame(width: 3, height: 3)
+                    .opacity(0.25 + 0.75 * max(0, sin(time * 2 * .pi / 1.1 - Double(at) * 0.8)))
+            }
+        }
+    }
+}
+
 /// The session at work, either side of the notch: its name where the voice is, what it does on the
 /// other side, so that a glance at the notch says how it is getting on.
 struct Working: View {
@@ -911,7 +968,7 @@ public struct IslandView: View {
         IslandBody(
             scene: island.scene, line: island.line, notch: notch,
             answer: { island.answer($0, $1) }, open: { island.open($0) }, terminal: { island.terminal($0) }, hear: { island.hear($0) },
-            see: { island.see($0) }, pressed: island.pressed, turn: { island.turn($0) }, decide: { island.decide($0) }, home: { island.home() }, quit: { island.quit() },
+            see: { island.see($0) }, pressed: island.pressed, turn: { island.turn($0) }, decide: { island.decide($0) }, write: { island.write($0) }, home: { island.home() }, quit: { island.quit() },
             unfold: { island.all = true }
         )
         .scaleEffect(island.pressed ? IslandView.swell : 1, anchor: .top)

@@ -35,6 +35,8 @@ public final class Island: ObservableObject {
     /// go; wants taco's window; wants it gone.
     public var turn: (Bool) -> Void = { _ in }
     public var decide: (Bool) -> Void = { _ in }
+    /// A person turned writing ahead on or off.
+    public var write: (Bool) -> Void = { _ in }
     public var home: () -> Void = {}
     public var quit: () -> Void = {}
     public var silent = false

@@ -141,11 +141,56 @@ taco   南昌今天多云，十八到二十四度；上海今天小雨，明天�
   "allow"), while it is the only one asking. A word that means yes is
   needed; a sound of agreement, or a sentence, answers nothing.
 - **The two keys.** Tab and Esc are taco's only while the notch offers
-  something, a card or a row that has just stopped, and are every app's
-  again the moment it does not. Tab pressed is the voice; Tab held is the
+  something, a card or a row that has just stopped, or while words written
+  ahead are drawn after your caret (which come first), and are every
+  app's again the moment nothing is. Tab pressed is the voice; Tab held is the
   voice and the card, out while the key is still down.
 - **When nothing happened.** `~/Library/Logs/taco.log` has what taco
   heard, what it said, what it offered and what came of it.
+
+## Writing ahead (research preview)
+
+Off until it is turned on, by the AHEAD switch at the foot of the notch
+(or its right-click menu) or in the window's own page for it (Write
+Ahead), which also says whether it is working where you are now, and
+how often today it offered words and you took them. In any app, where you write at
+length, what you would type next appears in grey after your caret, as if
+already typed: in the app's own type, on the caret's baseline, wrapping
+inside the field, with a small `tab` at its end. Tab takes it, Esc drops it,
+and typing what it says eats it a character at a time without asking for
+more; typing anything else and it is gone.
+
+- **Where it comes from.** Not from the screen as a picture: taco reads
+  what apps say they show, the way a screen reader does (it needs
+  Accessibility for that). From the field up to the nearest thing that
+  holds enough to read, it takes what is around the field: the
+  conversation you are answering, the mail, the page.
+- **What you were doing.** taco keeps the last half hour of your
+  attention, in the order it came: each window you stayed on and what it
+  showed, what you copied, what you sent. What you write next is told
+  best by what you did just before, in whatever app; it is kept in
+  memory, and gone with taco.
+- **In your words.** What you send is kept, with what it answered, in
+  `~/Library/Application Support/taco/wrote.jsonl`, and the model is
+  shown how you write from it: in the same app first. What you said to
+  Claude Code after each of its answers, in the sessions already on this
+  Mac, is how you write to Claude from the first day.
+- **When.** On, it always offers: an empty field a whole message the
+  moment you arrive in it, a field you have begun the rest of the
+  sentence once you pause, and after what Tab took, what comes after it.
+  Whether to offer is never the model's to decide. It waits only while an
+  input method is still making a word, with the caret anywhere but the
+  end, after Esc until you write on, and in an app that will not say
+  where its caret is. Terminals, code editors and password managers are left alone.
+- **Working.** While taco works out what comes next, the notch widens,
+  its ring beats, and beside it PREDICTING runs its three dots.
+- **Taken.** What Tab takes goes in as if pasted, which every app takes
+  whatever input method is on; the clipboard is put back after. taco
+  never presses Return.
+- **The model.** DeepSeek's `deepseek-flash`, with its thinking off, and
+  a key kept beside MOSS-Live's (its page asks for it). What is around the field
+  and what you did in the last half hour go to DeepSeek with each
+  request; nothing else leaves your Mac.
 
 ## The app
 
@@ -159,7 +204,8 @@ can be skipped, so that taco works when the window is done:
 - **The microphone.** The Mac asks; once it is allowed, the ring on the
   page lights up with your voice.
 - **A voice.** A key for MOSS-Live, which taco speaks through for now. It
-  is asked of MOSS-Live before it is kept, and kept in the keychain.
+  is asked of MOSS-Live before it is kept, and kept in
+  `~/Library/Application Support/taco/keys.json`, which only you can read.
 - **Claude Code.** Where it is not installed yet, the page says where to
   get it, and looks again when you come back. taco adds itself to Claude Code as a plugin (`claude
   plugin install`, run for you), so every session tells taco what it does
@@ -194,21 +240,20 @@ from:
   anywhere else, the notch says so for a moment, and it says so when taco
   starts with the Mac.
 - Open taco again (or OPEN TACO under the sessions, or right-click the
-  notch) for its window, four pages down its side. **Home**: how taco
-  stands and the switch for it, things to say, the jobs at work, and how
-  many it has handed over, finished and how many tools they used.
-  **Jobs**: every job taco handed over, newest first, with what it is
-  doing or what Claude Code said at the end; a click opens it to be read. **Projects**: where jobs go, and the default for a job that
-  names none, which you can change. **Settings**: the key, the
-  microphone, Claude Code, taco's colour, whether it opens at login, its
-  sounds, how many sessions the notch lists, when it sleeps, the two keys,
-  and the log. Turned on, taco asks for what it lacks while you are there
-  to answer: the keychain for its key (macOS asks again after every
-  update), the microphone, and Speech Recognition for its name; what was
+  notch) for its window, a page for each thing taco does down its side.
+  **Voice**: how taco stands and the switch for it, then its MOSS-Live
+  key, the microphone and when it sleeps. **Jobs**: every job taco handed
+  over, newest first, with what it is doing or what Claude Code said at
+  the end (a click opens it to be read); the projects jobs go to, with
+  the default for a job that names none; and whether every Claude Code
+  session shows in the notch. **Write Ahead**: below. **Settings**: taco's
+  colour, whether it opens at login, its sounds, how many sessions the
+  notch lists, and the log. Turned on, taco asks for what it lacks while you are there
+  to answer: the microphone, and Speech Recognition for its name; what was
   refused before, it opens System Settings at. One that still cannot hear
   says there what it lacks, and one whose MOSS-Live account is out of
   credit says so, with the way to top it up, instead of dialling again.
-- Three bars beside OPEN TACO, and under the switch at Home, are the line
+- Three bars beside OPEN TACO, and under the switch on the Voice page, are the line
   to MOSS-Live: lit as it answers a ping, sent every five seconds (three
   under 250 ms, two under 600, one beyond), with the milliseconds beside
   them; swept while it is dialled, in red where it dropped and is dialled
@@ -238,7 +283,7 @@ offered to be heard.
 
 To be rid of it: turn Claude Code off in its settings (or `taco
 disconnect`), quit, and put the app in the Trash. What it kept is the
-key in the keychain (`taco-moss`), `~/Library/Application Support/taco`
+keys and what you sent, in `~/Library/Application Support/taco`,
 and `~/Library/Logs/taco.log`.
 A taco that was only thrown away leaves a plugin that says nothing.
 
@@ -264,8 +309,8 @@ $B/taco --welcome   # with the first run gone through again
 ```
 
 Run from a terminal, the microphone is the terminal's to allow, and taco
-cannot open at login. `MOSS_API_KEY` in the environment is used before the
-keychain's.
+cannot open at login. `MOSS_API_KEY` and `DEEPSEEK_API_KEY` in the
+environment are used before the keys taco keeps.
 
 ```bash
 $B/taco doctor                                     # what taco needs of this Mac, and how each stands
@@ -291,7 +336,7 @@ while Claude Code does not have it for all of them.
 | `Sources/Hand` | A brief, the places a job can go (`Places`), and Claude Code's command line: the sessions there are, the folders it trusts, the commands a session takes (`Commands`), a job handed over, the plugin installed |
 | `Sources/Moss` | A call with MOSS-Live as a value: what it says goes in, what is to be done comes out |
 | `Sources/Ear` | The microphone and the speaker on one engine, so that taco does not hear itself; whether what it hears is a voice (`Speech`); words said into the window (`Dictation`); files in place of a microphone |
-| `Sources/Face` | Everything drawn. The notch: what it shows of the sessions and the call (`Scene`), the voice as Triody's mark (`Hole`), the panel, the sounds. The window: what taco needs and how each stands (`Setup`), a page of the first run as a value (`Page`), and after it taco's home (`Home`). A session read in its own window (`Conversation`), its Markdown set as it was meant (`Markdown`). The icon |
+| `Sources/Face` | Everything drawn. The notch: what it shows of the sessions and the call (`Scene`), the voice as Triody's mark (`Hole`), the panel, the sounds. The window: what taco needs and how each stands (`Setup`), a page of the first run as a value (`Page`), and after it a page for each thing taco does (`Home`); words written ahead, drawn in the app's own type after its caret (`Ahead`). A session read in its own window (`Conversation`), its Markdown set as it was meant (`Markdown`). The icon |
 | `Sources/taco` | The command: the app's wiring (`App`), what it asks of the Mac (`Mac`), the log, the demo, the pictures |
 | `Sources/taco-hook` | What a hook runs: it carries the hook to taco and the answer back, and says nothing when taco is not there |
 | `App/` | What makes the program an app: its `Info.plist`, its entitlements |

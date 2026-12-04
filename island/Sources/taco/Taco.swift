@@ -135,16 +135,15 @@ enum Taco {
         default: microphone = "refused: System Settings, Privacy & Security, Microphone"
         }
         let key: String
-        switch Mac.key() {
-        case .key(let kept):
+        if let kept = Mac.key() {
             switch await Socket.takes(kept) {
             case .success?: key = "kept, and MOSS-Live takes it"
             case .failure(.key)?: key = "kept, and MOSS-Live does not take it"
             case .failure(.credit)?: key = "kept, and MOSS-Live takes it; its account is out of credit"
             case nil: key = "kept; MOSS-Live could not be asked"
             }
-        case .sealed: key = "kept, and the keychain would not give it to taco"
-        case .none: key = "none"
+        } else {
+            key = "none"
         }
         let claude = Claude().map { "\($0.executable.path), \($0.connected() ? "with" : "without") taco's plugin" } ?? "none"
         let wake: String

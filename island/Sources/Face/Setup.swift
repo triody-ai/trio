@@ -59,14 +59,32 @@ public enum First: Equatable, Sendable {
 
 /// Somewhere a person is sent for what taco cannot give.
 public enum Site: Equatable, Sendable {
-    case moss, claude
+    case moss, claude, deepseek
 
     public var url: URL {
         switch self {
         case .moss: URL(string: "https://platform.moss.cn")!
         case .claude: URL(string: "https://claude.com/claude-code")!
+        case .deepseek: URL(string: "https://platform.deepseek.com/api_keys")!
         }
     }
+}
+
+/// How writing ahead has gone today, and where it is now.
+public struct Lately: Equatable, Sendable {
+    /// The app in front, where taco may read it, and whether the focus there is on a field it
+    /// writes in.
+    public var app: String?
+    public var field = false
+    public var predicting = false
+    public var offered = 0
+    public var taken = 0
+    /// How long the model took each time it was asked today, in seconds.
+    public var took: [Double] = []
+    /// The day these are of.
+    public var day = ""
+
+    public init() {}
 }
 
 /// What a person asks for in taco's window.
@@ -99,18 +117,24 @@ public enum Wish: Equatable, Sendable {
     case log
     /// taco is drawn in this colour from now on.
     case theme(Theme)
+    /// taco writes ahead of a person in other apps, or stops.
+    case ahead(Bool)
+    /// Leave to read other apps: macOS is asked, or where it was asked, its settings are opened.
+    case sight
+    /// A key DeepSeek takes, for writing ahead.
+    case pen(String)
     case quit
 }
 
 /// The pages of taco's window, after the first run.
 public enum Room: String, CaseIterable, Sendable {
-    case home, jobs, projects, settings
+    case voice, jobs, ahead, settings
 
     var title: String {
         switch self {
-        case .home: "Home"
+        case .voice: "Voice"
         case .jobs: "Jobs"
-        case .projects: "Projects"
+        case .ahead: "Write Ahead"
         case .settings: "Settings"
         }
     }
@@ -148,7 +172,13 @@ public final class Setup: ObservableObject {
     @Published public var projects: [String] = []
     @Published public var usual: String?
     /// The page the window is at.
-    @Published public var room: Room = .home
+    @Published public var room: Room = .voice
+    /// Whether a person wants taco to write ahead of them; whether taco may read other apps, and
+    /// has a key for the model that writes.
+    @Published public var ahead = false
+    @Published public var sight = Standing.unmet
+    @Published public var pen = Standing.unmet
+    @Published public var lately = Lately()
     @Published public var theme = Theme.seal {
         didSet { Ink.theme = theme }
     }
@@ -228,7 +258,7 @@ struct Page: Equatable {
 
         case (.voice, let standing):
             title = "Give it a voice"
-            words = "taco speaks through MOSS-Live. Paste your API key: it is kept in your keychain, and goes to MOSS-Live and nowhere else."
+            words = "taco speaks through MOSS-Live. Paste your API key: it is kept on this Mac for you alone to read, and goes to MOSS-Live and nowhere else."
             small = "While taco is on, what your microphone hears is sent to MOSS-Live, which bills by the minute. Turn taco off in the notch, and the microphone closes."
             field = true
             if case .refused(let why) = standing { trouble = why }

@@ -16,7 +16,9 @@ let package = Package(
         .target(name: "Face", dependencies: ["Sessions"]),
         .target(name: "Moss"),
         .target(name: "Ear"),
-        .executableTarget(name: "taco", dependencies: ["Sessions", "Hooks", "Hand", "Wire", "Face", "Moss", "Ear"]),
+        .target(name: "Eye"),
+        .target(name: "Pen", dependencies: ["Eye"]),
+        .executableTarget(name: "taco", dependencies: ["Sessions", "Hooks", "Hand", "Wire", "Face", "Moss", "Ear", "Eye", "Pen"]),
         .executableTarget(name: "taco-hook", dependencies: ["Wire"]),
         .testTarget(name: "SessionsTests", dependencies: ["Sessions"]),
         .testTarget(name: "HooksTests", dependencies: ["Hooks", "Sessions", "Wire"]),
@@ -24,5 +26,7 @@ let package = Package(
         .testTarget(name: "FaceTests", dependencies: ["Face", "Sessions"]),
         .testTarget(name: "MossTests", dependencies: ["Moss"]),
         .testTarget(name: "EarTests", dependencies: ["Ear"]),
+        .testTarget(name: "EyeTests", dependencies: ["Eye"]),
+        .testTarget(name: "PenTests", dependencies: ["Pen", "Eye"]),
     ]
 )

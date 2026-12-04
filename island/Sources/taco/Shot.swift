@@ -82,6 +82,7 @@ enum Shot {
             ("6-working", [rows[4], rows[0]], on, false, "e"),
             ("6-live", [rows[4], rows[0]], on, false, nil),
             ("6-live-thinking", [rows[0]], on, false, nil),
+            ("6-predicting", [rows[0]], { var line = on; line.predicting = "Claude"; return line }(), false, nil),
             ("6-live-edit", [Row(id: "f", name: "把 README 的安装一节重写成三步", cwd: "/Users/k/cesium", kind: .background, phase: .working, doing: Doing(tool: "Edit", what: "/Users/k/cesium/README.md"), used: 12)], on, false, nil),
             ("6-asking", Array(rows.prefix(2)), on, false, nil),
             ("7-done", [rows[2], rows[3]], on, false, "c"),
@@ -232,25 +233,28 @@ enum Shot {
         for beat in Lesson.beats.indices {
             try write(Picture.lesson(at: beat), "\(dir)/l\(beat + 1)-lesson.png")
         }
-        // taco's home, a page at a time, with jobs and projects in it.
+        // taco's window, a page at a time, with jobs and projects in it.
         let home = NSHomeDirectory()
         var finished = Row(id: "f", name: "看看 cesium 的测试为什么挂了", cwd: home + "/cesium", kind: .background, phase: .idle)
         (finished.said, finished.used) = ("挂的是 sched::deadline 里的两个，时钟取整差了一拍；改了以后四十一个全过。", 12)
         let jobs = [rows[4], rows[0], rows[2], finished]
-        for (room, voice, silence, theme) in [(Room.home, Voice.taco(0.7), Silence?.none, Theme.seal), (.home, .off, .off, .seal), (.jobs, .listening, nil, .seal), (.projects, .listening, nil, .seal), (.settings, .listening, nil, .seal), (.home, .listening, nil, .pine), (.settings, .listening, nil, .pine)] {
+        for (room, voice, silence, theme) in [(Room.voice, Voice.taco(0.7), Silence?.none, Theme.seal), (.voice, .off, .unset, .seal), (.jobs, .listening, nil, .seal), (.ahead, .listening, nil, .seal), (.settings, .listening, nil, .seal), (.voice, .listening, nil, .pine), (.settings, .listening, nil, .pine)] {
             let setup = Setup()
             setup.theme = theme
             defer { setup.theme = .seal }
             (setup.stage, setup.standing, setup.voice, setup.login, setup.version) = (nil, met, voice, true, "0.9.0")
+            if silence == .unset { setup.standing[.voice] = .unmet }
             (setup.silence, setup.place, setup.room, setup.jobs) = (silence, "cesium", room, jobs)
+            (setup.ahead, setup.sight, setup.pen) = (true, .met, .met)
+            (setup.lately.app, setup.lately.field, setup.lately.offered, setup.lately.taken, setup.lately.took) = ("Claude", true, 14, 9, [0.71, 0.84, 1.1])
             (setup.projects, setup.usual) = ([home + "/cesium", home + "/life-os", home + "/trio-engine", home + "/research"], home + "/life-os")
-            try write(Picture.window(setup), "\(dir)/h-\(room.rawValue)\(silence == .off ? "-off" : "")\(theme == .pine ? "-pine" : "").png")
+            try write(Picture.window(setup), "\(dir)/h-\(room.rawValue)\(silence == .unset ? "-unset" : "")\(theme == .pine ? "-pine" : "").png")
         }
-        for (name, silence, health) in [("quick", Silence?.none, Health(ping: 84)), ("redialling", .dialling, Health(redialling: true)), ("unpaid", .unpaid, Health()), ("sealed", .sealed, Health())] {
+        for (name, silence, health) in [("quick", Silence?.none, Health(ping: 84)), ("redialling", .dialling, Health(redialling: true)), ("unpaid", .unpaid, Health())] {
             let setup = Setup()
             (setup.stage, setup.standing, setup.voice, setup.login, setup.version) = (nil, met, silence == nil ? .listening : .off, true, "0.9.0")
-            (setup.silence, setup.health, setup.place, setup.room, setup.jobs) = (silence, health, "cesium", .home, jobs)
-            try write(Picture.window(setup), "\(dir)/h-home-\(name).png")
+            (setup.silence, setup.health, setup.place, setup.room, setup.jobs) = (silence, health, "cesium", .voice, jobs)
+            try write(Picture.window(setup), "\(dir)/h-voice-\(name).png")
         }
         print("pictures in \(dir)")
     }

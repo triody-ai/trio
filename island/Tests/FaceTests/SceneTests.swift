@@ -85,7 +85,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         line.silence = .dialling
         #expect(Scene(rows: [], line: line, hovering: false).voice == .waking)
         #expect(line.on)
-        for silence: Silence in [.off, .unset, .sealed, .deaf, .barred, .unpaid] {
+        for silence: Silence in [.off, .unset, .deaf, .barred, .unpaid] {
             line.silence = silence
             #expect(Scene(rows: [], line: line, hovering: false).voice == .off)
             #expect(!line.on)
@@ -467,7 +467,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
     }
 
     @Test func aLineThatCannotBeHadIsDarkAndOneThatIsNotWantedIsNotShown() {
-        for silence: Silence in [.barred, .sealed, .unpaid] { #expect(Health(ping: 84).bars(silence) == .lit(0)) }
+        for silence: Silence in [.barred, .unpaid] { #expect(Health(ping: 84).bars(silence) == .lit(0)) }
         for silence: Silence in [.off, .asleep, .unset, .deaf] { #expect(Health(ping: 84).bars(silence) == .none) }
     }
 }
@@ -500,4 +500,27 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         #expect(Scene(rows: [row("a", .done)], line: Line(), hovering: false).size == .closed)
     }
 
+}
+
+@Suite struct Predictions {
+    private var predicting: Line {
+        var line = Line()
+        line.predicting = "Claude"
+        return line
+    }
+
+    @Test func whileTacoWorksOutWhatComesNextTheNotchWidensAndSaysWhere() {
+        let scene = Scene(rows: [row("a", .working)], line: predicting, hovering: false)
+        #expect(scene.size == .wide && scene.predicting == "Claude" && scene.live == nil)
+    }
+
+    @Test func whatOpensTheNotchComesBeforeIt() {
+        #expect(Scene(rows: [], line: predicting, hovering: true).predicting == nil)
+        var asking = row("b")
+        asking.phase = .asking(ask)
+        #expect(Scene(rows: [asking], line: predicting, hovering: false).predicting == nil)
+        var offered = predicting
+        offered.order = Order(task: "t", project: "cesium")
+        #expect(Scene(rows: [], line: offered, hovering: false).predicting == nil)
+    }
 }
