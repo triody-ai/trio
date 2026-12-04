@@ -206,9 +206,11 @@ final class App: NSObject, NSApplicationDelegate {
         notch?.show()
         sessions()
         hear()
+        reckon()
         Task {
             await penned()
             writeAhead()
+            balance()
         }
         if options.tape.isEmpty, options.welcome || !Mac[.welcomed] {
             setup.stage = .hello
@@ -553,6 +555,32 @@ final class App: NSObject, NSApplicationDelegate {
     private func fetch() async {
         key = Mac.key()
         setup.standing[.voice] = key != nil ? .met : .unmet
+        setup.keys[.moss] = key.map(App.tail)
+    }
+
+    /// What of a key the window shows: its last four characters.
+    nonisolated static func tail(_ key: String) -> String { String(key.suffix(4)) }
+
+    /// A key tried with the service it is for: how quickly it answered, or why it would not do.
+    nonisolated static func trial(_ site: Site, _ key: String) async -> Check {
+        let start = ProcessInfo.processInfo.systemUptime
+        let took = { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+        switch site {
+        case .moss:
+            switch await Socket.takes(key) {
+            case .success?: return .answered(took())
+            case .failure(.credit)?: return .spent
+            case .failure(.key)?: return .refused("MOSS-Live doesn\u{2019}t take this key.")
+            case nil: return .refused("MOSS-Live can\u{2019}t be reached. Check your connection, then try again.")
+            }
+        case .deepseek:
+            switch await DeepSeek.takes(key) {
+            case true?: return .answered(took())
+            case false?: return .refused("DeepSeek doesn\u{2019}t take this key.")
+            case nil: return .refused("DeepSeek can\u{2019}t be reached. Check your connection, then try again.")
+            }
+        case .claude: return .refused("")
+        }
     }
 
     /// Why there is to be no line now; nil when there is to be one.
@@ -794,6 +822,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func tick() {
+        lined(at: now)
         perform(call.tick(at: now))
         if wanted { stirred = now }
         doze()
@@ -1165,30 +1194,41 @@ final class App: NSObject, NSApplicationDelegate {
         case .key(let typed):
             setup.standing[.voice] = .asking
             Task {
-                switch await Socket.takes(typed) {
+                let check = await App.trial(.moss, typed)
+                switch check {
                 // A key whose account is out of credit is the right key: it is kept, and the
                 // notch says what it waits for.
-                case .success?, .failure(.credit)?:
+                case .answered, .spent:
                     do {
                         try await Task.detached(operation: { try Mac.keep(typed) }).value
                         (key, refused) = (typed, nil)
                         setup.standing[.voice] = .met
+                        (setup.keys[.moss], setup.checks[.moss]) = (App.tail(typed), check)
                         if setup.stage == .voice { setup.next() }
                     } catch {
                         setup.standing[.voice] = .refused("taco could not keep the key: \(error).")
                     }
-                case .failure(.key)?:
-                    setup.standing[.voice] = .refused("MOSS-Live doesn\u{2019}t take this key.")
-                case nil:
-                    setup.standing[.voice] = .refused("MOSS-Live can\u{2019}t be reached. Check your connection, then try again.")
+                case .refused(let why): setup.standing[.voice] = .refused(why)
+                case .trying: break
                 }
                 settle()
             }
-        case .forget:
-            Mac.forget()
-            (key, refused) = (nil, nil)
-            setup.standing[.voice] = .unmet
-            settle()
+        case .forget(let site):
+            Mac.forget(site == .moss ? .moss : .deepseek)
+            (setup.keys[site], setup.checks[site]) = (nil, nil)
+            if site == .moss {
+                (key, refused) = (nil, nil)
+                setup.standing[.voice] = .unmet
+                settle()
+            } else {
+                (penKey, setup.pen) = (nil, .unmet)
+                book { $0.balances["deepseek"] = nil }
+                writeAhead()
+            }
+        case .test(let site):
+            guard let held = site == .moss ? key : penKey else { return }
+            setup.checks[site] = .trying
+            Task { setup.checks[site] = await App.trial(site, held) }
         case .claude(let on):
             guard let claude, let plugin else { return }
             setup.standing[.claude] = .asking
@@ -1253,17 +1293,21 @@ final class App: NSObject, NSApplicationDelegate {
         case .pen(let typed):
             setup.pen = .asking
             Task {
-                switch await DeepSeek.takes(typed) {
-                case true?:
-                    do {
-                        try await Task.detached(operation: { try Mac.keep(typed, for: .deepseek) }).value
-                        (penKey, setup.pen) = (typed, .met)
-                        writeAhead()
-                    } catch {
-                        setup.pen = .refused("taco could not keep the key: \(error).")
-                    }
-                case false?: setup.pen = .refused("DeepSeek doesn\u{2019}t take this key.")
-                case nil: setup.pen = .refused("DeepSeek can\u{2019}t be reached. Check your connection, then try again.")
+                let check = await App.trial(.deepseek, typed)
+                if case .refused(let why) = check { return setup.pen = .refused(why) }
+                do {
+                    try await Task.detached(operation: { try Mac.keep(typed, for: .deepseek) }).value
+                    (penKey, setup.pen) = (typed, .met)
+                    (setup.keys[.deepseek], setup.checks[.deepseek]) = (App.tail(typed), check)
+                    // Another key may be another account: what it has left is counted from anew.
+                    book { $0.balances["deepseek"] = nil }
+                    balance()
+                    // What writes ahead was made with the key before: it is made again.
+                    reader?.stop()
+                    (reader, pen) = (nil, nil)
+                    writeAhead()
+                } catch {
+                    setup.pen = .refused("taco could not keep the key: \(error).")
                 }
             }
         case .usual(let folder):
@@ -1278,10 +1322,65 @@ final class App: NSObject, NSApplicationDelegate {
 
     // MARK: writing ahead
 
+    // MARK: what it costs
+
+    /// MOSS-Live charges for the time its line is open, ¥9 an hour for moss-live-1.0; DeepSeek's
+    /// account says itself what it charged.
+    static let hourly = 9.0
+    nonisolated static let spent = NSHomeDirectory() + "/Library/Application Support/taco/spend.json"
+    private var ledger = Ledger()
+    /// Seconds on the line not yet written down, and when the line was last looked at.
+    private var unbooked = 0.0
+    private var looked: Double?
+    /// When DeepSeek's account was last asked what is left.
+    private var balanced = -Double.infinity
+
+    /// A day as the ledger names it: this Mac's day, not Greenwich's.
+    static func day(_ date: Date = Date()) -> String {
+        date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+    }
+
+    /// What was spent before, read at launch.
+    private func reckon() {
+        ledger = (try? Data(contentsOf: URL(fileURLWithPath: App.spent))).flatMap { try? JSONDecoder().decode(Ledger.self, from: $0) } ?? Ledger()
+        book { _ in }
+    }
+
+    /// The ledger, changed, kept, and shown.
+    private func book(_ change: (inout Ledger) -> Void) {
+        change(&ledger)
+        let day = App.day()
+        var moss = ledger.spend(of: "moss", today: day)
+        moss.hourly = App.hourly
+        (setup.spend[.moss], setup.spend[.deepseek]) = (moss, ledger.spend(of: "deepseek", today: day))
+        try? JSONEncoder().encode(ledger).write(to: URL(fileURLWithPath: App.spent), options: .atomic)
+    }
+
+    /// The line's open time is counted as it goes, and written down every half minute.
+    private func lined(at now: Double) {
+        if call.open, let looked { unbooked += now - looked }
+        looked = now
+        if unbooked >= 30 || (!call.open && unbooked > 0) {
+            let seconds = unbooked
+            unbooked = 0
+            book { $0.spent(seconds / 3600 * App.hourly, on: "moss", day: App.day()) }
+        }
+    }
+
+    private func balance() {
+        guard let penKey else { return }
+        balanced = now
+        Task {
+            guard let left = await DeepSeek.balance(penKey) else { return }
+            book { $0.balance(left, of: "deepseek", day: App.day()) }
+        }
+    }
+
     /// The key DeepSeek is asked with.
     private func penned() async {
         penKey = Mac.key(.deepseek)
         setup.pen = penKey != nil ? .met : .unmet
+        setup.keys[.deepseek] = penKey.map(App.tail)
     }
 
     /// Leave to read other apps is given in System Settings, which tells taco nothing: while a
@@ -1315,7 +1414,9 @@ final class App: NSObject, NSApplicationDelegate {
         guard reader == nil else { return }
         let reader = Reader()
         self.reader = reader
-        let model = DeepSeek(key: penKey)
+        let model = DeepSeek(key: penKey) { [weak self] tokens in
+            Task { @MainActor in self?.book { $0.used(tokens, on: "deepseek", day: App.day()) } }
+        }
         Task { [weak self] in
             let examples = await Task.detached(operation: { App.written() + App.spoken() }).value
             guard let self, self.reader === reader else { return }
@@ -1329,10 +1430,14 @@ final class App: NSObject, NSApplicationDelegate {
                 self.show()
             }
             pen.answered = { [weak self] seconds, offered in
-                self?.today {
+                guard let self else { return }
+                self.today {
                     $0.took.append(seconds)
                     if offered { $0.offered += 1 }
                 }
+                // The account is asked what it has left while it is being spent from, and no
+                // more often than every five minutes.
+                if self.now - self.balanced > 300 { self.balance() }
             }
             pen.kept = { example in Task.detached { App.keep(example) } }
             self.pen = pen
@@ -1357,7 +1462,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// How writing ahead has gone today, changed: what is of another day is forgotten first.
     private func today(_ change: (inout Lately) -> Void) {
         var lately = setup.lately
-        let day = Date().formatted(.iso8601.year().month().day())
+        let day = App.day()
         if lately.day != day { (lately.day, lately.offered, lately.taken, lately.took) = (day, 0, 0, []) }
         change(&lately)
         if lately != setup.lately { setup.lately = lately }

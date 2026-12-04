@@ -13,9 +13,11 @@ public final class DeepSeek: Sendable {
     private let site = URL(string: "https://api.deepseek.com")!
     private let session: URLSession
     private let warmed = Warmed()
+    /// The tokens each answer took, read and written, as DeepSeek counted them.
+    private let counted: @Sendable (Int) -> Void
 
-    public init(key: String, model: String = "deepseek-flash") {
-        (self.key, self.model) = (key, model)
+    public init(key: String, model: String = "deepseek-flash", counted: @escaping @Sendable (Int) -> Void = { _ in }) {
+        (self.key, self.model, self.counted) = (key, model, counted)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         configuration.httpMaximumConnectionsPerHost = 2
@@ -29,6 +31,19 @@ public final class DeepSeek: Sendable {
         var request = URLRequest(url: site.appendingPathComponent("models"))
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         _ = try? await session.data(for: request)
+    }
+
+    /// What is left in the account a key is of, in yuan; nil where it could not be asked.
+    public static func balance(_ key: String) async -> Double? {
+        var request = URLRequest(url: URL(string: "https://api.deepseek.com/user/balance")!)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let infos = json["balance_infos"] as? [[String: Any]],
+              let yuan = infos.first(where: { $0["currency"] as? String == "CNY" }) ?? infos.first,
+              let total = (yuan["total_balance"] as? String).flatMap(Double.init)
+        else { return nil }
+        return total
     }
 
     /// Whether DeepSeek takes a key; nil where it could not be asked.
@@ -60,6 +75,7 @@ public final class DeepSeek: Sendable {
             let error = (json?["error"] as? [String: Any])?["message"] as? String
             throw Refused(description: "DeepSeek said \(status)\(error.map { ": \($0)" } ?? "")")
         }
+        if let total = (json?["usage"] as? [String: Any])?["total_tokens"] as? Int { counted(total) }
         let content = message["content"] as? String ?? ""
         return (choices.first?["finish_reason"] as? String) == "length" ? DeepSeek.whole(content) : content
     }

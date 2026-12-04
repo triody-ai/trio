@@ -246,6 +246,8 @@ enum Shot {
             if silence == .unset { setup.standing[.voice] = .unmet }
             (setup.silence, setup.place, setup.room, setup.jobs) = (silence, "cesium", room, jobs)
             (setup.ahead, setup.sight, setup.pen) = (true, .met, .met)
+            (setup.keys, setup.checks) = ([.moss: "x7Qa", .deepseek: "93fd"], [.moss: .answered(412), .deepseek: .answered(286)])
+            setup.spend = [.moss: Spend(today: 4.2, pace: 6.3, hourly: 9), .deepseek: Spend(left: 12.21, today: 0.04, pace: 0.05, tokens: 38_400)]
             (setup.lately.app, setup.lately.field, setup.lately.offered, setup.lately.taken, setup.lately.took) = ("Claude", true, 14, 9, [0.71, 0.84, 1.1])
             (setup.projects, setup.usual) = ([home + "/cesium", home + "/life-os", home + "/trio-engine", home + "/research"], home + "/life-os")
             try write(Picture.window(setup), "\(dir)/h-\(room.rawValue)\(silence == .unset ? "-unset" : "")\(theme == .pine ? "-pine" : "").png")

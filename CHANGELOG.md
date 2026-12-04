@@ -77,7 +77,10 @@ what you said in the Claude Code sessions already on the Mac. On, it always
 offers: an empty field a whole message, a begun one the rest of the
 sentence; off, never. Its switch is at the foot of the notch too. While it works the notch
 widens and its ring beats beside PREDICTING. DeepSeek's `deepseek-flash`
-writes it, with its key kept beside MOSS-Live's.
+writes it, with its key kept beside MOSS-Live's. Each key can be tried,
+changed and removed in the window, and each paid service says what it
+costs: how long DeepSeek's balance lasts at your pace, and what MOSS-Live's
+minutes on the line come to today and in a month.
 
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a

@@ -148,7 +148,6 @@ enum Hearing {
 /// taco's voice: how it stands and the switch for it, then the little it needs to hear and speak.
 private struct VoicePage: View, Settings {
     @ObservedObject var setup: Setup
-    @State private var key = ""
 
     private var on: Bool { setup.silence == nil || setup.silence == .dialling }
 
@@ -192,18 +191,12 @@ private struct VoicePage: View, Settings {
             }
             .padding(.bottom, 36)
 
+            Heading("Cost")
+            Cost(site: .moss, spend: setup.spend[.moss]).padding(.bottom, 32)
+
             Heading("Setup")
             VStack(spacing: 0) {
-                row("MOSS-Live", moss.0, moss.1) {
-                    switch setup.standing[.voice] {
-                    case .met: Button("Remove") { setup.wish(.forget) }.buttonStyle(Key(filled: false))
-                    case .asking: EmptyView()
-                    default: Button("Get a Key") { setup.wish(.site(.moss)) }.buttonStyle(Quiet())
-                    }
-                }
-                if setup.standing[.voice] != .met, setup.standing[.voice] != .asking {
-                    KeyField(prompt: "MOSS API key", key: $key) { setup.wish(.key($0)) }
-                }
+                KeyRow(setup: setup, site: .moss)
                 line
                 row("Microphone", microphone.0, microphone.1) {
                     if setup.standing[.microphone] != .met {
@@ -224,9 +217,6 @@ private struct VoicePage: View, Settings {
         }
         .animation(.easeOut(duration: 0.2), value: setup.silence)
         .animation(.easeOut(duration: 0.18), value: setup.standing)
-        .onChange(of: setup.standing[.voice]) { _, now in
-            if now == .met { key = "" }
-        }
     }
 
     private var health: (String, Color) {
@@ -269,15 +259,6 @@ private struct VoicePage: View, Settings {
 
     static func nap(_ seconds: Double?) -> String {
         seconds.map { "\(Int($0) / 60) MIN" } ?? "NEVER"
-    }
-
-    private var moss: (String?, Color) {
-        switch setup.standing[.voice] {
-        case .met: ("Key saved", Ink.ink3)
-        case .asking: ("Checking\u{2026}", Ink.ink3)
-        case .refused(let why): (why, Ink.seal)
-        default: (nil, Ink.ink3)
-        }
     }
 
     private var microphone: (String?, Color) {
@@ -450,7 +431,6 @@ private struct JobRow: View {
 /// the two things it needs.
 private struct AheadPage: View, Settings {
     @ObservedObject var setup: Setup
-    @State private var key = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -495,20 +475,16 @@ private struct AheadPage: View, Settings {
             }
             .padding(.bottom, 32)
 
+            Heading("Cost")
+            Cost(site: .deepseek, spend: setup.spend[.deepseek]).padding(.bottom, 32)
+
             Heading("Setup")
             VStack(spacing: 0) {
                 row("Accessibility", sight.0, sight.1) {
                     if setup.sight != .met { Button("Allow") { setup.wish(.sight) }.buttonStyle(Key(filled: false)) }
                 }
                 line
-                row("DeepSeek", pen.0, pen.1) {
-                    if setup.pen != .met, setup.pen != .asking {
-                        Button("Get a Key") { setup.wish(.site(.deepseek)) }.buttonStyle(Quiet())
-                    }
-                }
-                if setup.pen != .met, setup.pen != .asking {
-                    KeyField(prompt: "DeepSeek API key", key: $key) { setup.wish(.pen($0)) }
-                }
+                KeyRow(setup: setup, site: .deepseek)
             }
             .background(Tile())
 
@@ -546,14 +522,6 @@ private struct AheadPage: View, Settings {
         }
     }
 
-    private var pen: (String?, Color) {
-        switch setup.pen {
-        case .met: ("Key saved \u{00B7} deepseek-flash", Ink.ink3)
-        case .asking: ("Checking\u{2026}", Ink.ink3)
-        case .refused(let why): (why, Ink.seal)
-        default: (nil, Ink.ink3)
-        }
-    }
 }
 
 // MARK: Settings
@@ -624,6 +592,113 @@ extension Settings {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(minHeight: 52)
+    }
+}
+
+/// A key taco keeps for a service: how it stands, its last four characters and how it did when
+/// last tried; and the way to try it again, change it, let it go, or get one.  A key is tried
+/// before it is kept.
+private struct KeyRow: View, Settings {
+    @ObservedObject var setup: Setup
+    let site: Site
+    @State private var changing = false
+    @State private var key = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row(name, said.0, said.1) {
+                switch standing {
+                case .asking: EmptyView()
+                case .met where changing:
+                    HStack(spacing: 6) {
+                        Button("Remove") { setup.wish(.forget(site)) }.buttonStyle(Quiet())
+                        Button("Cancel") { changing = false }.buttonStyle(Key(filled: false))
+                    }
+                case .met:
+                    HStack(spacing: 6) {
+                        Button("Test") { setup.wish(.test(site)) }.buttonStyle(Key(filled: false))
+                            .disabled(setup.checks[site] == .trying)
+                        Button("Change") { changing = true }.buttonStyle(Key(filled: false))
+                    }
+                default: Button("Get a Key") { setup.wish(.site(site)) }.buttonStyle(Quiet())
+                }
+            }
+            if standing != .asking, standing != .met || changing {
+                KeyField(prompt: "\(name) API key", key: $key) { setup.wish(site == .moss ? .key($0) : .pen($0)) }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: changing)
+        .animation(.easeOut(duration: 0.18), value: standing)
+        .onChange(of: standing) { _, now in
+            if now == .met { changing = false }
+        }
+    }
+
+    private var name: String { site == .moss ? "MOSS-Live" : "DeepSeek" }
+    private var standing: Standing { site == .moss ? setup.standing[.voice] ?? .unmet : setup.pen }
+
+    private var said: (String?, Color) {
+        switch standing {
+        case .asking: return ("Trying the key\u{2026}", Ink.ink3)
+        case .refused(let why): return (why, Ink.seal)
+        case .met:
+            let tail = setup.keys[site].map { "\u{2022}\u{2022}\u{2022}\u{2022}\($0)" } ?? "Saved"
+            switch setup.checks[site] {
+            case .trying?: return ("\(tail)  \u{00B7}  Testing\u{2026}", Ink.ink3)
+            case .answered(let ms)?: return ("\(tail)  \u{00B7}  Works, \(ms) ms", Ink.ink3)
+            case .spent?: return ("\(tail)  \u{00B7}  Out of credit", Ink.seal)
+            case .refused(let why)?: return ("\(tail)  \u{00B7}  \(why)", Ink.seal)
+            case nil: return (tail, Ink.ink3)
+            }
+        default: return (nil, Ink.ink3)
+        }
+    }
+}
+
+/// What a paid service costs, said so it can stop being worried about: how long what is left
+/// lasts, first; under it what is left, what went today, and what a day of use costs lately.
+private struct Cost: View {
+    let site: Site
+    let spend: Spend?
+    @Environment(\.openURL) private var open
+
+    var body: some View {
+        let spend = spend ?? Spend()
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Cost.headline(spend)).font(Ink.text(15, .semibold))
+                    .foregroundStyle((spend.days ?? .infinity) < 3 ? Ink.seal : Ink.ink)
+                    .contentTransition(.numericText())
+                Text(Cost.facts(spend)).font(Ink.text(12)).foregroundStyle(Ink.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Button("Top Up") { open(site.topUp) }.buttonStyle(Quiet())
+        }
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tile())
+        .animation(.snappy, value: spend)
+    }
+
+    static func headline(_ spend: Spend) -> String {
+        if let days = spend.days { return "\(Spend.lasting(days)) left" }
+        if let left = spend.left { return "\(Spend.yuan(left)) left" }
+        return "\(Spend.yuan(spend.today)) today"
+    }
+
+    static func facts(_ spend: Spend) -> String {
+        var facts: [String] = []
+        if spend.days != nil, let left = spend.left { facts.append("\(Spend.yuan(left)) in the account") }
+        if spend.left != nil { facts.append("\(Spend.yuan(spend.today)) today") }
+        if let hourly = spend.hourly {
+            facts.append("\(Int((spend.today / hourly * 60).rounded())) min on the line")
+            facts.append("\u{00A5}\(Int(hourly)) an hour, only while on")
+        }
+        if let tokens = spend.tokens, tokens > 0 { facts.append(tokens >= 1000 ? "\(tokens / 1000)k tokens" : "\(tokens) tokens") }
+        // Where nothing says how long it lasts, what a month of it comes to is what is asked.
+        if spend.days == nil, let pace = spend.pace { facts.append("about \(Spend.yuan(pace * 30).replacingOccurrences(of: ".00", with: "")) a month") }
+        return facts.joined(separator: "  \u{00B7}  ")
     }
 }
 

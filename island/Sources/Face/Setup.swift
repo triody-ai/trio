@@ -58,7 +58,7 @@ public enum First: Equatable, Sendable {
 }
 
 /// Somewhere a person is sent for what taco cannot give.
-public enum Site: Equatable, Sendable {
+public enum Site: Hashable, Sendable {
     case moss, claude, deepseek
 
     public var url: URL {
@@ -68,6 +68,23 @@ public enum Site: Equatable, Sendable {
         case .deepseek: URL(string: "https://platform.deepseek.com/api_keys")!
         }
     }
+
+    /// Where its account is topped up.
+    public var topUp: URL {
+        switch self {
+        case .deepseek: URL(string: "https://platform.deepseek.com/top_up")!
+        default: url
+        }
+    }
+}
+
+/// How a kept key last did when it was tried: being tried, answered in so many milliseconds,
+/// good but of an account with nothing left to spend, or refused and why.
+public enum Check: Equatable, Sendable {
+    case trying
+    case answered(Int)
+    case spent
+    case refused(String)
 }
 
 /// How writing ahead has gone today, and where it is now.
@@ -92,7 +109,9 @@ public enum Wish: Equatable, Sendable {
     /// Leave to use the microphone; where it was refused, the way to where it is given.
     case microphone
     case key(String)
-    case forget
+    /// The key kept for a service is let go of, or tried again.
+    case forget(Site)
+    case test(Site)
     case claude(Bool)
     /// Claude Code is looked for again: a person has installed it since.
     case find
@@ -178,6 +197,12 @@ public final class Setup: ObservableObject {
     @Published public var ahead = false
     @Published public var sight = Standing.unmet
     @Published public var pen = Standing.unmet
+    /// The keys kept, as the window shows them: their last four characters, and how each did
+    /// when it was last tried.
+    @Published public var keys: [Site: String] = [:]
+    @Published public var checks: [Site: Check] = [:]
+    /// What each paid service has cost, and how long what is left lasts.
+    @Published public var spend: [Site: Spend] = [:]
     @Published public var lately = Lately()
     @Published public var theme = Theme.seal {
         didSet { Ink.theme = theme }

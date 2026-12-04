@@ -242,7 +242,17 @@ from:
 - Open taco again (or OPEN TACO under the sessions, or right-click the
   notch) for its window, a page for each thing taco does down its side.
   **Voice**: how taco stands and the switch for it, then its MOSS-Live
-  key, the microphone and when it sleeps. **Jobs**: every job taco handed
+  key, the microphone and when it sleeps. A key, here or for DeepSeek on
+  Write Ahead's page, shows its last four characters and how quickly it
+  answered when last tried; it can be tried again, changed (a new key is
+  tried before it is kept) or removed. Each page also says what its
+  service costs: for DeepSeek, how long what is left in the account lasts
+  at the pace of your last days of use, read from the account's own
+  balance as it goes down (so a change of price changes nothing), with
+  today's spend and tokens; for MOSS-Live, which says no balance, today's
+  minutes on the line at ¥9 an hour and what a month comes to at that
+  pace. What was spent is kept by day in
+  `~/Library/Application Support/taco/spend.json`. **Jobs**: every job taco handed
   over, newest first, with what it is doing or what Claude Code said at
   the end (a click opens it to be read); the projects jobs go to, with
   the default for a job that names none; and whether every Claude Code
