@@ -101,8 +101,9 @@ Qwen3.8.
 
 taco is a voice in the Mac's notch. Say what you want done; what it
 cannot do itself, it hands to Claude Code, and it tells you what came of
-it when the work is done. A live model served by cesium, put to work. It
-lives on the [`island` branch](https://github.com/justkyriecai/cesium/tree/island/island).
+it when the work is done. Its voice runs on MOSS-Live today and moves to
+a model served by cesium next. It lives on the
+[`island` branch](https://github.com/justkyriecai/cesium/tree/island/island).
 
 ## Contributing
 
