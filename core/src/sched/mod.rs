@@ -779,6 +779,9 @@ pub struct Scheduler {
     /// When a batch the last tick held back should go: the earliest deadline among its steps, less the time
     /// the batch is predicted to take.  None when nothing was held.
     held: Option<u64>,
+    /// Before when the world gives nothing (`quiet`): a server that takes its calls' input on a beat says its
+    /// next one.  0 when nothing is said, and a world that gives at any time.
+    quiet_ns: u64,
     /// Whether the door (`open`) has shut.
     shut: bool,
     /// What the door foresaw of the last session it refused for time (`Refusal::Late`).
@@ -808,6 +811,7 @@ impl Scheduler {
             events: Vec::new(),
             counts: Counts::default(),
             held: None,
+            quiet_ns: 0,
             shut: false,
             late: None,
         }
@@ -886,6 +890,12 @@ impl Scheduler {
     /// Nanoseconds a held batch of `stepper` leaves itself over its prediction (`StepperState::guard`).
     pub(super) fn guard_ns(&self, stepper: StepperId) -> u64 {
         (self.steppers[stepper].guard() * 1e9) as u64
+    }
+
+    /// The world gives nothing before `until_ns`: what it gave is all there is until then.  A batch held for
+    /// steps still to come from it (`Release::Hold`) is not held past what can come (`pack`).
+    pub fn quiet(&mut self, until_ns: u64) {
+        self.quiet_ns = until_ns;
     }
 
     /// What the door foresaw of the last session it refused for time; None if it has refused none for time.

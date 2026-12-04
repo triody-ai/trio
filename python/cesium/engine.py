@@ -397,15 +397,22 @@ class Engine:
         return dict(self.append_all([(session, stream, elements)], strict=True)).get(session)
 
     def append_all(
-        self, given: list[tuple[int, str, list]], at: float | None = None, strict: bool = False
+        self,
+        given: list[tuple[int, str, list]],
+        at: float | None = None,
+        strict: bool = False,
+        quiet: float | None = None,
     ) -> list[tuple[int, tuple[float, int]]]:
         """`append`, for everything that came at once: [(session, stream, elements), ...] under one lock and one
         wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one; and
         what came together is dated together, by one reading of the clock (`at`: when it came, if not now).  A
-        session that is gone, or one past its stream's buffer, is passed over, unless `strict`.  The sessions
-        this dated, each with what `append` says of it."""
+        session that is gone, or one past its stream's buffer, is passed over, unless `strict`.  `quiet`: when
+        the world next gives, if the caller knows (a beat's next one): nothing is waited for before then.  The
+        sessions this dated, each with what `append` says of it."""
         now, dated = time.monotonic_ns() if at is None else int(at * 1e9), []
         with self.wake:
+            if quiet is not None:
+                self.core.quiet(int(quiet * 1e9))
             for session, stream, elements in given:
                 try:
                     paced = self.core.append(session, stream, elements, now)

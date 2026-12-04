@@ -265,7 +265,7 @@ class Server:
             if given:
                 # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
                 # against them from here on.
-                for session, (start, slipped) in self.engine.append_all(given, at=now):
+                for session, (start, slipped) in self.engine.append_all(given, at=now, quiet=due + period):
                     if (call := self.held.get(session)) is not None:
                         call.dated(start, slipped)
             n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)

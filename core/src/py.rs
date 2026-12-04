@@ -795,6 +795,11 @@ impl PyScheduler {
         self.inner.close(id, s).map_err(PyValueError::new_err)
     }
 
+    /// The world gives nothing before `until_ns` (`Scheduler::quiet`).
+    fn quiet(&mut self, until_ns: u64) {
+        self.inner.quiet(until_ns)
+    }
+
     /// Of each session, whether it has read its prompts (false for one that is not open).
     fn prompted(&self, ids: Vec<u64>) -> Vec<bool> {
         ids.into_iter().map(|id| self.inner.prompted(id)).collect()
