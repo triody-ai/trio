@@ -8,8 +8,10 @@ the command is `trio`, the core crate is `trio-core`, the image is
 metrics `trio:`, the logger is `trio`, and the realtime event a second of
 the microphone is answered by is `trio.unit.done`. Nothing answers to the
 old names: a client that waits for `cesium.unit.done`, or a deployment that
-sets `CESIUM_API_KEY`, is to be changed with the server. The entries of
-0.9.0 and before keep the names they were written in.
+sets `CESIUM_API_KEY`, is to be changed with the server. Runs kept before
+the rename are read as they are (`trio_engine.bench.goodcall` reads the
+`cesium` wire as `trio`). The entries of 0.9.0 and before keep the names
+they were written in.
 
 Self-Forcing is served (`trio serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
 distilled to make a video three latent frames at a time, played as it is

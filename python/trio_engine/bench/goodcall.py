@@ -37,6 +37,8 @@ PLAYER_S, CALLER_P99, CALLER_P999 = 0.120, 0.005, 0.020
 RING_S = 5.0
 #: Samples a message, for runs from before a run said so: each wire's packet then.
 PACKET_BEFORE = {"trio": 1920, "vllm-omni": 1920, "trio-minicpm-o": 1600, "sglang-omni": 1280}
+#: Wires by the names runs from before the engine was called trio gave them, so those runs are read as they are.
+RENAMED = {"cesium": "trio", "cesium-minicpm-o": "trio-minicpm-o"}
 
 
 def pct(xs, q: float) -> float | None:
@@ -141,6 +143,9 @@ def read_call(rec: dict, wire: str, packet: int) -> dict:
 def read_run(d: Path) -> dict:
     """A run's calls, read; and whether its caller kept time."""
     meta = json.loads((d / "run.json").read_text())
+    meta["wire"] = RENAMED.get(meta["wire"], meta["wire"])
+    if meta["note"].get("system") in RENAMED:
+        meta["note"]["system"] = RENAMED[meta["note"]["system"]]
     recs = []
     for f in sorted([*d.glob("calls-*.jsonl"), *d.glob("calls-*.jsonl.gz")]):
         opener = gzip.open if f.suffix == ".gz" else open
