@@ -94,6 +94,8 @@ class HibikiConfig:
             ("demux_second_stream", False),
             ("depformer_low_rank_embeddings", None),
             ("depformer_kv_repeat", 1),
+            ("layer_scale", None),
+            ("text_card_out", None),
         ):
             if c.get(key, refuse) != refuse:
                 raise ValueError(f"{path}: {key} = {c[key]!r} is not a model cesium runs")

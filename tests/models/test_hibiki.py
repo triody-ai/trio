@@ -3,6 +3,7 @@ side in one batch through the engine, each frame for frame the reference's, thro
 the translation's end.  And, with the real weights on a GPU, the same against the release."""
 
 import copy
+import json
 import os
 
 import pytest
@@ -169,6 +170,18 @@ def test_config_is_read_from_the_release(tmp_path):
     assert cfg.schedule == (0, 1, 2, 2) and cfg.dep_norm
 
 
+@pytest.mark.parametrize(
+    "key, value", [("conditioners", {"description": {}}), ("layer_scale", 0.01), ("text_card_out", 64)]
+)
+def test_a_release_cesium_does_not_run_is_refused(tmp_path, key, value):
+    """A setting the stepper does not compute is refused when the config is read, not met at the first step."""
+    checkpoint(tiny_lm(), tmp_path)
+    c = json.loads((tmp_path / "config.json").read_text())
+    (tmp_path / "config.json").write_text(json.dumps(c | {key: value}))
+    with pytest.raises(ValueError, match=key):
+        hb.HibikiConfig.load(tmp_path)
+
+
 MIMI = os.environ.get("CESIUM_MIMI")
 
 
@@ -203,6 +216,7 @@ def test_the_release_says_what_kyutai_says():
     from pathlib import Path
 
     from moshi.models import loaders
+    from moshi.run_inference import get_condition_tensors
 
     with wave.open(SPEECH) as f:
         assert (f.getnchannels(), f.getframerate(), f.getsampwidth()) == (1, hb.SAMPLE_RATE, 2)
@@ -219,7 +233,8 @@ def test_the_release_says_what_kyutai_says():
         config_path=str(path / "config.json"),
     )
     mimi, lm = info.get_mimi(device=dev), info.get_moshi(device=dev, dtype=torch.float32)
-    gen = kyutai.LMGen(lm, use_sampling=False)
+    # The release's fuser fuses nothing, and kyutai's server still hands LMGen what it fuses: none.
+    gen = kyutai.LMGen(lm, use_sampling=False, condition_tensors=get_condition_tensors(info.model_type, lm, 1, 1.0))
     want = []
     with torch.no_grad(), gen.streaming(1), mimi.streaming(1):
         heard = [

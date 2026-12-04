@@ -50,7 +50,16 @@ def config(positional: str, context: int) -> dict:
         "kv_repeat": KV_REPEAT,
         "depformer_kv_repeat": 1,
         "conditioners": {},
+        "fuser": {
+            "cross_attention_pos_emb": False,
+            "cross_attention_pos_emb_scale": 1,
+            "sum": [],
+            "prepend": [],
+            "cross": [],
+        },
         "cross_attention": False,
+        "layer_scale": None,
+        "text_card_out": None,
         "depformer_weights_per_step_schedule": SCHEDULE,
         "model_type": "hibiki",
         "lm_gen_config": {"temp": 0.8, "temp_text": 0.8, "top_k": 250, "top_k_text": 250},
@@ -62,7 +71,7 @@ def tiny_lm(positional: str = "rope_concat", context: int = 64, seed: int = 0) -
     """kyutai's model as its loader makes it of the config, random, with its loader's end-of-text fix."""
     torch.manual_seed(seed)
     c = config(positional, context)
-    kw = {k: v for k, v in c.items() if k not in ("conditioners", "model_type", "lm_gen_config", "moshi_name")}
+    kw = {k: v for k, v in c.items() if k not in ("conditioners", "fuser", "model_type", "lm_gen_config", "moshi_name")}
     kw["demux_second_text_stream"] = kw.pop("demux_second_stream")
     kw.pop("cross_attention")
     m = kyutai.LMModel(**kw, device="cpu", dtype=torch.float32).eval()
