@@ -70,7 +70,9 @@ async def serve(wire_name: str, port: int, delay: float, most: int, stop: asynci
                         heard += n
                 elif kind in ("session.close", "input_audio_buffer.commit"):
                     await asyncio.sleep(delay)
-                    await ws.send(json.dumps({"type": "session.closed" if kind == "session.close" else "response.done"}))
+                    await ws.send(
+                        json.dumps({"type": "session.closed" if kind == "session.close" else "response.done"})
+                    )
         except websockets.ConnectionClosed:
             pass
         finally:

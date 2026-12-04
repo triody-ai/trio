@@ -9,5 +9,7 @@ from importlib.metadata import version as _version
 
 try:
     __version__ = _version("cesium-engine")  # the one in core/Cargo.toml, which the package was built with
-except PackageNotFoundError:  # the source tree on the path, not installed: the bench's caller runs so, beside any server
+except (
+    PackageNotFoundError
+):  # the source tree on the path, not installed: the bench's caller runs so, beside any server
     __version__ = "0+source"

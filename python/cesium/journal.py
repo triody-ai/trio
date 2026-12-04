@@ -100,7 +100,9 @@ class Journal:
 
     def save(self, path: str) -> None:
         """The run, and each stepper's knobs when saved (`PyScheduler.knobs`): a replay starts from them."""
-        kept = {k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses", "refused")}
+        kept = {
+            k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses", "refused")
+        }
         kept["flying"] = dict(self.batches)  # sent and not back yet: what a run that stopped was waiting on
         kept["knobs"] = [self.core.knobs(i) for i in range(len(self.names()))] if self.core is not None else None
         with open(path, "wb") as f:

@@ -78,7 +78,9 @@ def paced(rec: dict, frame: int, rate: int, packet: int) -> dict:
         if whole > len(done):
             done += [at] * (whole - len(done))
             edges.append(whole - 1)
-    answers = {k: j for k, d in enumerate(done) if 0 <= (j := last_packet(k, frame, shifts, d, rate, packet)) < len(sends)}
+    answers = {
+        k: j for k, d in enumerate(done) if 0 <= (j := last_packet(k, frame, shifts, d, rate, packet)) < len(sends)
+    }
     lat = [done[k] - sends[j][2] for k, j in answers.items()]
     ref = {k: sends[j][2] + frame / rate for k, j in answers.items()}
     lo, hi = int(len(done) * 0.1), math.ceil(len(done) * 0.9)
@@ -188,7 +190,9 @@ def floor(runs: list[dict]) -> float | None:
     by = collections.defaultdict(list)
     for r in runs:
         if r["caller"]["ok"] and r["meta"]["table"]["kind"] == "serial":
-            by[system(r), r["meta"]["note"].get("config", "-")] += [c["p99"] for c in r["calls"] if c["measured"] and c["whole"] and c["p99"] is not None]
+            by[system(r), r["meta"]["note"].get("config", "-")] += [
+                c["p99"] for c in r["calls"] if c["measured"] and c["whole"] and c["p99"] is not None
+            ]
     return min((pct(v, 0.5) for v in by.values() if v), default=None)
 
 
@@ -303,7 +307,13 @@ def plot_latency(table: dict, q: str, path: str, gpu: str = "") -> None:
             pts, ceiling = row["points"], row["ceiling"]
             x = [p[0] for p in pts]
             for a, b in zip(pts, pts[1:]):
-                ax.plot([a[0], b[0]], [1e3 * a[1], 1e3 * b[1]], color=color, lw=2.2, ls="--" if a[0] == 1 and b[0] > 16 else "-")
+                ax.plot(
+                    [a[0], b[0]],
+                    [1e3 * a[1], 1e3 * b[1]],
+                    color=color,
+                    lw=2.2,
+                    ls="--" if a[0] == 1 and b[0] > 16 else "-",
+                )
             ax.plot(x, [1e3 * p[1] for p in pts], "o", color=color, ms=6)
             ax.plot(x, [1e3 * p[2] for p in pts], ":", color=color, lw=1.2)
             for load, _, worst, _ in pts:
@@ -338,8 +348,12 @@ def plot_latency(table: dict, q: str, path: str, gpu: str = "") -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("runs", nargs="+", type=Path)
-    p.add_argument("--floor", type=float, help="F, ms: the model's own latency, one call alone.  Unless said, the "
-                   "least over the systems of the median per-call p99 of their serial runs among RUNS")
+    p.add_argument(
+        "--floor",
+        type=float,
+        help="F, ms: the model's own latency, one call alone.  Unless said, the "
+        "least over the systems of the median per-call p99 of their serial runs among RUNS",
+    )
     p.add_argument("--target", type=float, default=0.99, help="share of calls that must be good")
     p.add_argument("--plot", help="write the curves here (.svg, .png)")
     p.add_argument("--json", help="write every run's reading and the curves here")
@@ -360,7 +374,8 @@ def main(argv: list[str] | None = None) -> None:
             f"{sum(bool(c['error']) for c in cs if c['measured'])} failed, {r['missing']} missing; "
             f"per-call p99 median {1e3 * (pct(p99, 0.5) or 0):.0f} ms; caller p99 {r['caller']['p99_ms']} ms"
             + ("" if r["caller"]["ok"] else " LATE CALLER, left out")
-            + " | good " + " ".join(f"{b}:{attainment(r, f + b / 1e3):.3f}" for b in (50, 100, 150, 300, 500))
+            + " | good "
+            + " ".join(f"{b}:{attainment(r, f + b / 1e3):.3f}" for b in (50, 100, 150, 300, 500))
         )
     table = curves(runs, f, a.target)
     print("C(B), Erlangs carried with", f"{100 * a.target:g}% of calls good; B in ms over F = {a.floor:g} ms")

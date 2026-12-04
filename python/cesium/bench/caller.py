@@ -290,7 +290,10 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                         audio.append((now, h[1]))
                         got[0], big[0] = got[0] + h[1], max(big[0], h[1])
                         # Whole by the reader's rule: hung up on at once, as one that answers every frame is.
-                        if frames_owed and got[0] >= (frames_owed - max(DEFICIT, -(-big[0] // wire.frame))) * wire.frame:
+                        if (
+                            frames_owed
+                            and got[0] >= (frames_owed - max(DEFICIT, -(-big[0] // wire.frame))) * wire.frame
+                        ):
                             done.set()
                     elif h[0] == "unit":
                         units.append((h[1], now))

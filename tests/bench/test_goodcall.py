@@ -37,7 +37,9 @@ def test_poisson_keeps_its_load_open_through_the_window():
 
 
 def test_capacity_reads_between_the_loads_that_bracket_the_target():
-    assert goodcall.capacity([(32, 1.0), (64, 0.995), (96, 0.95)], 0.99) == pytest.approx((64 + 32 * 0.005 / 0.045, "64..96"))
+    assert goodcall.capacity([(32, 1.0), (64, 0.995), (96, 0.95)], 0.99) == pytest.approx(
+        (64 + 32 * 0.005 / 0.045, "64..96")
+    )
     assert goodcall.capacity([(32, 0.9)], 0.99) == (0.0, "below 32")
     assert goodcall.capacity([(32, 1.0), (64, 1.0)], 0.99) == (64, "at least 64")
 
@@ -166,7 +168,9 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
     assert all(c["whole"] for c in inn)
     for c in inn:  # the server's 30 ms and a few of the loopback's; a shared login node's tail is tens of ms
         assert 0.029 <= c["p50"] <= 0.034 and c["p99"] <= 0.060
-    assert goodcall.attainment(run, 0.040) == pytest.approx(sum(c["measured"] for c in inn) / run["meta"]["table"]["measured"])
+    assert goodcall.attainment(run, 0.040) == pytest.approx(
+        sum(c["measured"] for c in inn) / run["meta"]["table"]["measured"]
+    )
     assert math.isclose(goodcall.attainment(run, 0.020), 0.0)
 
 
