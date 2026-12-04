@@ -38,7 +38,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap" && git -C "$here" archive HEAD | tar -x -C "$snap" || exit 1
     plan=$2
     shift 2
-    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-6},JOURNAL=${JOURNAL:-}" "$snap/scripts/hpc_goodcall.sh"
+    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-12},JOURNAL=${JOURNAL:-}" "$snap/scripts/hpc_goodcall.sh"
     echo "snapshot $snap ($rev)"
     exit
 fi
@@ -158,27 +158,37 @@ stop() {  # the server's own process group, and nobody else's
     sleep 20  # its ports and its memory back
 }
 
-table() {  # load seed: the table every system of the line is driven by, made once
-    local t=$OUT/tables/$WIRE_LINE-load$1-s$2.json
+table() {  # load seed: the table every system of the line is driven by, made once, named by all it is made of
+    local t
+    if [ "$1" = 0 ]; then
+        t=$OUT/tables/$WIRE_LINE-serial$SERIAL-$((LONGEST / 3))s.json
+    else
+        t=$OUT/tables/$WIRE_LINE-load$1-s$2-w$WARM-$WINDOW-m$MEDIAN-$LONGEST.json
+    fi
     mkdir -p "$OUT/tables"
-    if [ ! -f "$t" ]; then
+    if [ ! -f "$t" ]; then  # two jobs may make it at once: each its own, and the same, moved into place whole
         if [ "$1" = 0 ]; then
-            "$CALLER" -m cesium.bench.arrivals --serial "$SERIAL" --seconds "$((LONGEST / 3))" > "$t.tmp"
+            "$CALLER" -m cesium.bench.arrivals --serial "$SERIAL" --seconds "$((LONGEST / 3))" > "$t.$JOB"
         else
             "$CALLER" -m cesium.bench.arrivals --load "$1" --seed "$2" --warm "$WARM" --window "$WINDOW" \
-                --median "$MEDIAN" --longest "$LONGEST" > "$t.tmp"
-        fi
-        mv "$t.tmp" "$t"
+                --median "$MEDIAN" --longest "$LONGEST" > "$t.$JOB"
+        fi && mv "$t.$JOB" "$t" || { rm -f "$t.$JOB"; return 1; }
     fi
     echo "$t"
 }
 
 drive() {  # system config load seed: one run
-    local d=$RAW/$1/$2/$REV/load$3-s$4 t; t=$(table "$3" "$4")
+    local d=$RAW/$1/$2/$REV/load$3-s$4 t; t=$(table "$3" "$4") || { say "no table for load $3"; return 1; }
     [ -f "$d/run.json" ] && { say "$1@$2 load $3 seed $4: kept"; return 0; }
+    mkdir -p "${d%/*}"
+    # One job a run: the lock is the job's, and one whose job is gone is taken over.
+    if ! mkdir "$d.lock" 2> /dev/null; then
+        local owner; owner=$(cat "$d.lock/job" 2> /dev/null)
+        if [ -n "$owner" ] && qstat "$owner" > /dev/null 2>&1; then say "$1@$2 load $3 seed $4: job $owner has it"; return 0; fi
+    fi
+    echo "$JOB" > "$d.lock/job"
     [ -d "$d" ] && { say "$1@$2 load $3 seed $4: a stopped run, driven again"; rm -rf "$d"; }
     say "$1@$2 load $3 seed $4"
-    mkdir -p "${d%/*}"
     local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = cesium ] && journal=1
     [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
@@ -189,6 +199,7 @@ drive() {  # system config load seed: one run
     gzip -q "$d"/calls-*.jsonl 2> /dev/null
     local line; line=$("$CALLER" -m cesium.bench.goodcall "$d" 2>&1 | head -1)
     say "  $line"
+    rm -rf "$d.lock"
     kill -0 $PID 2> /dev/null || { say "$1@$2: the server died; the end of its log:"; tail -20 "$LOGF" | tee -a "$LOG"; return 1; }
 }
 
