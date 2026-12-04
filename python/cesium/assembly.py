@@ -236,7 +236,7 @@ def minicpm_o(
     speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
     # What speaks is in halves where the backbone is: a turn keeps a set of keys and values an Euler step, a
     # third of a gigabyte a call in halves.  And a turn may be in any of the checkpoint's voices.
-    voices = [call.recording(path) for path in sorted((loader.resolve(model) / "assets").glob("*.wav"))]
+    voices = [call.recording(p) for p in sorted((loader.resolve(model, also=mo.ASSETS) / "assets").glob("*.wav"))]
     speak = mo.Wave(
         model,
         dtype=torch.float32 if dtype == torch.float32 else torch.float16,

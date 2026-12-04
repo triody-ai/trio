@@ -35,6 +35,9 @@ from .hift import RATE as SAMPLES
 from .speech import RATE
 from .voice import Voice
 
+#: What of the checkpoint speaks, beside its weights: the flow, the vocoder and the readers of a voice, and the
+#: voices' recordings.
+ASSETS = ("assets/token2wav/*", "assets/*.wav")
 #: Codes a turn's first unit must have before it is spoken: the vendor's, which is the fewest whose frames the
 #: vocoder can hold a seam's worth of back.
 FEWEST = 5
@@ -73,7 +76,7 @@ class Wave(Stepper):
         checkpoint's own is ten.  `turns`: turns being spoken at once, of which a call has at most one (as
         many as `slots` unless said).  `longest`: seconds of the longest voice a turn may be spoken in: what
         a turn keeps is as large as its voice and two seconds more."""
-        self.models = loader.resolve(model) / "assets" / "token2wav"
+        self.models = loader.resolve(model, also=ASSETS) / "assets" / "token2wav"
         self.dtype, self.steps = dtype, steps
         self.most = turns or slots
         #: The most frames of a voice, and with them the keys a turn keeps at most.
