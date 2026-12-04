@@ -473,9 +473,11 @@ MOSHI = os.environ.get("CESIUM_MOSHI")
 @pytest.mark.skipif(not MOSHI, reason="CESIUM_MOSHI names no Moshi checkpoint (kyutai/moshiko-pytorch-bf16)")
 def test_moshi_agrees_with_kyutai_on_its_weights():
     """kyutai's Moshi on its real weights, in bf16 on one GPU: the microphone (CESIUM_CLIP, a wav at 24 kHz; or
-    seconds of quiet noise) through cesium's whole call, Mimi's two ends and the model in its graphs, and through
-    kyutai's own loop (`LMGen`, greedy) fed what kyutai's Mimi heard of it.  Two bf16 implementations part after a
-    while; what is held to is the first seconds, and how far they go together is printed."""
+    seconds of quiet noise) through cesium's whole call, Mimi's two ends and the model in its graphs, and kyutai's
+    own loop (`LMGen`, greedy) fed what cesium's Mimi heard of it, so that the model is held to its oracle and Mimi
+    to its own (`test_mimi_steppers_stream_as_kyutai_does`).  Two bf16 implementations part after a while; what is
+    held to is the first seconds, and how far they go together is printed, with how far kyutai's Mimi on the card
+    hears what cesium's does."""
     import wave
 
     from moshi.models import loaders
@@ -495,30 +497,26 @@ def test_moshi_agrees_with_kyutai_on_its_weights():
         pcm = (torch.randn(n * pp.FRAME) * 300).to(torch.int16).numpy()
     frames = [pcm[i * pp.FRAME : (i + 1) * pp.FRAME] for i in range(n)]
 
-    device = torch.device("cuda")
-    mimi = loaders.get_mimi(str(path / pp.MIMI_NAME), device=device)
-    lm = loaders.get_moshi_lm(str(path / pp.MOSHI_NAME), device=device, dtype=torch.bfloat16)
-    said: list[int] = []
-    gen = LMGen(lm, use_sampling=False, on_text_hook=lambda t: said.append(int(t[0])))
-    want = []
-    with torch.no_grad(), mimi.streaming(1), gen.streaming(1):
-        for f in frames:
-            x = torch.from_numpy(f.astype(np.float32) / 32768.0).to(device).view(1, 1, -1)
-            out = gen.step(mimi.encode(x))
-            want.append(list(pp.SILENCE) if out is None else out[0, 1:, 0].tolist())
-    del lm, gen, mimi
-    torch.cuda.empty_cache()
-
     stepper = pp.Moshi(str(path), dtype=torch.bfloat16, max_batch_size=4)
-    steppers = [pp.MimiEncoder(str(path), slots=4), stepper, pp.MimiDecoder(str(path), slots=4)]
+    enc = pp.MimiEncoder(str(path), slots=4)
+    steppers = [enc, stepper, pp.MimiDecoder(str(path), slots=4)]
     engine = Engine(START, "cuda", memory=0.5, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     prompts, sampling, conds = stepper.open(stepper.voices()[0])
     events: list = []
-    session = engine.open(
-        pipeline.personaplex(), prompts, {"moshi": {**sampling["moshi"], "temperature": 0.0}}, on_event=events.append
-    )
+    heard: list[list[int]] = []
+
+    def on(e):
+        events.append(e)
+        if e[0] == "output" and e[2] == "mimi_enc.codes":
+            # A page is the encoder's again once the model has read it: copied as it comes.
+            (page,) = e[5][2]
+            heard.append(enc.pages[page // enc.ppc, page % enc.ppc].tolist())
+
+    call = pipeline.personaplex()
+    call.outputs += [call.stream("mimi_enc.codes"), call.stream("moshi.codes")]  # what the model is given and says
+    session = engine.open(call, prompts, {"moshi": {**sampling["moshi"], "temperature": 0.0}}, on_event=on)
     for f in frames:
         engine.append(session, "mic", [(("bytes", f.tobytes()), 1)])
         while engine.step():
@@ -530,10 +528,26 @@ def test_moshi_agrees_with_kyutai_on_its_weights():
     codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
     pcm_frames = sum(e[0] == "output" and e[2] == "mimi_dec.pcm" for e in events)
 
+    device = torch.device("cuda")
+    mimi = loaders.get_mimi(str(path / pp.MIMI_NAME), device=device)
+    lm = loaders.get_moshi_lm(str(path / pp.MOSHI_NAME), device=device, dtype=torch.bfloat16)
+    said: list[int] = []
+    gen = LMGen(lm, use_sampling=False, on_text_hook=lambda t: said.append(int(t[0])))
+    want, kyutai_heard = [], []
+    with torch.no_grad(), mimi.streaming(1), gen.streaming(1):
+        for f, h in zip(frames, heard):
+            x = torch.from_numpy(f.astype(np.float32) / 32768.0).to(device).view(1, 1, -1)
+            kyutai_heard.append(mimi.encode(x)[0, :, 0].tolist())
+            out = gen.step(torch.tensor(h, device=device).view(1, -1, 1))
+            want.append(list(pp.SILENCE) if out is None else out[0, 1:, 0].tolist())
+
     def together(a: list, b: list) -> int:
         return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
 
     agree = {"text": together(text, said), "codes": together(codes, want)}
-    print(f"\nkyutai and cesium agree on the first {agree} of {n} frames; {pcm_frames} frames of pcm")
-    assert len(text) == len(codes) == pcm_frames == n
+    print(
+        f"\nkyutai and cesium agree on the first {agree} of {n} frames; {pcm_frames} frames of pcm; their Mimis "
+        f"hear {sum(a == b for a, b in zip(heard, kyutai_heard))} frames alike\n  cesium {text[:40]}\n  kyutai {said[:40]}"
+    )
+    assert len(heard) == len(text) == len(codes) == pcm_frames == n
     assert min(agree.values()) >= 2 * pp.FRAME_RATE, agree

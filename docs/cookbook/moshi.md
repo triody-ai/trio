@@ -74,8 +74,10 @@ its frame of voice back.
 
 - The model's text and codes agree with kyutai's own loop
   (`moshi.models.lm.LMGen`) token for token on tiny random checkpoints in
-  the tests; on the real weights in bf16 the two part after a while, as two
-  bf16 implementations do.
+  the tests. On the real weights in bf16 on an H200, fed the same frames of
+  Mimi codes, the two say the same text for the first 124 of 150 frames
+  and the same codes for the first 30; then they part, as two bf16
+  implementations do.
 - Mimi runs as kyutai ships it, a slot a call. Its state is in the
   package's objects, not in pages.
 - kyutai's server encodes a call's first frame and then starts its encoder
