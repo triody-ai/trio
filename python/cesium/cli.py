@@ -76,8 +76,9 @@ def _memory(arg: str | list) -> list[int | float]:
 def serve(a: argparse.Namespace) -> None:
     from . import front
 
-    # Every thread's stack to the log on SIGUSR1: a server that has stopped stepping says where it is.
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    # Every thread's stack to the log on SIGUSR1: a server that has stopped stepping says where it is.  The process's
+    # own stderr, not whatever sys.stderr is now: faulthandler writes to a file descriptor.
+    faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)
     row = _row(a)
     row.check()
     a.device = _device(a.device, row.devices)
