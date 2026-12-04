@@ -1,0 +1,271 @@
+"""Hibiki against kyutai's own loop: `LMGen`, greedy, on a tiny random model in the release's layout, calls side by
+side in one batch through the engine, each frame for frame the reference's, through the speaker hanging up and
+the translation's end.  And, with the real weights on a GPU, the same against the release."""
+
+import copy
+import os
+
+import pytest
+import torch
+
+pytest.importorskip("moshi")
+from moshi.models import lm as kyutai
+
+from cesium import pipeline
+from cesium.engine import Engine, chunk_for
+from cesium.models import hibiki as hb
+from cesium.recipe import START
+from cesium.stepper import Binding, Manifest, Stepper
+from support.hibiki import CARD, DEP_Q, N_Q, checkpoint, tiny_lm
+
+MB = 1 << 20
+HEARD = N_Q - DEP_Q
+
+
+def reference(m: kyutai.LMModel, frames: list, context: int) -> list:
+    """What kyutai's loop says for `frames`, then for the speaker hanging up (the end token on every codebook
+    heard, then silence) until it says the end of its text or has said `context` frames more: (text, codes) a
+    step, None where it says nothing yet."""
+    gen = kyutai.LMGen(copy.deepcopy(m), use_sampling=False)
+    said = []
+    tail = [[CARD] * HEARD] + [list(hb.SILENCE[:HEARD])] * (context - 1)
+    with torch.no_grad(), gen.streaming(1):
+        for i, f in enumerate(frames + tail):
+            out = gen.step(torch.tensor(f).view(1, HEARD, 1))
+            if out is None:
+                said.append(None)
+                continue
+            text, codes = int(out[0, 0, 0]), out[0, 1:, 0].tolist()
+            if i >= len(frames) and text == hb.TEXT_EOS:
+                break
+            said.append((text, codes))
+    return said
+
+
+class CodesEncoder(Stepper):
+    """Stands in for Mimi's encoder: the microphone's elements are frames of codes already, one a page."""
+
+    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=HEARD * 4)
+
+    def bind(self, b: Binding) -> None:
+        self.cls = b.emit_class
+        self.pages = b.arena.pages(b.emit_class, (HEARD,), torch.int32)
+        self.ppc = self.pages.shape[1]
+
+    def step(self, steps):
+        outs = []
+        for r in steps:
+            if not r.fresh:
+                outs.append([])
+                continue
+            (codes,) = [v for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh]
+            page = r.emit[0]
+            self.pages[page // self.ppc, page % self.ppc] = torch.tensor(codes, dtype=torch.int32)
+            outs.append([(("pages", self.cls, [page]), 1)])
+        return outs
+
+
+def test_hibiki_follows_lmgen_frame_for_frame(tmp_path, monkeypatch):
+    """Every call's translation ends on the model's end of text, after an end said early in two of them (fed back
+    as padding, as kyutai's loader has it); and each call is within its window, so what cesium keeps of it in
+    pages of four is all the reference attends to."""
+    want = follow_lmgen(tmp_path, monkeypatch, "rope_concat")
+    assert all(len(w) < 40 for w in want)
+
+
+def test_hibiki_reads_a_rope_that_pairs_neighbours(tmp_path, monkeypatch):
+    """A checkpoint whose RoPE pairs neighbouring dimensions (kyutai's "rope", the first Hibiki's): its query and
+    key rows reordered as they load."""
+    follow_lmgen(tmp_path, monkeypatch, "rope", tokens_per_page=1)
+
+
+def test_hibiki_slides_its_window_as_lmgen_does(tmp_path, monkeypatch):
+    """A context shorter than the call: the model attends to the last `context` frames, the pages before them go
+    back, and what it says is still the reference's.  A page a token, so the window cesium keeps is exactly the
+    reference's ring."""
+    follow_lmgen(tmp_path, monkeypatch, "rope_concat", context=24, n_frames=30, tokens_per_page=1)
+
+
+def follow_lmgen(tmp_path, monkeypatch, positional, context=40, n_frames=12, tokens_per_page=4) -> list:
+    monkeypatch.setattr(hb, "SILENCE", tuple(c % CARD for c in hb.SILENCE))  # the tiny model's codebooks are smaller
+    m = tiny_lm(positional, context)
+    checkpoint(m, tmp_path, positional, context)
+    g = torch.Generator().manual_seed(9)
+    # Three calls, the third joining while the others talk, each with its own speaker.
+    calls = [torch.randint(0, CARD, (n_frames, HEARD), generator=g).tolist() for _ in range(3)]
+    want = [reference(m, frames, context) for frames in calls]
+
+    stepper = hb.Hibiki(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
+    assert stepper.manifest.sliding_window == context
+    steppers = [CodesEncoder(), stepper]
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = pipeline.personaplex(lm="hibiki")
+    p.nodes.pop()  # no decoder here: the codes are the output
+    p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
+    p.outputs = [p.stream("hibiki.text"), p.stream("hibiki.codes")]
+
+    events = [[] for _ in calls]
+    sessions = [None] * len(calls)
+
+    def dial(i):
+        prompts, sampling, conds = stepper.open("")
+        sampling["hibiki"]["temperature"] = 0.0
+        sessions[i] = engine.open(p, prompts, sampling, conds=conds, on_event=events[i].append)
+
+    dial(0)
+    dial(1)
+    for f in range(n_frames):
+        if f == 5:
+            dial(2)
+        for i, frames in enumerate(calls):
+            k = f - (5 if i == 2 else 0)
+            if 0 <= k < n_frames:
+                engine.append(sessions[i], "mic", [(("tokens", frames[k]), 1)])
+        while engine.step():
+            pass
+    for i in (0, 1):
+        engine.close(sessions[i], "mic")
+    for k in range(n_frames - 5, n_frames):
+        engine.append(sessions[2], "mic", [(("tokens", calls[2][k]), 1)])
+        while engine.step():
+            pass
+    engine.close(sessions[2], "mic")
+    while engine.step():
+        pass
+
+    silence = list(hb.SILENCE[:DEP_Q])
+    for i, (ev, w) in enumerate(zip(events, want)):
+        assert ev[-1] == ("finished", sessions[i]), ev[-3:]
+        text = [e[5][1][0] for e in ev if e[0] == "output" and e[2] == "hibiki.text"]
+        codes = [e[5][1] for e in ev if e[0] == "output" and e[2] == "hibiki.codes"]
+        assert text[-1] == stepper.end_token
+        # Silence while the reference says nothing yet, then what it says, frame for frame, to its end.
+        expected = [(hb.TEXT_PAD, silence) if s is None else s for s in w]
+        assert list(zip(text[:-1], codes)) == expected, f"call {i}"
+    assert len(engine) == 0
+    return want
+
+
+def test_a_call_is_told_nothing(tmp_path):
+    """No prompt: a call's voice and instructions, which every client sends, change nothing of it."""
+    checkpoint(tiny_lm(), tmp_path)
+    stepper = hb.Hibiki(str(tmp_path), dtype=torch.float32, max_batch_size=4)
+    assert stepper.open("NATF2", "You are a pirate.") == stepper.open("")
+    prompts, _, conds = stepper.open("")
+    assert prompts == {"hibiki": ("tokens", [])} and conds == {}
+
+
+def test_config_is_read_from_the_release(tmp_path):
+    """The release's own config.json says everything: what is read of it, against what kyutai's model makes."""
+    checkpoint(tiny_lm(), tmp_path)
+    cfg = hb.HibikiConfig.load(tmp_path)
+    m = tiny_lm()
+    assert (cfg.n_q, cfg.dep_q, cfg.heard, cfg.lag) == (N_Q, DEP_Q, HEARD, 2)
+    assert cfg.kv_heads * 2 == cfg.heads and not cfg.interleaved
+    assert cfg.ffn == m.transformer.layers[0].gating.linear_out.weight.shape[1]
+    assert cfg.dep_ffn == m.depformer.layers[0].gating[0].linear_out.weight.shape[1]
+    assert cfg.schedule == (0, 1, 2, 2) and cfg.dep_norm
+
+
+MIMI = os.environ.get("CESIUM_MIMI")
+
+
+@pytest.mark.skipif(not MIMI, reason="CESIUM_MIMI names no Mimi weights")
+def test_silence_is_the_frame_mimi_says_most_for_silence():
+    """`SILENCE`, what the model hears after the speaker has hung up: of a minute of zeros (past its first second),
+    the frame Mimi codes most often."""
+    import collections
+
+    from moshi.models import loaders
+
+    mimi = loaders.get_mimi(MIMI, device="cpu", num_codebooks=16)
+    with torch.no_grad():
+        codes = mimi.encode(torch.zeros(1, 1, hb.FRAME * 60))[0].T.tolist()
+    frame, _ = collections.Counter(tuple(c) for c in codes[10:]).most_common(1)[0]
+    assert frame == hb.SILENCE
+
+
+HIBIKI, SPEECH = os.environ.get("CESIUM_HIBIKI"), os.environ.get("CESIUM_HIBIKI_SPEECH")
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    not (HIBIKI and SPEECH and torch.cuda.is_available()),
+    reason="CESIUM_HIBIKI (the release's snapshot) and CESIUM_HIBIKI_SPEECH (a mono 24 kHz wav), on a GPU",
+)
+def test_the_release_says_what_kyutai_says():
+    """The release, in float32, through cesium's Mimi and model, against kyutai's: the speech encoded by their
+    Mimi, streamed, and translated by their `LMGen`, greedy; then the speaker hangs up.  Frame for frame, text
+    and codes, to the end of the translation."""
+    import wave
+    from pathlib import Path
+
+    from moshi.models import loaders
+
+    with wave.open(SPEECH) as f:
+        assert (f.getnchannels(), f.getframerate(), f.getsampwidth()) == (1, hb.SAMPLE_RATE, 2)
+        pcm = f.readframes(20 * hb.SAMPLE_RATE)
+    frames = [pcm[i : i + 2 * hb.FRAME] for i in range(0, len(pcm) - 2 * hb.FRAME + 1, 2 * hb.FRAME)]
+    path, dev = Path(HIBIKI), torch.device("cuda")
+    cfg = hb.HibikiConfig.load(path)
+
+    info = loaders.CheckpointInfo.from_hf_repo(
+        "kyutai/hibiki-zero-3b-pytorch-bf16",
+        moshi_weights=str(path / cfg.weights),
+        mimi_weights=str(path / cfg.mimi),
+        tokenizer=str(path / cfg.tokenizer),
+        config_path=str(path / "config.json"),
+    )
+    mimi, lm = info.get_mimi(device=dev), info.get_moshi(device=dev, dtype=torch.float32)
+    gen = kyutai.LMGen(lm, use_sampling=False)
+    want = []
+    with torch.no_grad(), gen.streaming(1), mimi.streaming(1):
+        heard = [
+            mimi.encode(torch.frombuffer(bytearray(f), dtype=torch.int16).float().div(32768).view(1, 1, -1).to(dev))
+            for f in frames
+        ]
+        tail = [torch.full_like(heard[0], cfg.card)] + [torch.tensor(hb.SILENCE, device=dev).view(1, -1, 1)] * 400
+        for i, codes in enumerate(heard + tail):
+            out = gen.step(codes)
+            if out is None:
+                want.append(None)
+                continue
+            text, said = int(out[0, 0, 0]), out[0, 1:, 0].tolist()
+            if i >= len(frames) and text == hb.TEXT_EOS:
+                break
+            want.append((text, said))
+    del lm, gen
+    torch.cuda.empty_cache()
+
+    from cesium.models.moshi import MimiEncoder
+
+    model = hb.Hibiki(str(path), dtype=torch.float32, max_batch_size=4, context=len(want) + 8)
+    steppers = [MimiEncoder("", slots=4, weights=str(path / cfg.mimi), codebooks=cfg.heard), model]
+    engine = Engine(START, "cuda", memory=0.5, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = pipeline.personaplex(lm="hibiki")
+    p.nodes.pop()
+    p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
+    p.outputs = [p.stream("hibiki.text"), p.stream("hibiki.codes")]
+    prompts, sampling, conds = model.open("")
+    sampling["hibiki"]["temperature"] = 0.0
+    events = []
+    session = engine.open(p, prompts, sampling, conds=conds, on_event=events.append)
+    for f in frames:
+        engine.append(session, "mic", [(("bytes", f), 1)])
+        while engine.step():
+            pass
+    engine.close(session, "mic")
+    while engine.step():
+        pass
+    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "hibiki.text"]
+    codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "hibiki.codes"]
+    got = list(zip(text[:-1], codes))
+    silence = list(hb.SILENCE[: cfg.dep_q])
+    expected = [(hb.TEXT_PAD, silence) if s is None else s for s in want]
+    same = next((i for i, (a, b) in enumerate(zip(got, expected)) if a != b), min(len(got), len(expected)))
+    words = "".join(model.piece(t) for t, _ in expected if t not in model.wordless)
+    assert got == expected, f"the same for {same} of {len(expected)} frames; kyutai's translation: {words}"
