@@ -294,6 +294,8 @@ class Temporal(Llama):
         max_batch_size: int,
     ):
         self.moshi = cfg
+        # kyutai's ring: the context's last positions to the position, where the table keeps whole pages.
+        self.window = cfg.context
         hf = {
             "model_type": "llama",
             "hidden_size": cfg.dim,

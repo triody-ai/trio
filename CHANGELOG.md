@@ -24,6 +24,12 @@ under random arrivals with 99 % of them answered within 103 ms, where
 kyutai's own server serves one call at a time. `docs/cookbook/hibiki-zero.md`
 says how.
 
+A PersonaPlex or Moshi call that outlasts its window (3000 frames, four
+minutes, or `--context`) attended to up to a page less one of frames
+kyutai's ring had let go, and from there said other things than kyutai's
+loop. It now attends to its window to the frame: attention takes a
+window, and masks the positions of a call's oldest page that have left it.
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats

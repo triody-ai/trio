@@ -164,9 +164,10 @@ def test_moshi_follows_the_reference_frame_for_frame(tmp_path, monkeypatch):
 
 def test_moshi_slides_its_window_as_the_reference_does(tmp_path, monkeypatch):
     """A context shorter than the call: the model attends to the last `context` positions, the pages before
-    them go back (`Manifest.context`), and what it says is still the reference's, frame for frame.  A page a
-    token, so the window cesium keeps is exactly the reference's ring."""
-    follow_the_reference(tmp_path, monkeypatch, context=24, n_frames=30, tokens_per_page=1)
+    them go back (`Manifest.context`), and what it says is still the reference's, frame for frame.  Pages of
+    five: the oldest page a call keeps holds positions the window has left, which the model does not attend to,
+    as the reference's ring no longer has them."""
+    follow_the_reference(tmp_path, monkeypatch, context=24, n_frames=30, tokens_per_page=5)
 
 
 def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int = 12, tokens_per_page: int = 4):
@@ -232,7 +233,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
         assert len(engine) == 0
 
 
-@pytest.mark.parametrize("context, n_frames, tokens_per_page", [(64, 12, 4), (24, 30, 1)])
+@pytest.mark.parametrize("context, n_frames, tokens_per_page", [(64, 12, 4), (24, 30, 5)])
 def test_moshi_follows_kyutais_loop_frame_for_frame(tmp_path, monkeypatch, context, n_frames, tokens_per_page):
     """kyutai's Moshi, served by the same stepper: no system prompt, a step reading the frame just heard, as
     kyutai's own `LMGen` steps it, greedy.  A step's text is the token LMGen samples on that step; its codes are
