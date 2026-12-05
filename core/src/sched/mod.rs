@@ -296,6 +296,9 @@ pub enum StepKind {
         /// position from `from + len` on down by `len`, as though each had been computed there.  `start` is
         /// where the step's positions are after them.
         forget: Vec<(u64, u64)>,
+        /// A node that reads a stream: what it reads this step (`embeds`) came beside its writer's window
+        /// (`Element::beside`), with no clock dating it.
+        beside: bool,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
         /// for a step that penalizes repeats, the distinct ones, in order of

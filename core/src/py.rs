@@ -290,7 +290,9 @@ pub(crate) struct Step {
     pub context: Vec<i32>,
     /// A window's elements, or the whole stream a denoising node reads: (pos, len, payload).
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
-    /// A window's element of the stream beside it, taken whole when it comes: (pos, len, payload).
+    /// A window's element of the stream beside it, taken whole when it comes: (pos, len, payload).  Of a node
+    /// that reads a stream, what it reads this step if that came beside its writer's window, with no clock
+    /// dating it: (the position of the first of it, its pages, None).
     pub beside: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
     pub to_pos: u64,
@@ -371,12 +373,17 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             emit,
             decode_steps,
             forget,
+            beside,
             context,
             last,
             cut,
             cond,
         } => {
             step.forget = forget.clone();
+            if *beside {
+                let first = tokens.iter().position(|&t| t < 0).unwrap_or(0) as u64;
+                step.beside = vec![(start + first, embeds.len() as u64, py.None())];
+            }
             step.last = *last;
             step.cut = *cut;
             step.decode_steps = *decode_steps;

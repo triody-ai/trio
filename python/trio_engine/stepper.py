@@ -74,7 +74,8 @@ class Manifest:
     #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page
     #: rides with the token, one position a step (a talker); otherwise an element's positions are the node's
     #: own, a page each, run like a prompt's placeholders (`step.tokens` -1 where `step.embeds` go, `row.context`
-    #: everything before), and what it samples follows them.  A row asked for a token may answer None: it has
+    #: everything before), and what it samples follows them; a step that reads what its input's writer made of an
+    #: element beside its window says so (`step.beside`).  A row asked for a token may answer None: it has
     #: stopped, and nothing it said is a position.  Where its input closed at what it has read (`step.last`), the
     #: stop ends the stretch: the node's outputs close, and it starts over from its prompt (which may be said to
     #: be empty) when its input opens again, or ends if the input has ended.

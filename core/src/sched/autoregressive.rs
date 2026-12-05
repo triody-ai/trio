@@ -442,11 +442,16 @@ impl Autoregressive {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
         };
-        let last = match (pipeline.nodes[n].inputs.first(), &self.reading) {
-            (Some(&input), Some(r)) => {
-                streams[input].stretch_end(r.stretch) == Some(r.consumed + embeds.len() as u64)
-            }
-            _ => false,
+        let (last, beside) = match (pipeline.nodes[n].inputs.first(), &self.reading) {
+            (Some(&input), Some(r)) => (
+                streams[input].stretch_end(r.stretch) == Some(r.consumed + embeds.len() as u64),
+                !embeds.is_empty()
+                    && streams[input]
+                        .range(r.consumed, r.consumed + 1)
+                        .next()
+                        .is_some_and(|e| e.beside),
+            ),
+            _ => (false, false),
         };
         self.resume(spec, arena);
         let Autoregressive {
@@ -567,6 +572,7 @@ impl Autoregressive {
             emit,
             decode_steps: steps,
             forget: forgot.clone(),
+            beside,
             context,
             last,
             cut: *cut,

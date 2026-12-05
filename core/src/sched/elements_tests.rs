@@ -74,6 +74,8 @@ fn call(window: u64) -> (Scheduler, ClassId, usize, usize) {
 #[derive(Default)]
 struct Script {
     read: Vec<Read>,
+    /// Whether what each read came beside its writer's window.
+    beside: Vec<bool>,
 }
 
 type Read = (u64, Vec<(u64, u64)>, usize);
@@ -115,11 +117,13 @@ impl Script {
                     start,
                     forget,
                     pages,
+                    beside,
                     ..
                 },
             ) => {
                 if tokens.iter().any(|&t| t < 0) {
                     self.read.push((*start, forget.clone(), pages.len()));
+                    self.beside.push(*beside);
                     StepOutput::token(7)
                 } else {
                     assert!(forget.is_empty(), "told once, by the step that reads");
@@ -218,6 +222,8 @@ fn what_came_beside_widens_the_window_for_good_and_goes_as_the_oldest_does() {
     );
     let r = lm(&s).reading.as_ref().unwrap();
     assert_eq!((r.widened, r.beside, r.kept.len()), (1, 2, 4));
+    // Its stepper is told which it read was told and not a second: the second element it read.
+    assert_eq!(script.beside, vec![false, true, false, false, false, false]);
 }
 
 #[test]
