@@ -34,6 +34,10 @@
 # TOLD="30:It is sunny.|60:...": results the call is told with those seconds (a `|` between them),
 # given to the vendor's loop and then to trio as the line gives them.
 # WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
+
+# TOLD="30:It is sunny.|60:...": results that came in those seconds (a `|` between them), told when the model
+# may be told one, by the vendor's demo loop and then by trio as the line tells them.
+# WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
 # examples/realtime.py: the first half minute of the microphone, and what came back (OUT/reply.wav).
 # POLICY: how the scheduler sends batches (`Engine.policy`'s release: greedy, fifo); hold unless said.
 # EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most

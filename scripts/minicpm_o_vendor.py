@@ -7,12 +7,16 @@ the call as trio's backbone is given one and what it should say of it:
 
   before, voice, after   the prompt: tokens, the reference audio as the backbone reads it [n, hidden], tokens
   heard                  the microphone as the backbone reads it, ten vectors a second [seconds, 10, hidden]
-  units                  of every second: the backbone's tokens (to the `<unit>` it waits at), the speech
-                         decoder's codes (None of a second it only listened to), whether the turn ended
+  units                  of every unit, a second's or a result's (`told`): the backbone's tokens (to the
+                         `<unit>` it waits at), the speech decoder's codes (None of a unit it only listened
+                         in), whether the turn ended, whether it listened
 
-`--told 12:"It is sunny."` tells the model a task's result with a second (Realtime-Venus): `<backend>`, the text,
-`</backend>` after its audio, as the checkpoint's loop is given one (`text_list`); what it was given is written
-down (`told`, the tokens by second), and is no part of what the backbone said.
+`--told 12:"It is sunny."` tells the model a task's result that came in second 12 (Realtime-Venus), as the vendor's
+demo server does (`demos/model/adapter.py`): it goes in when the model says no turn of its own and no answer to
+a result before it (`append_prefill`), between two seconds, as a unit of text alone (`streaming_prefill(None,
+None, ["<backend>...</backend>"])`) that the backbone draws after; and until a unit ends a turn, which one that
+listens does not, its answer holds the next result back.  What it was given is written down (`told`: the unit
+that read it, the second it came in and its tokens), and is no part of what the backbone said.
 
 `--greedy` takes the largest wherever the loop draws, the speech decoder's draws among them: then the call is a
 function of its microphone, and scripts/minicpm_o_calls.py holds trio to it token for token.
@@ -45,7 +49,7 @@ def main() -> None:
     p.add_argument("--frames", type=Path, nargs="*", help="what the camera shows: a picture a second, in turn")
     p.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     p.add_argument("--greedy", action="store_true")
-    p.add_argument("--told", nargs="*", default=[], help="SECOND:TEXT, a task's result told with that second")
+    p.add_argument("--told", nargs="*", default=[], help="SECOND:TEXT, a task's result that came in that second")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
 
@@ -123,36 +127,56 @@ def main() -> None:
     assert all(isinstance(x, int) for x in prompt[:at] + prompt[at + 1 :]), "a prompt of tokens around one voice"
 
     unit, unit_end = duplex.unit_token_id, duplex.tokenizer.convert_tokens_to_ids("</unit>")
-    results = {int(second): text for second, text in (told.split(":", 1) for told in a.told)}
-    heard, seen, units, costs, told = [], [], [], [], {}
+    results = sorted((int(second), text) for second, text in (told.split(":", 1) for told in a.told))
+    heard, seen, units, costs, told = [], [], [], [], []
+    # The demo server's two generations: a turn the model says of its own accord (`fg_gen`), which a unit that
+    # listens or ends the turn finishes, and its answer to a result (`resume_gen`), which only the end of a
+    # turn finishes.  A result goes in when neither is open.
+    talking = answering = False
+
+    def generate(k: int, n: int, read: int) -> dict:
+        """A unit's generation, after its prefill: what the backbone said is written down past the `read`
+        positions of what it was given."""
+        out = duplex.streaming_generate(decode_mode="greedy" if a.greedy else "sampling")
+        spoken = codes[n] if len(codes) > n else None
+        units.append(([*fed[read:], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
+        if not out["is_listen"]:
+            print(f"{k:3d} {out['text']!r} {len(spoken or [])} codes{' .' if out['end_of_turn'] else ''}", flush=True)
+        return out
+
     for k in range(seconds):
+        if results and results[0][0] <= k and not (talking or answering):
+            came, text = results.pop(0)
+            fed.clear()
+            ids = duplex.tokenizer.encode(f"<backend>{text}</backend>", add_special_tokens=False)
+            given = duplex.streaming_prefill(None, None, [f"<backend>{text}</backend>"], 1, False)
+            assert given.get("success", True), f"a result before second {k}: {given}"
+            assert fed[: 1 + len(ids)] == [unit, *ids], f"a result before second {k}: {fed[:4]}"
+            told.append({"unit": len(units), "came": came, "ids": ids})
+            out = generate(k, len(codes), 1 + len(ids))
+            answering = not out["end_of_turn"]
         fed.clear()
         n = len(codes)
         t = time.perf_counter()
         shown = {"frame_list": [pictures[k % len(pictures)]]} if pictures else {}
-        if k in results:
-            shown["text_list"] = [f"<backend>{results[k]}</backend>"]
         given = duplex.streaming_prefill(audio_waveform=mic[k * RATE : (k + 1) * RATE], **shown)
         assert given.get("success", True), f"second {k}: {given}"
-        out = duplex.streaming_generate(decode_mode="greedy" if a.greedy else "sampling")
-        costs.append(time.perf_counter() - t)
         # A unit as the backbone was given it: <unit>, the frame between its two tokens if the camera showed
         # one, the second's audio, and then what the backbone said of them.
         end = max(i for i, x in enumerate(fed) if torch.is_tensor(x))
         vectors = [x for x in fed[: end + 1] if torch.is_tensor(x)]
-        assert fed[0] == unit and fed[-1] == unit_end and len(vectors) == 1 + bool(pictures), f"second {k}: {fed[:6]}"
-        assert all(isinstance(x, int) for x in fed[end + 1 :]), f"second {k}: more than a second of audio in a unit"
+        assert fed[0] == unit and len(vectors) == 1 + bool(pictures), f"second {k}: {fed[:6]}"
         heard.append(fed[end])
         if pictures:
             seen.append(vectors[0])
-        if k in results:  # the result, after the second's audio: what it was told, not what it said
-            ids = duplex.tokenizer.encode(shown["text_list"][0], add_special_tokens=False)
-            assert fed[end + 1 : end + 1 + len(ids)] == ids, f"second {k}: {fed[end + 1 : end + 4]}"
-            told[k], end = ids, end + len(ids)
-        spoken = codes[n] if len(codes) > n else None
-        units.append(([*fed[end + 1 :], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
-        if not out["is_listen"]:
-            print(f"{k:3d} {out['text']!r} {len(spoken or [])} codes{' .' if out['end_of_turn'] else ''}", flush=True)
+        out = generate(k, n, end + 1)
+        costs.append(time.perf_counter() - t)
+        assert fed[-1] == unit_end and all(isinstance(x, int) for x in fed[end + 1 :]), f"second {k}: {fed[-4:]}"
+        if answering:
+            answering = not out["end_of_turn"]
+        else:
+            talking = not (out["is_listen"] or out["end_of_turn"])
+    assert not results, f"results never told: {results}"
     assert len({len(h) for h in heard}) == 1, f"seconds of {sorted({len(h) for h in heard})} vectors"
     torch.save(
         {
@@ -174,7 +198,7 @@ def main() -> None:
     )
     spoke = sum(spoken is not None for _, spoken, _, _ in units)
     print(
-        f"{seconds} seconds, {spoke} spoken, {sum(end for _, _, end, _ in units)} turns ended; "
+        f"{seconds} seconds and {len(told)} results, {spoke} units spoken, {sum(end for _, _, end, _ in units)} turns ended; "
         f"a prompt of {at} + {len(prompt[at])} + {len(prompt) - at - 1}; the loop's median second took "
         f"{sorted(costs)[len(costs) // 2] * 1e3:.0f} ms"
     )

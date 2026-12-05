@@ -8,6 +8,10 @@ without `--wave` it ends at the codes.  A result says which it was (`scope`).  A
 results in (Realtime-Venus, `told`) is told them with the same seconds: as the line tells them, the backbone's
 vectors of the tokens with the second's last tenth, read by trio's senses after its audio.
 
+results in (Realtime-Venus, `told`) is told them as the line tells them: each from the second it came in, when
+the model may be told one (`Answers.quiet`), the backbone's vectors of its tokens on the stream `told`, which
+trio's senses read beside the microphone as it comes.
+
     check   one call, greedy, a second at a time: `omni.text` and `speech.s3` against the vendor's.  The vendor
             never speaks a unit that ends a turn and then listens, and leaves its speech decoder in the turn
             that is over (tests/support/minicpm_o.py says why trio does not follow it): the codes are
@@ -49,6 +53,7 @@ from trio_engine.stepper import Binding, Manifest, Stepper
 from trio_engine.tokenizer import Tokenizer
 from trio import pipeline
 from trio_engine.models.minicpm_o.see import HEADER
+from trio_engine.models.minicpm_o.call import Answers
 
 UNIT = 1.0
 SLICES = 10  # positions of the microphone to a unit: a tenth of a second each
@@ -63,11 +68,13 @@ def told(a, call: dict, dtype: torch.dtype) -> dict[int, bytes]:
     """What a call was told with each second, as the line gives it with a tenth (`Delegating.told`)."""
     from trio_engine.models import loader
 
+def told(a, call: dict, dtype: torch.dtype) -> list[tuple[int, bytes]]:
+    """The results a call was told, in order: the second each came in, and what the line gives (`Delegating.told`)."""
+    from trio_engine.models import loader
+
     name = "llm.model.embed_tokens.weight"
-    return {
-        k: HEADER.pack(0, len(ids)) + raw(loader.rows(loader.resolve(a.model), name, ids).to(dtype))
-        for k, ids in call.get("told", {}).items()
-    }
+    path = loader.resolve(a.model)
+    return [(r["came"], raw(loader.rows(path, name, r["ids"]).to(dtype))) for r in call.get("told", [])]
 
 
 class Heard(Stepper):
@@ -91,19 +98,17 @@ class Heard(Stepper):
     def step(self, steps):
         outs = []
         for r in steps:
-            fresh = [v for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh]
-            if not fresh:
-                outs.append([])
-                continue
-            # A result told with the second is its vectors after the second's, less the header that says so.
-            second = self.hidden * SLICES * self.dtype.itemsize
-            bare = b"".join(bytes(v)[:second] + bytes(v)[second + HEADER.size :] for v in fresh)
-            vectors = torch.frombuffer(bytearray(bare), dtype=torch.uint8).view(self.dtype)
-            vectors = vectors.view(-1, self.hidden)
-            mine = list(r.emit[: len(vectors)])
-            idx = torch.tensor(mine, device=self.pages.device)
-            self.pages[idx // self.pages.shape[1], idx % self.pages.shape[1]] = vectors.to(self.pages.device)
-            outs.append([(("pages", self.cls, mine), len(mine))])
+            # A result told beside the second goes first, an element of its own (`Sense.step`).
+            given = [bytes(v) for _, _, (_, v) in r.beside]
+            given += [b"".join(bytes(v) for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh)]
+            out, at = [], 0
+            for piece in filter(None, given):
+                vectors = torch.frombuffer(bytearray(piece), dtype=torch.uint8).view(self.dtype).view(-1, self.hidden)
+                mine, at = list(r.emit[at : at + len(vectors)]), at + len(vectors)
+                idx = torch.tensor(mine, device=self.pages.device)
+                self.pages[idx // self.pages.shape[1], idx % self.pages.shape[1]] = vectors.to(self.pages.device)
+                out.append((("pages", self.cls, mine), len(mine)))
+            outs.append(out)
         return outs
 
 
@@ -301,11 +306,13 @@ def check(a) -> None:
         ear.seen, pieces = [], shown(a, ear.eye, pieces)
     results = told(a, call, dtype)
     t = omni.tokens
+    answers = Answers(t)
     events, done, whole = [], threading.Event(), threading.Semaphore(0)
 
     def on_event(e):
         events.append((time.monotonic(), e))
         if e.kind == "output" and e.stream == "omni.text":
+            answers.text(e.data, e.pos)
             for token in e.data:
                 if token == t.unit:
                     whole.release()
@@ -317,21 +324,36 @@ def check(a) -> None:
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
     session = open_call(engine, p, omni, speech, prompt, on_event, greedy=True)
     t0 = time.perf_counter()
+    sounded = 0
     for k, second in enumerate(call["heard"].to(dtype)):
+        # The backbone has answered every second before this one: a result that came by now goes in if the line
+        # would tell it once all the model said is out (the speech decoder has said every unit it was given, a
+        # unit's sound here), and is read before this second.
+        if results and results[0][0] <= k:
+            given = sounded + len(answers.spoken)
+            while len(speech.stops.get(session, [])) < given:
+                time.sleep(0.005)
+            while answers.spoken:
+                answers.audio()
+            sounded = given
+        if results and results[0][0] <= k and answers.quiet(SLICES * k):
+            answers.told()
+            engine.append(session, "told", [(("bytes", results.pop(0)[1]), 1)])
+            assert whole.acquire(timeout=300) and not done.is_set(), events[-1]
         if pieces:
-            given = pieces[k * SLICES : (k + 1) * SLICES]
-            given[-1] += results.get(k, b"")
-            engine.append(session, "mic", [(("bytes", piece), 1) for piece in given])
+            engine.append(session, "mic", [(("bytes", piece), 1) for piece in pieces[k * SLICES : (k + 1) * SLICES]])
         else:
-            engine.append(session, "mic", [(("bytes", raw(second) + results.get(k, b"")), SLICES)])
+            engine.append(session, "mic", [(("bytes", raw(second)), SLICES)])
         assert whole.acquire(timeout=300) and not done.is_set(), events[-1]
+    assert not results, f"results never told: {[came for came, _ in results]}"
     # The call is over when its last unit has been spoken: a microphone closed under the speech decoder would end
     # its turn there, and it would say less of that unit than the vendor, who has no end of a call.
     spoken = omni.given.get(session, 0)
     until = time.monotonic() + 300
     while len(speech.stops.get(session, [])) < spoken and time.monotonic() < until:
         time.sleep(0.01)
-    engine.close(session, "mic")
+    for given in p.inputs:
+        engine.close(session, given.name)
     assert done.wait(300), "the call did not end"
     took = time.perf_counter() - t0
     stop.set()
@@ -359,6 +381,10 @@ def check(a) -> None:
         "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
         "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
         "told": {k: len(ids) for k, ids in call.get("told", {}).items()},
+
+        "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
+        "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
+        "told": [{"unit": r["unit"], "came": r["came"], "tokens": len(r["ids"])} for r in call.get("told", [])],
         "turns": {
             "vendor": sum(end for _, _, end, _ in call["units"]),
             "trio": sum(e.kind == "paused" and e.stream == "speech.s3" for _, e in events),
@@ -539,7 +565,8 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
                 closing.append(c.session)
         engine.append_all(given)
         for session in closing:
-            engine.close(session, "mic")
+            for stream in p.inputs:
+                engine.close(session, stream.name)
     deadline = time.monotonic() + 60
     for c in calls:
         if c.session is not None:
