@@ -237,8 +237,12 @@ start() {
     return 1
 }
 stop() {  # the server's own process group, and nobody else's
-    kill -TERM -- -$PID 2> /dev/null
+    # The server first, which singularity hands the signal to: the group holds the mount of the image it runs
+    # from too, and a server still ending (its atexit reads the image) when that went died of a bus error.
+    kill -TERM $PID 2> /dev/null
     for _ in $(seq 1 30); do kill -0 $PID 2> /dev/null || break; sleep 2; done
+    kill -TERM -- -$PID 2> /dev/null
+    sleep 2
     kill -KILL -- -$PID 2> /dev/null
     sleep 20  # its ports and its memory back
 }
