@@ -81,6 +81,82 @@ writes it, with its key kept beside MOSS-Live's. Each key can be tried,
 changed and removed in the window, and each paid service says what it
 costs: how long DeepSeek's balance lasts at your pace, and what MOSS-Live's
 minutes on the line come to today and in a month.
+Realtime-Venus is served (`cesium serve
+inclusionAI/Realtime-Venus/Realtime-Venus-Omni`): MiniCPM-o's call, with
+a model that hands off what takes long. The line asks the client to call
+a `delegate` function as OpenAI's Realtime API asks for a tool call, and
+the client's `conversation.item.create` with the result is read with the
+next second of the microphone. A model in a folder of a Hugging Face
+repository is served by `owner/name/folder`, and a repository of
+several models says how to serve each. A MiniCPM-o checkpoint downloaded
+from the Hub now has its flow and vocoder's files.
+
+A batch held for the steps the world is still to give no longer waits for
+input that cannot come before the next beat: a server that takes its
+calls' frames on a beat says when the next one is. On 555 of 7436 beats
+of 64 PersonaPlex calls every frame was in and the encoder started 40 ms
+later. Under random arrivals on an H200 a call's p99 is now 36 ms alone
+and 62 ms at 64 calls.
+
+Every knob the scheduler decides a model's batches and calls by is that
+model's, read from its recipe for the card (`cesium/cookbook/<model>/<card>.toml`),
+and `cesium serve` prints which recipe it serves by. A model with no
+recipe for its card is served by where a tune starts from, and says so.
+
+`cesium serve --context N` keeps N positions of a call in place of the
+model's own, and `--flow-steps` sets MiniCPM-o's Euler steps a chunk, so
+two servers compared keep the same window. MiniCPM-o says when each
+second of the microphone is answered (`cesium.unit.done`), as SGLang-Omni
+says `sglang.unit.done`. A server prints every thread's stack to its log
+on `SIGUSR1`.
+
+`python -m cesium.bench.caller` drives any of the realtime servers (cesium,
+vLLM-Omni, SGLang-Omni) with calls that come and go at random, 20 ms of
+microphone a packet, and `python -m cesium.bench.goodcall` reads its runs:
+how many Erlangs a card carries with 99 % of calls good within a latency
+budget, and each call's latency against the calls on the line
+(`bench/results/goodcall`).
+
+A call is answered a frame for every frame it sent. The silence the
+server makes a call's first frame up with, and a late one, moved its
+frames on, and at hang-up the audio left made a frame more than the
+client sent: a client that counts frames, as vLLM-Omni's driver does,
+failed one call in twelve for it at 160 calls of PersonaPlex.
+
+A stepper is timed once it is bound, before anyone calls: PersonaPlex
+runs a step of each of its programs as a call would, and of the largest
+at a whole window of context. The cost model starts from what they
+took, and the door's first rounds are foreseen from them; a server that
+had seen nothing let its first calls in on what it made of a few small
+batches.
+
+A stepper that runs single positions as programs of fixed rows has a cost
+model that knows them: each program pays a fixed cost of its own, and
+every batch the same for each position of context its rows read. The
+door books every call at all the context it will keep, and leaves itself
+the measured spread of the round over its prediction, where it left a
+constant 8 ms over a line fit through every batch. A step that stalls
+is told to the fit as twice its prediction.
+
+Under `hold`, a batch of the steps the world feeds a beat is never cut:
+the steps it left would be a batch of their own on every beat after, and
+from 192 calls of PersonaPlex up the server fell behind and stayed behind.
+
+How the scheduler sends batches is a value, and a server started with
+`CESIUM_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
+and still does), `greedy` (a batch goes as soon as it can), `window` (a
+fixed time after a stepper first had a step) or `fifo` (every stepper a
+queue by arrival), with the guard a held batch leaves itself and a factor
+on every prediction, and `admit_late`: the door lets in a call it foresees
+making the round late, so that where a policy itself falls behind can be
+measured. They are what hold is measured against, on the same data
+structures. `GET /journal?save=PATH` keeps the whole journal on the
+server's disk, for a replay.
+
+A prompt kept as a call's window moves on is part of the window, not
+beside it: a call holds no more than its window. The door had owed each
+call its window and its prompt again, a sixth more for MiniCPM-o at a
+context of 3200, and let 123 calls onto an H200 that holds 144.
 
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
@@ -98,6 +174,16 @@ is told with its next step (`step.cut`) and ends its turn as it would
 have ended one itself, and over WebRTC what the track had not played is
 let go. It was a flag set on the model behind the scheduler, and the turn
 went on being spoken until the model's next second.
+
+The calls' beat is the first call's. It fell every frame time from the
+server's start, wherever that put it against a caller: a client whose
+frames came on its edge was in step only with a frame of silence in hand,
+heard a frame later and answered with a frame more than it sent, and
+calls that picked up together waited up to a frame time for a beat they
+had not chosen. The first call on the beat now sets it, half a frame time after its
+audio comes, as the scheduler's beat already was: room for the calls
+that picked up with it, which a server of sixty-four of them reads over
+more than a quarter of one.
 
 What keeps a call on time is the engine's, whoever runs it. A call's
 clock was set by the server, at each beat, and nothing is collected under

@@ -27,7 +27,8 @@ from .arena import Arena, arena_bytes
 from .events import GOES_ON
 from .journal import Journal
 from .pipeline import Pipeline
-from .stepper import Binding, Stepper
+from .recipe import Knobs, Recipe, turned
+from .stepper import Binding, Stepper, replayed_by
 from .worker import ProcessWorker, Workers
 
 #: An event, as a session's listener is handed one: an `Output`, a `Paused`, a `Finished` or a `Failed` of events.py.
@@ -108,6 +109,7 @@ class Worker:
 
     def __init__(self, engine: Engine, name: str):
         self.engine = engine
+        self.name = name
         self.cuda_streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
         self.batches: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._loop, name=f"cesium-{name}", daemon=True).start()
@@ -117,6 +119,7 @@ class Worker:
 
     def _loop(self) -> None:
         with contextlib.ExitStack() as current:
+            current.enter_context(replayed_by(self.name))
             for s in self.cuda_streams:
                 current.enter_context(torch.cuda.stream(s))
                 # The thread's first touch of the device sets its context up: tens of milliseconds, paid here
@@ -137,23 +140,23 @@ class Worker:
 class Engine:
     def __init__(
         self,
+        recipe: Recipe,
         device: str | list[str] = "cuda",
         memory: int | float | list = (0.9, 0.6),
         chunk_bytes: int = 2 << 20,
         overlap: bool | None = None,
         processes: bool = False,
-        sessions: int | None = None,
     ):
-        """`device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
+        """`recipe`: how the model is served on this card, each stepper by its knobs (`cesium.recipe`); what
+        holds the door to its number of calls, too.  `device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
         it or bytes; a list gives the devices theirs in order, its last for the rest.  By default the first
         device (the thinker's, most of its memory weights and KV) gives 0.9 and the others 0.6: what runs
         there (talkers, vocoders) needs room outside the arena for its activations and graphs.
         `overlap`: run each device's steppers on a thread of their own, and the steppers that ask for it
         (`Manifest.own_worker`) beside them; on CUDA by default.  Without it everything runs on the caller's thread.
         `processes`: run each device's steppers in a worker process of its own instead; this one then never
-        touches a device.  A page is read only in the process of the device it is on.
-        `sessions`: how many may be open at once; one more is refused at the door (`open`).  Unless said, as
-        many as come, or as its steppers have slots for (`Manifest.slots`), whichever is fewer."""
+        touches a device.  A page is read only in the process of the device it is on."""
+        self.recipe = recipe
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
         self.device = self.devices[0]
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
@@ -179,13 +182,19 @@ class Engine:
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
-        self.core.hold(sessions)
+        self.landed: dict = {}  # a stream -> the event a thread sleeps on until the stream is done (`_sync`)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
         self.numbered: dict[object, int] = {}  # what runs steppers (`Journal.workers`) -> its number
-        #: Per stepper: sessions over since its last step.  It drops them on its own thread, before its next
-        #: step, so `end` never runs under a step that still has the session.
-        self.ended: list[set[int]] = []
+        #: Per stepper: sessions over since its last step, each with the last batch launched when it ended.  It
+        #: drops them on its own thread, before its next step, so `end` never runs under a step that still has
+        #: the session.
+        self.ended: list[dict[int, int]] = []
+        #: Per stepper: sessions it has dropped that a batch launched before they ended may still carry (one
+        #: aborted while its batch waited for a worker).  Such a step is not the stepper's: it would take the
+        #: session's slots again after `end`, and nothing would give them back.
+        self.gone: list[dict[int, int]] = []
+        self.launched = 0  # the last batch launched
         self.steppers: list[Stepper] = []
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
@@ -232,6 +241,7 @@ class Engine:
         # goes as the classes just made of them.
         sid = self.core.register(
             m,
+            self.recipe.knobs(m.name),
             kv_class=kv_class,
             state_class=state_class,
             emit_class=emit_class,
@@ -241,7 +251,8 @@ class Engine:
         self.steppers.append(stepper)
         self.where.append(self.devices[device])
         self.groups.append(group)
-        self.ended.append(set())
+        self.ended.append({})
+        self.gone.append({})
         spec = (kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)
         self.core.workers[sid] = worker
         if self.processes is not None:
@@ -250,16 +261,26 @@ class Engine:
             self.workers[sid] = ProcessWorker(self.processes, group)
             return sid
         arena = self.arenas[device]
-        with _on(arena.device):
+        # The worker's name: the graphs the stepper captures are that worker's (stepper.replayed_by).
+        name = m.name if self.overlap and m.own_worker else str(arena.device)
+        with _on(arena.device), replayed_by(name):
             stepper.bind(Binding(arena.device, arena, *spec))
+            # What its programs take, before anyone calls: the door's first rounds are foreseen from them,
+            # where a cost model that had seen nothing let a cold server's first calls in on what it made of
+            # a few small batches (refusing from 18 calls, replayed).
+            timed = stepper.timed()
+            for (rows, tokens, context), seconds in timed:
+                self.core.observe(sid, rows, tokens, context, seconds)
+            if timed:
+                log.info("%s timed: %s", m.name, ", ".join(f"{r}x{c // r}: {s * 1e3:.1f} ms" for (r, _, c), s in timed))
         if self.overlap:
             if m.own_worker:
                 if m.kv_page_bytes or m.state_pages or m.emit:
                     raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
-                self.workers[sid] = Worker(self, m.name)
+                self.workers[sid] = Worker(self, name)
             else:
                 if arena.device not in self.device_workers:
-                    self.device_workers[arena.device] = Worker(self, str(arena.device))
+                    self.device_workers[arena.device] = Worker(self, name)
                 self.workers[sid] = self.device_workers[arena.device]
         return sid
 
@@ -375,15 +396,22 @@ class Engine:
         return dict(self.append_all([(session, stream, elements)], strict=True)).get(session)
 
     def append_all(
-        self, given: list[tuple[int, str, list]], at: float | None = None, strict: bool = False
+        self,
+        given: list[tuple[int, str, list]],
+        at: float | None = None,
+        strict: bool = False,
+        quiet: float | None = None,
     ) -> list[tuple[int, tuple[float, int]]]:
         """`append`, for everything that came at once: [(session, stream, elements), ...] under one lock and one
         wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one; and
         what came together is dated together, by one reading of the clock (`at`: when it came, if not now).  A
-        session that is gone, or one past its stream's buffer, is passed over, unless `strict`.  The sessions
-        this dated, each with what `append` says of it."""
+        session that is gone, or one past its stream's buffer, is passed over, unless `strict`.  `quiet`: when
+        the world next gives, if the caller knows (a beat's next one): nothing is waited for before then.  The
+        sessions this dated, each with what `append` says of it."""
         now, dated = time.monotonic_ns() if at is None else int(at * 1e9), []
         with self.wake:
+            if quiet is not None:
+                self.core.quiet(int(quiet * 1e9))
             for session, stream, elements in given:
                 try:
                     paced = self.core.append(session, stream, elements, now)
@@ -427,6 +455,17 @@ class Engine:
             self.callbacks.pop(session, None)
             self._end(session)
 
+    def turn(self, **change) -> dict[str, dict]:
+        """Every stepper's knobs, changed by what is given (`cesium.recipe.Knobs`, by name), from the next tick
+        on; and each stepper's as they now are.  Only to measure: a model is served by its recipe.  What was
+        held back was held by the knobs before, so it is asked again."""
+        with self.wake:
+            if change:
+                for sid in range(len(self.steppers)):
+                    self.core.set_knobs(sid, turned(Knobs(**self.core.knobs(sid)), **change))
+                self.wake.notify()
+            return {s.manifest.name: self.core.knobs(sid) for sid, s in enumerate(self.steppers)}
+
     def recount(self) -> None:
         """Count from here: what came before (a server warming itself) is not what it served."""
         with self.lock:
@@ -448,7 +487,7 @@ class Engine:
         """With the lock held."""
         self.swept = False
         for ended in self.ended:
-            ended.add(session)
+            ended[session] = self.launched
 
     def truncate(self, session: int, stream: str, at: int) -> None:
         """Drop `stream` from position `at` on: its writer, and every node downstream of it, roll back with it."""
@@ -497,7 +536,8 @@ class Engine:
             return
         for i in range(len(self.steppers)) if sid is None else (sid,):
             with self.lock:
-                ended, self.ended[i] = self.ended[i], set()
+                ended, self.ended[i] = self.ended[i], {}
+                self.gone[i] |= ended
             for session in ended:
                 self.steppers[i].end(session)
 
@@ -505,6 +545,7 @@ class Engine:
         """With the lock held: what the scheduler would run now, handed to the workers when there are workers; and
         what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
         batches = self.core.schedule(time.monotonic_ns())
+        self.launched = max([self.launched, *(b.id for b in batches)])
         self._dispatch(self.core.events())
         if self.workers:
             self.flying += len(batches)
@@ -516,18 +557,29 @@ class Engine:
         """Run one batch and report it; on a worker's thread, on its CUDA streams, and then tick for what it freed."""
         stepper = self.steppers[batch.stepper]
         self._drop_ended(batch.stepper)
-        t0 = time.perf_counter()
+        with self.lock:
+            # Of the sessions the stepper dropped, those a batch launched from now on may carry are kept.
+            gone = self.gone[batch.stepper]
+            for session in [s for s, last in gone.items() if last < batch.id]:
+                del gone[session]
+            mine = [i for i, r in enumerate(batch.steps) if r.session not in gone]
+        started, t0 = time.monotonic_ns(), time.perf_counter()
         try:
             with _on(self.where[batch.stepper]):
-                outputs = stepper.step(batch.steps)
+                outputs = stepper.step([batch.steps[i] for i in mine]) if mine else []
             self._sync(cuda_streams)
+            if len(mine) < len(batch.steps):  # a session over has nothing of this batch
+                made, outputs = outputs, [[] for _ in batch.steps]
+                for i, out in zip(mine, made):
+                    outputs[i] = out
         except Exception as e:  # a model bug must not take the engine down
             log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e
-        self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)
+        self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None, started=started)
 
-    def _report(self, batch, outputs, elapsed: float, worker: bool = True) -> None:
-        """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick."""
+    def _report(self, batch, outputs, elapsed: float, worker: bool = True, started: int | None = None) -> None:
+        """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick.
+        `started`: when it began to run (monotonic ns), which says how long it waited once it was made."""
         name, sessions = self.steppers[batch.stepper].manifest.name, [r.session for r in batch.steps]
         log.debug("%s: %d steps in %.1f ms, of sessions %s", name, len(sessions), elapsed * 1e3, sessions)
         for heard in self.on_batch:
@@ -536,6 +588,8 @@ class Engine:
             if isinstance(outputs, Exception):
                 self.core.fail_batch(batch.id, f"{type(outputs).__name__}: {outputs}")
             else:
+                if started is not None:
+                    self.core.started(batch.id, started)
                 self.core.complete(batch.id, outputs, elapsed)
             # Under the lock, so two threads' events reach a session in the order the core made them.
             self._dispatch(self.core.events())
@@ -570,15 +624,23 @@ class Engine:
             raise
 
     def _sync(self, cuda_streams: list | None = None) -> None:
-        """Wait for what this thread has queued; the other workers run on."""
+        """Wait for what this thread has queued, asleep; the other workers run on.  A stream's own synchronize
+        spins a core for as long as the device is busy, when the driver sees more cores than contexts, which on
+        a node is always: a worker a core, taken from the clients the job shares its cores with."""
         if cuda_streams:
-            for s in cuda_streams:
-                s.synchronize()
+            streams = cuda_streams
         elif self.device.type == "cuda":
-            for d in self.devices:
-                torch.cuda.current_stream(d).synchronize()
-        elif self.device.type == "mps":
-            torch.mps.synchronize()
+            streams = [torch.cuda.current_stream(d) for d in self.devices]
+        else:
+            if self.device.type == "mps":
+                torch.mps.synchronize()
+            return
+        for s in streams:
+            done = self.landed.get(s)
+            if done is None:
+                done = self.landed[s] = torch.cuda.Event(blocking=True)
+            done.record(s)
+            done.synchronize()
 
     def _dispatch(self, events: list[Event]) -> None:
         """With the lock held: callbacks hand events on and must not call back into the engine."""

@@ -51,6 +51,22 @@ class Duplex(Protocol):
 
 
 @runtime_checkable
+class Delegates(Protocol):
+    """What a line asks besides of a model that hands tasks off as it speaks, and is told their results."""
+
+    #: What it may ask a call to do, as a Realtime session says its tools: the function a task is a call of.
+    tools: list
+
+    def tasks(self) -> Callable[[list[int]], tuple[list[int], list[str]]]:
+        """A call's reader of what it hands off: given its text's tokens as they come, those the call hears,
+        and the tasks completed by them, in words."""
+
+    def told(self, output: str) -> bytes:
+        """A task's result, as the next frame of the call's microphone carries it.  A ValueError says why it is
+        not told."""
+
+
+@runtime_checkable
 class Sees(Protocol):
     """What a line asks besides of a model that sees: what a camera sent, made the frame its eye reads."""
 
@@ -140,6 +156,9 @@ class Line:
             # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
             "video": {"rate": 1 / SHOWN_S} if self.served.duplex.sees else None,
             "cancel": not self.served.duplex.paced,
+            # What it may ask a call to do as it speaks (`response.output_item.done`, a function call), whose
+            # result the call tells it (`conversation.item.create`, a function call's output).
+            "tools": self.duplex.tools if isinstance(self.duplex, Delegates) else [],
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 
@@ -172,6 +191,8 @@ class Line:
             await self.see(msg)
         elif kind == "response.cancel" and on_a_call and not self.duplex.paced:
             await self.cancel()
+        elif kind == "conversation.item.create" and on_a_call and isinstance(self.duplex, Delegates):
+            await self.tell(msg)
         elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
             if kind == "input_image_buffer.append" and on_a_call:
                 await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))
@@ -251,6 +272,19 @@ class Line:
             why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
             await _say(self.wire, _error("invalid_event", why))
 
+    async def tell(self, msg: dict) -> None:
+        """What a call tells the model: the result of a task it handed off, as an event says a function call's
+        output.  It is made what the model reads off the loop, and goes with the next frame of microphone."""
+        item = msg.get("item") or {}
+        if item.get("type") != "function_call_output" or not isinstance(item.get("output"), str):
+            why = "conversation.item.create carries a function_call_output: the result of a task, as output"
+            return await _say(self.wire, _error("invalid_event", why))
+        try:
+            told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, item["output"])
+        except ValueError as err:
+            return await _say(self.wire, _error("invalid_event", str(err)))
+        self.mic.results += told
+
     async def hear(self, msg: dict) -> None:
         """A piece of the call's microphone, as an event says it."""
         try:
@@ -267,6 +301,14 @@ class Line:
         if call is None or not call.open:
             return
         self.mic.push(pcm)
+        if server.ingress == "arrival":
+            if frames := self.mic.arrived():
+                frames[-1], self.mic.results = frames[-1] + self.mic.results, b""
+                given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
+                for session, (start, slipped) in server.engine.append_all(given, at=time.monotonic()):
+                    if (held := server.held.get(session)) is not None:
+                        held.dated(start, slipped)
+            return
         if call.id not in server.mics:  # the beat takes it from here
             server.mics[call.id] = self.mic
             if server.beating is None:
@@ -333,13 +375,15 @@ class Mic:
     is made up with silence, and what comes late is in hand from then on, so the margin grows by what the
     network was late by and no more.  A call is also told how long its frames wait for the beat (`advice`): a
     client that starts them that much later has them come just before it, whatever its path, and one that
-    sends a whole frame at a time, which the server cannot cut, is in step that way and no other.  What a call holds beyond its margin (a burst, a beat it missed) is let go.
+    sends a whole frame at a time, which the server cannot cut, is in step that way and no other.  What a call
+    holds beyond its margin (a burst) is let go.
     A call on a steady path holds next to nothing and one on a bad path pays for its own path; neither waits
     for the other.  A client that sends a whole frame at a time has nothing to trim and waits out its phase.
 
-    A beat that goes without the call is a miss, and a call that has missed twice is kept a frame in hand.  The
-    beat a call gives nothing to while it starts its frames later, as it was just told to after one late
-    message, is not one."""
+    A beat that goes without the call is a miss.  The frame it went without is kept when it comes, not let go:
+    the model hears all the call said, and the call has a frame in hand from then on, so the next frame as late
+    costs it no beat.  A call told to start its frames later, and doing so, gives that frame to the beat its
+    turning leaves without one, and is in step with nothing in hand."""
 
     #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
     #: this close to the beat will, another time, come after it.
@@ -347,8 +391,11 @@ class Mic:
     #: What the call's camera last showed and no second has been shown yet, as the model reads a frame; and when
     #: one last was.  A model that sees is given it with a frame of microphone, once a second (`Server.beat`).
     shown, showed = b"", 0.0
-    #: Beats between looks at what a call holds and has not needed: five seconds.
-    WINDOW = 64
+    #: The results of tasks the call told the model and no frame has carried yet (`Delegates.told`): the next
+    #: frame carries them.
+    results = b""
+    #: Seconds between looks at what a call holds and has not needed, in beats of the model's own frame time.
+    WINDOW_S = 5.0
 
     def __init__(self, frame: int, say=None, period: float = 0.08):
         self.frame = frame  # bytes
@@ -357,13 +404,10 @@ class Mic:
         self.missed: float | None = None  # the beat that went without the call, until its frame comes
         self.misses = 0
         self.owed = 0.0  # advice that will not wait for eight beats to agree
-        self.once = (
-            False  # the beat it missed was one late message and not its path grown longer: the next came in time
-        )
-        self.turning = 0.0  # until when a beat the call gives nothing to is its turning as it was told, not a miss
         self.say = say  # tells the client something, once it is known
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
+        self.came: list[tuple[float, int]] = []  # the messages no beat has looked at yet: when each came, its bytes
         self.heard = 0  # frames taken
         self.margin = 0  # bytes beyond a frame the call is to have in hand at a beat
         self.spare: int | None = None  # the least it had in hand beyond a frame, at the beats since the last look
@@ -373,22 +417,24 @@ class Mic:
         self.early: float | None = None  # the least a frame was whole before its beat, over the beats `told` counts
         self.told = 0
 
-    def push(self, pcm: bytes) -> None:
+    def push(self, pcm: bytes, at: float | None = None) -> None:
+        """A message of the call's, come `at` (now)."""
         before = len(self.pcm)
         self.pcm += pcm
-        self.last = (len(pcm), time.monotonic())
+        self.last = (len(pcm), time.monotonic() if at is None else at)
+        self.came.append(self.last[::-1])
         if before < self.frame <= len(self.pcm):
             self.whole = self.last[1]
             if self.missed is not None:
                 # The frame a beat went without, and how long after that beat it came: the call's path is that
-                # much worse than was allowed for.  A call that listens starts its frames later by what brings
-                # the next one that far before a beat; a call that has missed twice is not listening, and is
-                # kept a frame in hand from here, which costs it a frame time and not a beat now and again.
+                # much worse than was allowed for.  The frame is kept, a frame in hand from here: it costs the
+                # call a frame time and not a beat now and again, nor what it said.  A call that listens starts
+                # its frames later by what brings the next one that far before a beat (`advice`), and the beat
+                # its turning leaves without a frame takes the one in hand.
                 late, self.missed = self.last[1] - self.missed, None
                 self.guard = min(self.period / 2, max(self.guard, late + self.JITTER))
                 self.owed = max(0.0, self.period - late - self.guard)
-                if self.misses > 1:
-                    self.margin = self.frame
+                self.margin = self.frame
 
     def advice(self) -> float:
         """Seconds the call's frames come before they are taken that they need not: what a client that listens
@@ -396,85 +442,127 @@ class Mic:
         beats have to agree, and what is left after is the jitter it rode out."""
         if self.owed:
             spare, self.owed, self.early, self.told = self.owed, 0.0, None, -8
-            if self.once:
-                # The advice is sized for a path grown longer, whose next frame is as late as the one that
-                # missed: held back, it comes before the beat after.  This call's next frame was in time, so
-                # held back it comes after that beat, and one beat finds nothing of it.  That beat is this
-                # advice's doing.  Counted as the call's second miss it cost a call that listened a frame in
-                # hand for the rest of its life, for one late message.
-                self.once, self.turning = False, time.monotonic() + 8 * self.period
             return spare
         if self.told < 8 or self.early is None or self.early - self.guard < 0.008:
             return 0.0
         spare, self.early, self.told = self.early - self.guard, None, -8  # and time for the client to act on it
         return spare
 
-    def take(self) -> tuple[bytes | None, int]:
+    def take(self, at: float | None = None) -> tuple[bytes | None, int]:
         """This beat's frame, and by how many bytes the call's frames moved against its audio in making it
-        (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it."""
+        (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it.
+
+        `at` is when the beat was due (now).  What came after it is the next beat's, however late the server is
+        to this one: a server that looks late finds the next frame of every call whose frames come just after
+        its beat, and read by when it looked, each of them would have a frame too many, be let go of one, and go
+        without at the next beat on time.  The server's lateness is no miss of the call's."""
+        at = time.monotonic() if at is None else at
+        had = [(t, size) for t, size in self.came if t <= at]
+        self.came = self.came[len(had) :]
+        have = len(self.pcm) - sum(size for _, size in self.came)  # what had come by `at`
         moved = 0
         if not self.heard:
-            if not self.pcm:
+            if have <= 0:
                 return None, 0
-            size, came = self.last
-            self.margin = min(len(self.pcm), size, self.frame // 2) & ~1 if time.monotonic() - came < self.JITTER else 0
-            n = min(self.frame, len(self.pcm) - self.margin)
+            came, size = had[-1]
+            self.margin = min(have, size, self.frame // 2) & ~1 if at - came < self.JITTER else 0
+            n = min(self.frame, have - self.margin)
             moved = self.frame - n
             pcm = bytes(moved) + bytes(self.pcm[:n])
         else:
-            over = len(self.pcm) - self.frame  # in hand beyond a frame
+            over = have - self.frame  # in hand beyond a frame
             if over < -(self.frame // 2):
-                if time.monotonic() < self.turning:
-                    self.turning = 0.0  # the one beat its turning costs
-                elif self.missed is None:
-                    self.missed, self.misses = time.monotonic(), self.misses + 1
+                if self.missed is None:
+                    self.missed, self.misses = at, self.misses + 1
                 return None, 0
-            while over - self.margin >= self.frame:  # a whole frame it has no use for: a beat it missed
+            while over - self.margin >= self.frame:  # a whole frame beyond its margin: a burst it has no use for
                 del self.pcm[: self.frame]
                 moved, over = moved - self.frame, over - self.frame
-                self.once = True  # and the frame after it is here already
             self.spare, self.beats = over if self.spare is None else min(self.spare, over), self.beats + 1
-            if self.beats >= self.WINDOW:
+            if self.beats >= max(1, round(self.WINDOW_S / self.period)):
                 drop = max(0, self.spare - self.margin) & ~1  # held at every beat of the window, and never needed
                 del self.pcm[:drop]
                 moved, over, self.spare, self.beats = moved - drop, over - drop, None, 0
             if over < 0:  # short: made up with silence, and what was late is the call's margin from here
                 moved, self.margin, self.spare, self.beats = moved - over, min(self.frame, self.margin - over), None, 0
-            n = min(self.frame, len(self.pcm))
+            n = min(self.frame, have)
             pcm = bytes(self.pcm[:n]) + bytes(self.frame - n)
         del self.pcm[:n]
         self.heard += 1
         self.silence += moved
         if self.whole is not None and not moved:
-            self.early = min(self.early if self.early is not None else 1.0, time.monotonic() - self.whole)
+            self.early = min(self.early if self.early is not None else 1.0, max(0.0, at - self.whole))
             self.told += 1
         else:
             self.early, self.told = None, min(self.told, 0)  # a beat that moved the call says nothing of its phase
         self.whole = self.whole if len(self.pcm) >= self.frame else None
         return pcm, moved
 
-    def rest(self) -> list[bytes]:
-        """The whole frames left, when the call is over."""
-        frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, len(self.pcm) - self.frame + 1, self.frame)]
-        self.pcm.clear()
+    def arrived(self) -> list[bytes]:
+        """The whole frames come, taken as they are: no beat, no silence, nothing let go (`Server.ingress`)."""
+        n = len(self.pcm) // self.frame * self.frame
+        frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, n, self.frame)]
+        del self.pcm[:n]
+        self.came.clear()  # no beat looks at them
+        self.heard += len(frames)
         return frames
+
+    def rest(self) -> list[bytes]:
+        """The whole frames left, when the call is over, less what silence its frames were made up with: a call
+        is answered a frame for every frame it sent.  The silence put in at its first beat and at a late one
+        moved its frames on, and what it said last was a frame more than it sent (a client counting frames, as
+        vLLM-Omni's does, saw 376 for 375: a/real-fix)."""
+        end = len(self.pcm) - max(0, self.silence)
+        frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, end - self.frame + 1, self.frame)]
+        self.pcm.clear()
+        self.came.clear()
+        return frames
+
+
+def _asked(call: Session, n: int, task: str) -> dict:
+    """The `n`th task a call's model hands off, as a Realtime session asks a client to call a function."""
+    item = {
+        "id": f"item_{call.id}_{n}",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": f"call_{call.id}_{n}",
+        "name": "delegate",
+        "arguments": json.dumps({"task": task}),
+    }
+    return {"type": "response.output_item.done", "item": item}
 
 
 async def duplex_out(wire, call: Session, duplex, speak) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
+    tasks = duplex.tasks() if isinstance(duplex, Delegates) else None
+    asked = 0
+    # A model that answers the microphone a unit at a time (MiniCPM-o: a second) may say when each unit is
+    # answered, as SGLang-Omni's `sglang.unit.done` does: what a client times the server by when the model
+    # listens and says nothing.  The unit is the server's, counted from the silence `audio_start_ms` put first.
+    units = duplex.units() if hasattr(duplex, "units") else None
     try:
         async for e in call:
             if e.kind == "output":
                 if e.stream == audio:
                     await speak(e.data)
                 elif e.stream == text:
-                    said = "".join(word(t) or "" for t in e.data if t not in duplex.wordless)
+                    heard = e.data
+                    if tasks is not None:
+                        heard, done = tasks(e.data)
+                        for task in done:
+                            asked += 1
+                            await wire.send_text(json.dumps(_asked(call, asked, task)))
+                    said = "".join(word(t) or "" for t in heard if t not in duplex.wordless)
                     if said:
                         await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})
                         )
+                if units is not None:
+                    kind = "audio" if e.stream == audio else "text" if e.stream == text else None
+                    for k in units(kind, e.data) if kind else ():
+                        await wire.send_text(json.dumps({"type": "cesium.unit.done", "unit": k}))
             elif e.kind == "failed":
                 await wire.send_text(json.dumps(_error("failed", e.reason)))
                 await wire.send_text(json.dumps({"type": "response.done"}))

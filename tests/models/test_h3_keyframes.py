@@ -6,6 +6,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from support.h3 import IMAGE, LAYER, MB, canvas, fl2va, keyframe_pair
 
 diffusers = pytest.importorskip("diffusers")
@@ -36,7 +37,7 @@ def qwen3_vl_hidden(root, text_model, request: h3.Request) -> tuple[torch.Tensor
 
 def test_pictures_are_patched_as_qwen3_vl_s_processor_patches_them(h3_checkpoint):
     root, _ = h3_checkpoint
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     vision = h3.Vision(str(root), torch.float32)
     engine.add(vision)
     processor = transformers.Qwen2VLImageProcessor.from_pretrained(root / "processor")
@@ -51,7 +52,7 @@ def test_the_encoder_sees_pictures_as_qwen3_vl_does(h3_checkpoint):
     Qwen3-VL's positions: the hidden state at layer 50, against transformers' Qwen3VLModel on the same prompt."""
     root, text_model = h3_checkpoint
     request = fl2va(root)
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     engine.add(h3.Vision(str(root), torch.float32))
     encoder = h3.Encoder(str(root), torch.float32, tokens_per_page=4)
     engine.add(encoder)
@@ -92,7 +93,7 @@ def test_fl2va_denoising_matches_diffusers_step_for_step(h3_checkpoint):
     root, text_model = h3_checkpoint
     request = fl2va(root)
     c = request.canvas
-    engine = Engine("cpu", memory=128 * MB)
+    engine = Engine(START, "cpu", memory=128 * MB)
     transformer = h3.H3(str(root), c, steps=4, dtype=torch.float32)
     engine.add(transformer)
     engine.add(h3.Vision(str(root), torch.float32))
@@ -161,7 +162,7 @@ def test_the_conditioner_encodes_a_keyframe_as_diffusers_does(h3_checkpoint):
     from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
 
     root, _ = h3_checkpoint
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     vae = h3.Conditioner(str(root), canvas(root), torch.float32)
     engine.add(vae)
     reference = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()

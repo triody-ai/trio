@@ -124,11 +124,16 @@ The tail of every row is the stall at frame 0; the medians stand.
 
 ## What it is measured against
 
-- vLLM-Omni: PersonaPlex runs turn-based; full duplex is an RFC
-  (vllm-omni#3745). A community PR measured 8 sessions at a p99 of about
-  150 ms per frame on one H100, with a slope of some 4.4 ms a session.
-  cesium holds 16 times the calls on the same card at a third of that p99,
-  and its slope is 0.2 ms a call.
+- vLLM-Omni serves PersonaPlex full duplex now. Its
+  [recipe](https://github.com/vllm-project/vllm-omni/blob/448a2381ca4a2423dc74171bf2a11a19c5b21154/recipes/NVIDIA/PersonaPlex.md)
+  ships a config of two sessions and keeps 64 of 30 s in real time on a
+  141 GB H20-class card with the limits raised. Its fastest published run
+  ([vllm-omni#8329](https://github.com/vllm-project/vllm-omni/pull/8329),
+  a draft stack on its main, not merged) keeps 80 calls of 30 s on one H100
+  with at most 2 stalled, and at 128 is about 2 s late; on its main at the
+  time, 16 calls had one stall. Neither publishes a latency to hold
+  cesium's p99 against. The two side by side, under random arrivals on
+  one H200, are in [goodcall](../goodcall/README.md).
 - SGLang-Omni: one session a Mimi encoder, one by default.
 - NVIDIA's own full-duplex server (VoiceChat-11B): 4 sessions on an H100
   PCIe (arXiv 2609.21967).

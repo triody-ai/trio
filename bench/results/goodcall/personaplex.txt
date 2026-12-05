@@ -1,0 +1,30 @@
+cesium pp load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 36 ms; caller p99 0.9 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 37 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 24.0: 151 measured, 151 in, 151 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 42 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 32.0: 173 measured, 173 in, 173 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 47 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 40.0: 213 measured, 213 in, 213 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 53 ms; caller p99 1.3 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 48.0: 273 measured, 273 in, 273 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 55 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 56.0: 319 measured, 319 in, 319 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 59 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 64.0: 365 measured, 365 in, 365 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 62 ms; caller p99 1.3 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 72.0: 419 measured, 398 in, 398 whole, 21 refused, 0 failed, 0 missing; per-call p99 median 61 ms; caller p99 1.3 ms | good 50:0.950 100:0.950 150:0.950 300:0.950 500:0.950
+cesium pp load 8.0: 52 measured, 52 in, 52 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 34 ms; caller p99 1.1 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium pp load 80.0: 453 measured, 408 in, 408 whole, 45 refused, 0 failed, 0 missing; per-call p99 median 62 ms; caller p99 1.2 ms | good 50:0.901 100:0.901 150:0.901 300:0.901 500:0.901
+vllm-omni cc1 load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 108 ms; caller p99 0.9 ms | good 50:0.000 100:1.000 150:1.000 300:1.000 500:1.000
+vllm-omni cc1 load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 183 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.579 300:1.000 500:1.000
+vllm-omni cc1 load 24.0: 151 measured, 151 in, 73 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 324 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.470 500:0.483
+vllm-omni cc1 load 8.0: 52 measured, 52 in, 52 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 158 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:1.000 300:1.000 500:1.000
+vllm-omni cc2 load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 191 ms; caller p99 0.7 ms | good 50:0.000 100:0.000 150:0.000 300:1.000 500:1.000
+vllm-omni cc2 load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 268 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:1.000 500:1.000
+vllm-omni cc2 load 24.0: 151 measured, 151 in, 151 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 288 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.954 500:1.000
+vllm-omni cc2 load 8.0: 52 measured, 52 in, 52 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 252 ms; caller p99 1.1 ms | good 50:0.000 100:0.000 150:0.000 300:1.000 500:1.000
+vllm-omni cc5-t2048 load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 440 ms; caller p99 0.7 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:1.000
+vllm-omni cc5-t2048 load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 553 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.116
+vllm-omni cc5-t2048 load 24.0: 151 measured, 151 in, 151 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 572 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.007
+vllm-omni cc5-t2048 load 32.0: 173 measured, 173 in, 173 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 586 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+vllm-omni cc5-t2048 load 40.0: 213 measured, 213 in, 213 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 592 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+vllm-omni cc5-t2048 load 48.0: 273 measured, 273 in, 232 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 618 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+vllm-omni cc5-t2048 load 8.0: 52 measured, 52 in, 52 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 532 ms; caller p99 1.1 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.615
+C(B), Erlangs carried with 99% of calls good; B in ms over F = 35.6 ms
+system	25	50	75	100	150	200	300	400	500	750	1000
+cesium	32.6	65.6	65.6	65.6	65.6	65.6	65.6	65.6	65.6	65.6	65.6
+vllm-omni	<8	<8	<8	<8	8.2	10.5	17.7	24	24	40.5	40.5

@@ -9,9 +9,10 @@ from .omni import Omni
 from .see import See, frame
 from .sense import Sense
 from .speech import RATE, Speech
-from .wave import Wave
+from .wave import ASSETS, Wave
 
 __all__ = [
+    "ASSETS",
     "RATE",
     "SAMPLING",
     "UNIT_TOKENS",

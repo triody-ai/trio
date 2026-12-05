@@ -17,6 +17,7 @@ from collections import defaultdict
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import decoder
+from cesium.recipe import START
 
 
 def main() -> None:
@@ -31,7 +32,7 @@ def main() -> None:
     a = p.parse_args()
 
     lm = decoder(a.model)
-    engine = Engine(a.device, float(a.memory) if "." in a.memory else int(a.memory), chunk_for([lm]))
+    engine = Engine(START, a.device, float(a.memory) if "." in a.memory else int(a.memory), chunk_for([lm]))
     engine.add(lm)
     if a.no_graphs:
         lm.graphs = None

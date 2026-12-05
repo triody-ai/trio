@@ -9,29 +9,55 @@ nowhere that matters.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import torch
 
 from .batch import ArBatch, Sampling
+from .stepper import replaying
 
-BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
-_capture_cuda_streams: dict[int, torch.cuda.Stream] = {}
+#: How much more rows a captured program may run than the batch it is replayed for.  A batch is padded to the
+#: next program up, so it pays for the rows it lacks: with each program at least this many times the one below,
+#: a batch pays for at most a sixth more than it has, whatever the model and the card.  A ladder written by
+#: hand had rungs where one model on one card fell off a cliff (b9ceb3f); this one has none to place.
+RATIO = 1.2
+
+
+def ladder(most: int) -> tuple[int, ...]:
+    """The rungs up to `most`: 1, 2, 4, 8, then each the least multiple of eight at least `RATIO` times the
+    one below (16, 24, 32, 40, 48, 64, 80, 96, 120, 144, ...), and `most` itself, so a full batch is one."""
+    rungs, n = [1, 2, 4, 8], 8
+    while True:
+        n = -(-math.ceil(n * RATIO) // 8) * 8
+        if n >= most:
+            break
+        rungs.append(n)
+    return *(b for b in rungs if b < most), most
+
+
+_capture_cuda_streams: dict[tuple[int, str | None], torch.cuda.Stream] = {}
 
 
 def position_rows(most: int) -> tuple[int, ...]:
     """The batch sizes a step of single positions is captured for when a batch holds at most `most` rows: the
-    buckets below it, and `most` itself, so that a full batch is a graph too whatever `most` is."""
-    return *(b for b in BUCKETS if b < most), most
+    rungs of the ladder below it, and `most` itself, so that a full batch is a graph too whatever `most` is."""
+    return ladder(most)
 
 
 def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
-    """`torch.cuda.graph` on a capture stream of `device`'s own: torch's default one is made once, on whichever
-    device asks first, and capturing on it makes that device current."""
+    """`torch.cuda.graph` on a capture stream of `device`'s own and of the worker that will replay the graph
+    (`stepper.replayed_by`): torch's default one is made once, on whichever device asks first, and capturing on it makes
+    that device current.  A GEMM captured keeps the cuBLAS workspace of the stream it was captured on, its
+    split-K semaphores with it: two graphs of one capture stream replayed at once on two workers share them, and
+    a kernel of one waits for ever on what the other wrote (seen as a hang of PersonaPlex at 64 calls on an H200).  A worker's graphs run
+    one after another, and may share theirs."""
     index = torch.device(device).index
     index = torch.cuda.current_device() if index is None else index
-    if index not in _capture_cuda_streams:
-        _capture_cuda_streams[index] = torch.cuda.Stream(index)
-    return torch.cuda.graph(graph, pool=pool, stream=_capture_cuda_streams[index])
+    key = (index, replaying())
+    if key not in _capture_cuda_streams:
+        _capture_cuda_streams[key] = torch.cuda.Stream(index)
+    return torch.cuda.graph(graph, pool=pool, stream=_capture_cuda_streams[key])
 
 
 class Captured:

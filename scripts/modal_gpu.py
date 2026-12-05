@@ -20,6 +20,8 @@ from pathlib import Path
 
 import modal
 
+from cesium.recipe import START
+
 ROOT = Path(__file__).resolve().parent.parent
 HF = "/root/.cache/huggingface"
 
@@ -457,7 +459,7 @@ def _ditbench(model: str) -> dict:
     torch.manual_seed(0)
     out, ref = {"gpu": torch.cuda.get_device_name()}, {}
     for dtype in (torch.float32, torch.bfloat16):
-        engine = Engine("cuda", memory=6 << 30)
+        engine = Engine(START, "cuda", memory=6 << 30)
         wav = Token2Wav(model, dit_dtype=dtype)
         engine.add(wav)
         name = wav.names[0]
@@ -930,7 +932,7 @@ def prefill_profile(model: str) -> dict:
     from cesium.models.qwen3_omni import Thinker
 
     thinker = Thinker(model, max_num_batched_tokens=8192)
-    engine = Engine("cuda", memory=0.9, chunk_bytes=chunk_for([thinker]), overlap=False)
+    engine = Engine(START, "cuda", memory=0.9, chunk_bytes=chunk_for([thinker]), overlap=False)
     engine.add(thinker)
     rng = random.Random(0)
     out = {}

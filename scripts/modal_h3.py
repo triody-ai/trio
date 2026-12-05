@@ -24,6 +24,8 @@ from pathlib import Path
 
 import modal
 
+from cesium.recipe import START
+
 ROOT = Path(__file__).resolve().parent.parent
 HF = "/root/.cache/huggingface"
 REPO = "MiniMaxAI/MiniMax-H3"
@@ -1010,7 +1012,7 @@ def probe_step() -> dict:
     model = _snapshot()
     cv = h3.Geometry.load(model).canvas()
     t = h3.H3(model, cv, student=h3.Student.load(_fasth3(), whole=_whole()))
-    engine = Engine("cuda:0", memory=90 << 30, chunk_bytes=chunk_for([t]))
+    engine = Engine(START, "cuda:0", memory=90 << 30, chunk_bytes=chunk_for([t]))
     t0 = time.perf_counter()
     engine.add(t)
     out = {"bind_s": round(time.perf_counter() - t0, 1), **_step_profile(t, cv)}

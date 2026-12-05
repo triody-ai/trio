@@ -8,6 +8,8 @@ of its own for weights or per-session state.
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from dataclasses import dataclass, field
 
 import torch
@@ -78,7 +80,8 @@ class Manifest:
     #: absolute), so a conversation's memory is bounded.
     sliding_window: int = 0
     #: With `sliding_window`: the pages of the prompt are kept when the window moves past them, first in the
-    #: step's table with the window's after them.  A call that outlasts its window still has what it was told.
+    #: step's table with the window's after them, and are of the window: the window keeps what they leave of
+    #: it.  A call that outlasts its window still has what it was told, and holds no more than its window.
     keep_prompt: bool = False
     #: A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes (a captured
     #: graph a size): a batch of chunks is at most `chunk_rows` of them, run as the smallest of `chunk_tokens`
@@ -161,6 +164,12 @@ class Stepper:
         """Take weights and page views from the arena."""
         raise NotImplementedError
 
+    def timed(self) -> list[tuple[tuple[int, int, int], float]]:
+        """What the stepper's programs were seen to take once bound, before anyone called: ((rows, tokens,
+        positions of context read), seconds) each.  The scheduler's cost model is told them, so that the door
+        knows what a round takes from the first call (`Engine.add_stepper`).  None by default."""
+        return []
+
     def step(self, steps: list) -> list:
         """Advance every session in the batch by one step.
 
@@ -177,3 +186,23 @@ class Stepper:
 
     def end(self, session: int) -> None:
         """The session is over (finished, failed or aborted): drop anything kept for it."""
+
+
+_whose = threading.local()
+
+
+@contextlib.contextmanager
+def replayed_by(worker: str | None):
+    """The graphs captured on this thread meanwhile are `worker`'s to replay (`graph.capturing`); a worker's
+    thread says so for all of its life, the engine for the bind of a stepper it gives the worker."""
+    before = replaying()
+    _whose.worker = worker
+    try:
+        yield
+    finally:
+        _whose.worker = before
+
+
+def replaying() -> str | None:
+    """The worker the graphs captured on this thread now are for (`replayed_by`), or None."""
+    return getattr(_whose, "worker", None)

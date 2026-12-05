@@ -153,7 +153,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
             try:
                 for session in ended:
                     stepper.end(session)
-                t0 = time.perf_counter()
+                started, t0 = time.monotonic_ns(), time.perf_counter()
                 if watch == f"{stepper.manifest.name}:{batched[sid]}" and dev.type == "cuda":
                     outputs = profiled(stepper, steps, dev)
                 else:
@@ -161,7 +161,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 if report:
-                    conn.send(("done", lid, outputs, time.perf_counter() - t0))
+                    conn.send(("done", lid, outputs, time.perf_counter() - t0, started))
             except Exception as e:  # noqa: BLE001
                 conn.send(("failed", lid, f"{type(e).__name__}: {e}", traceback.format_exc()))
     if dev.type == "cuda":
@@ -248,6 +248,15 @@ class Workers:
         return took
 
     def _hear(self, i: int) -> None:
+        """What worker `i` says, as it says it.  Should this thread fail, the engine cannot go on, and says so:
+        nothing else would hear the worker again, and every step would wait for it for ever."""
+        try:
+            self._listen(i)
+        except Exception as e:
+            log.exception("hearing the worker on %s failed", self.devices[i])
+            self.engine._break(f"hearing the worker on {self.devices[i]} failed: {type(e).__name__}: {e}")
+
+    def _listen(self, i: int) -> None:
         conn, engine = self.conns[i], self.engine
         while True:
             try:
@@ -270,8 +279,8 @@ class Workers:
             elif kind == "bound":
                 self.bound[i].put(msg)
             elif kind == "done":
-                _, lid, outputs, elapsed = msg
-                engine._report(self.batches.pop(lid)[0], outputs, elapsed)
+                _, lid, outputs, elapsed, started = msg
+                engine._report(self.batches.pop(lid)[0], outputs, elapsed, started=started)
             elif kind == "failed":
                 _, lid, reason, trace = msg
                 log.error("a batch failed on %s:\n%s", self.devices[i], trace)
@@ -313,7 +322,7 @@ class ProcessWorker:
         """With the engine's lock held.  The sessions over since the stepper's last batch go with it: the worker
         drops them before the step, so `end` never runs under a step that still has the session."""
         engine = self.workers.engine
-        ended, engine.ended[batch.stepper] = sorted(engine.ended[batch.stepper]), set()
+        ended, engine.ended[batch.stepper] = sorted(engine.ended[batch.stepper]), {}
         self.workers.batches[batch.id] = (batch, self.devices)
         steps = [_step(r) for r in batch.steps]
         self.workers.send(self.devices[:1], ("batch", batch.stepper, batch.id, steps, ended, True))

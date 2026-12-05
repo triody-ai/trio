@@ -6,6 +6,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models.qwen35 import Qwen35
+from cesium.recipe import START
 from support.llama import hf_generate
 
 transformers = pytest.importorskip("transformers")
@@ -45,7 +46,7 @@ def make(path):
 
 
 def cesium_generate(path, prompts, n, max_num_batched_tokens=64):
-    engine = Engine("cpu", memory=32 * MB)
+    engine = Engine(START, "cpu", memory=32 * MB)
     lm = Qwen35(str(path), dtype=torch.float32, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens)
     engine.add(lm)
     assert lm.cfg.layer_types == ("linear_attention",) * 3 + ("full_attention",)

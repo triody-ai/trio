@@ -8,6 +8,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models import h3
+from cesium.recipe import START
 from support.h3 import MB, canvas, tokens
 
 diffusers = pytest.importorskip("diffusers")
@@ -25,7 +26,7 @@ def test_the_decoder_matches_diffusers(h3_checkpoint):
 
     root, _ = h3_checkpoint
     c = canvas(root)
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     decoder = h3.Decoder(str(root), c, torch.float32)
     engine.add(decoder)
     torch.manual_seed(2)
@@ -54,7 +55,7 @@ def test_the_mp4_comes_a_clip_at_a_time(h3_checkpoint):
     as many chunks as clips, the file their concatenation, and its first chunks already play."""
     root, _ = h3_checkpoint
     c = canvas(root)
-    engine = Engine("cpu", memory=256 * MB)
+    engine = Engine(START, "cpu", memory=256 * MB)
     engine.add(h3.H3(str(root), c, steps=3, dtype=torch.float32))
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
     engine.add(h3.Decoder(str(root), c, torch.float32))

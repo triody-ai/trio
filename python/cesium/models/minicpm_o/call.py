@@ -9,15 +9,19 @@ reader for the node that speaks, and every later call in it shares what was made
 
 from __future__ import annotations
 
+import json
 import wave
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from ...tokenizer import Detokenizer, Tokenizer
+from .. import loader
 from . import see
 from . import voice as voices
 from .hear import Hear
+from .layout import Tasks
 from .omni import Omni
 from .speech import Speech
 from .wave import Wave
@@ -134,7 +138,108 @@ class Duplex:
         eye = self.hear.eye
         return see.frame(pixels, eye.scale, eye.patch)
 
+    def units(self):
+        """A call's reader of which seconds it has answered: given each output (its text's tokens, or a unit's
+        sound), the units answered by it.  A unit is closed by the backbone's `<unit>`; one it listened through
+        (its terminator `<|listen|>`, first or second) is answered then, and one it speaks when its second of
+        sound is handed over: the flow hands over one for every unit spoken (`Wave.step`), in order.  This is
+        how scripts/minicpm_o_calls.py reads a unit's answer in process."""
+        from collections import deque
+
+        t = self.omni.tokens
+        ids: list[int] = []
+        spoken: deque[int] = deque()
+        closed = [0]
+
+        def read(kind: str, data) -> list[int]:
+            if kind == "audio":
+                return [spoken.popleft()] if spoken else []
+            done = []
+            for token in data:
+                ids.append(token)
+                if token != t.unit:
+                    continue
+                end = next((i for i, x in enumerate(ids) if x in t.terminators), None)
+                k, closed[0] = closed[0], closed[0] + 1
+                if end is not None and ids[end] == t.listen and end <= 1:
+                    done.append(k)
+                else:
+                    spoken.append(k)
+                ids.clear()
+            return done
+
+        return read
+
     def words(self):
         """A call's text as it is read out: what takes its tokens one at a time and gives the text each
         completes, which is nothing while a character is still a token short."""
         return Detokenizer(self.tokenizer).push
+
+
+class Delegating(Duplex):
+    """Realtime-Venus on the line: MiniCPM-o's call, with a model that hands off what takes long.  As it speaks
+    it may say a task (`<delegate>` ... `</delegate>`), which is no word of what is heard: the call is asked to
+    do it, as OpenAI's Realtime API asks a client to call a function (`delegate`, with the task in words).  The
+    call goes on meanwhile.  When the client has the result it tells the call (`told`), and the model reads it
+    with the next second it hears, as the vendor's harness tells it (`<backend>` ... `</backend>`), and speaks
+    of it when it will."""
+
+    #: What a call may be asked to do, as a Realtime session says its tools.
+    tools = [
+        {
+            "type": "function",
+            "name": "delegate",
+            "description": "A task the model hands off, in words. Do it and give its result as the output: the "
+            "model speaks of it when it is told.",
+            "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
+        }
+    ]
+
+    def __init__(self, hear: Hear, omni: Omni, speech: Speech, speak: Wave):
+        super().__init__(hear, omni, speech, speak)
+        #: It answers a result of its own accord: the call tells it, and need not ask for a response.
+        self.capabilities = {**self.capabilities, "auto_tool_reply_generation": True}
+        #: Tokens of a result a call may tell at once: what a second carries beside what was heard.
+        self.most = hear.told
+
+    def tasks(self):
+        """A call's reader of what the model hands off: given the tokens of its text as they come, those the call
+        hears, and the tasks completed by them, in words."""
+        tasks = Tasks(self.omni.tokens)
+
+        def read(tokens: list[int]) -> tuple[list[int], list[str]]:
+            heard, done = [], []
+            for token in tokens:
+                hears, task = tasks.read(token)
+                if hears:
+                    heard.append(token)
+                if task is not None:
+                    done.append(self.tokenizer.decode(task).strip())
+            return heard, done
+
+        return read
+
+    def told(self, output: str) -> bytes:
+        """A task's result as a second carries it to the ear: `<backend>` and `</backend>` around the result's
+        tokens, as the backbone's vectors of them, in the backbone's precision.  What marks a unit or a task is not
+        a result's to say, and is taken out of it, as the vendor's harness does.  A ValueError says why one is not
+        told: nothing to say, or more than a second carries."""
+        t, text = self.omni.tokens, output
+        marks = list(json.loads((self.path / "added_tokens.json").read_text()))
+        while (bare := _without(text, marks)) != text:
+            text = bare
+        text = text.strip()
+        if not text:
+            raise ValueError("a result says something: this one is empty")
+        ids = [t.backend, *self.tokenizer.encode(text), t.backend_end]
+        if len(ids) > self.most:
+            raise ValueError(f"a result is at most {self.most - 2} tokens; this one is {len(ids) - 2}")
+        vectors = loader.rows(self.path, f"{self.omni.lm.prefix}model.embed_tokens.weight", ids)
+        vectors = vectors.to(self.hear.dtype).contiguous().view(torch.uint8)
+        return see.HEADER.pack(0, len(ids)) + vectors.numpy().tobytes()
+
+
+def _without(text: str, marks: list[str]) -> str:
+    for mark in marks:
+        text = text.replace(mark, "")
+    return text

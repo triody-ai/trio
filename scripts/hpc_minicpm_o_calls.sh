@@ -20,12 +20,16 @@
 # WAVE=1: the codes are spoken by cesium's flow (STEPS Euler steps, in FLOW: float32, float16; at most ROWS
 # turns a batch) and vocoder; without, a call ends at them.  WHAT=tests-...: first the model's tests on the
 # checkpoint, against the vendor's voice as scripts/minicpm_o_voice.py wrote it down (VOICE).
-# MEMORY: the arena's share of the card; what a turn's flow keeps is not in the arena yet, and wants room.
+# MEMORY: the arena's share of the card; the rest is torch's, for what a step makes and lets go of.
 # CAMERA=1: the call has a camera, which shows two of the checkpoint's own pictures in turn, one a second: the
 # vendor's loop is given them, and cesium's eye sees them (with EAR=1).  Give such a call a CALL of its own,
 # and with CALL_SECONDS only so much of the microphone: a second with a frame is a hundred positions.
+# MODEL: another checkpoint of this model's, a directory (Realtime-Venus: its Realtime-Venus-Omni folder).
+# TOLD="30:It is sunny.|60:...": results the call is told with those seconds (a `|` between them),
+# given to the vendor's loop and then to cesium as the line gives them.
 # WHAT=...-serve: last, the server itself (`cesium serve`), and one call to it over its WebSocket by
 # examples/realtime.py: the first half minute of the microphone, and what came back (OUT/reply.wav).
+# POLICY: how the scheduler sends batches (`Engine.policy`'s release: greedy, fifo); hold unless said.
 # EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most
 # serves them all, and holds for the most what a server keeps a call (the ear's state) whatever the level.
 #
@@ -37,7 +41,7 @@ S=${SCRATCH:-/scratch/kyriecai}
 repo=${REPO:-${CESIUM:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}}
 img=${IMAGE:-/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif}
 REVISION=fb09628e98b1f55d8d5b863e0eccfcdd11bff499
-export MODEL=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/$REVISION
+export MODEL=${MODEL:-$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/$REVISION}
 export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT:-8192} WHAT=${WHAT:-vendor-check-calls}
 export OUT=${OUT:-$repo/bench/results/minicpm-o/cesium} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
 export CALL=${CALL:-$WORK/call.pt} LIKE=${LIKE:-} MIC=${MIC:-} REPO=$repo
@@ -47,11 +51,12 @@ if [ "${1:-}" != _inside ]; then
     module load singularity
     mkdir -p "$WORK" "$OUT"
     cp "$repo/scripts/hpc_minicpm_o_calls.sh" "$repo/scripts/minicpm_o_calls.py" "$repo/scripts/minicpm_o_vendor.py" "$WORK/"
+    export SINGULARITYENV_TOLD=${TOLD:-}  # words, which --env would split
     exec singularity exec -e --nv \
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
-        --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm,CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
-        --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},CAMERA=${CAMERA:-},CALL_SECONDS=${CALL_SECONDS:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
+        --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm/$(basename "$REPO"),CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
+        --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,SLOTS=${SLOTS:-},OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},CAMERA=${CAMERA:-},CALL_SECONDS=${CALL_SECONDS:-},POLICY=${POLICY:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
@@ -73,11 +78,13 @@ case $WHAT in *tests*)
 esac
 case $WHAT in *vendor*)
     echo "== the vendor's loop"
+    IFS='|' read -ra told <<< "${TOLD:-}"
     "$VENDOR/bin/python" "$WORK/minicpm_o_vendor.py" --model "$MODEL" --mic "$MIC" --out "$CALL" --greedy --dtype float32 \
+        ${TOLD:+--told "${told[@]}"} \
         ${CAMERA:+--frames "$MODEL/assets/fossil.png" "$MODEL/assets/highway.png"} ${CALL_SECONDS:+--seconds $CALL_SECONDS} 2>&1 \
         | grep -v "Warning\|warn(" | tail -120 || exit 7
     [ -f "$CALL" ] || { echo "== no call was written down"; exit 7; }
-    cp "$CALL" "$S/jobs/minicpm-o/call${CAMERA:+-camera}.pt" ;;   # the next job's, without the vendor's loop again
+    cp "$CALL" "$(dirname "$WORK")/call${CAMERA:+-camera}.pt" ;;   # the next job's, without the vendor's loop again
 esac
 case $WHAT in *check*)
     for dtype in float32 bfloat16; do
@@ -93,7 +100,7 @@ case $WHAT in *calls*)
     runs=$LEVELS
     [ -n "$EACH" ] && runs=${LEVELS//-/ }
     for levels in $runs; do
-        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" --context "$CONTEXT" \
+        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" --context "$CONTEXT" \
             ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
             | grep --line-buffered -v "Warning\|warn("
     done ;;

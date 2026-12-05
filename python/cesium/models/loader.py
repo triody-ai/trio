@@ -42,20 +42,53 @@ def hub(model: str) -> Iterator[None]:
         raise Unavailable(f"cannot reach Hugging Face, and {model} is not in this machine's cache") from None
 
 
-def resolve(model: str) -> Path:
-    """A local directory as is, otherwise a Hugging Face repo id."""
+def repository(model: str) -> tuple[str, str]:
+    """A Hugging Face model as its repository and the folder of it the checkpoint is in: `owner/name/folder` is
+    the checkpoint in `folder` of `owner/name` (a repository of several models, as Realtime-Venus is), and
+    `owner/name` the one at its root, folder "".  A repository's id has one slash."""
+    owner, name, *folder = model.split("/")
+    return f"{owner}/{name}", "/".join(folder)
+
+
+def resolve(model: str, also: tuple[str, ...] = ()) -> Path:
+    """A local directory as is, otherwise a Hugging Face model (`repository`): its config, tokenizer and weights,
+    and the files `also` names (a model's own assets).  A checkpoint in a folder is downloaded alone, with what
+    the repository says at its root of the models in it."""
     p = Path(model).expanduser()
     if p.is_dir():
         return p
     from huggingface_hub import snapshot_download
 
-    with hub(model):
-        return Path(snapshot_download(model, allow_patterns=PATTERNS))
+    repo, folder = repository(model)
+    patterns = [*PATTERNS, *also]
+    if folder:
+        patterns = [f"{folder}/{p}" for p in patterns] + ["*.yaml"]
+    with hub(repo):
+        return Path(snapshot_download(repo, allow_patterns=patterns)) / folder
 
 
 def config(path: Path) -> dict:
+    """A checkpoint's config: its config.json, or the config that names (`referred`)."""
     with open(path / "config.json") as f:
-        return json.load(f)
+        said = json.load(f)
+    return referred(path, said["venus_config_ref"]) if "venus_config_ref" in said else said
+
+
+def referred(path: Path, ref: dict) -> dict:
+    """The config of a checkpoint whose config.json says where it is: Realtime-Venus keeps each of its models'
+    in one file at the repository's root (`config.yaml`, `models.<model>.hf_config`), and names the file by
+    its digest.  A file that is not that one is refused: a config is the checkpoint's or none."""
+    import hashlib
+
+    import yaml
+
+    file = path.parent / ref["filename"]
+    if not file.exists():
+        raise Unavailable(f"{path.name}'s config is in {ref['filename']} beside it, and there is none at {file}")
+    raw = file.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+        raise Unavailable(f"{file} is not the {ref['filename']} {path.name} was released with (its digest differs)")
+    return yaml.safe_load(raw)["models"][ref["model"]]["hf_config"]
 
 
 def _files(path: Path) -> list[Path]:

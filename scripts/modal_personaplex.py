@@ -21,6 +21,8 @@ from pathlib import Path
 
 import modal
 
+from cesium.recipe import START
+
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "/workspace/cesium"
 VOLUME_PATH = Path("/vol")
@@ -194,7 +196,7 @@ def _engine(slots: int, dtype=None, memory: float = 0.8):
 
     moshi = Moshi(str(MODEL), dtype=dtype, max_batch_size=slots)
     steppers = [MimiEncoder(str(MODEL), slots=slots), moshi, MimiDecoder(str(MODEL), slots=slots)]
-    engine = Engine("cuda", memory=memory, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cuda", memory=memory, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         t = time.perf_counter()
         engine.add(s)

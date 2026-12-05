@@ -308,6 +308,8 @@ pub struct Batch {
     pub stepper: StepperId,
     pub steps: Vec<Step>,
     pub resource: Resource,
+    /// When it was made (the tick's clock): what it waited after that to start is the engine's, not the batch's.
+    pub made_ns: u64,
 }
 
 /// What a step made, whatever way its node advances: the positions it sampled, and the elements it made.
@@ -596,30 +598,168 @@ struct StepperState {
     /// Seconds each program of chunks was seen to take (`Manifest::chunks`, in its order), None until it has
     /// run: the longest of late, since it is asked whether a batch will be over by some time (`program`).
     took: Vec<Option<f64>>,
+    /// What the last batches took over what was foreseen of them (`Knobs::samples` of them): how far a
+    /// prediction is to be trusted (`jitter`).
+    missed: VecDeque<f64>,
     /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
+    /// How this deployment runs the stepper.  Read for this stepper's decisions and no other's.
+    knobs: Knobs,
+    /// Seconds the last batches waited between being made and starting to run: the engine's part of a guard.
+    waited: VecDeque<f64>,
+    /// Under `Release::Window`: when the stepper last had a step to take and sent nothing.
+    gathering: Option<u64>,
 }
 
 impl StepperState {
-    /// What a batch of `r` is taken to cost as.  One of single positions, on a stepper that runs those as
-    /// programs of fixed rows (`Manifest::position_rows`), ran as the smallest program that holds it: in the
-    /// rows that ran its time is a line, where in the batch's own it is a staircase, which a line through
-    /// two batches foresees nothing of.
-    fn as_run(&self, r: Resource) -> Resource {
-        let holds = |rows: &&u32| r.tokens == r.rows && **rows as u64 >= r.rows;
-        match self.spec.position_rows.iter().find(holds) {
-            Some(&rows) => Resource {
-                rows: rows as u64,
-                tokens: rows as u64,
-                ..r
-            },
-            None => r,
+    /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
+    fn predict(&self, r: Resource) -> Option<f64> {
+        self.cost.predict(r).map(|t| t * self.knobs.scale)
+    }
+
+    /// A batch that took `took`, `foreseen` having been foreseen of it, told to the cost model.  What took
+    /// more than `Knobs::clamp` times what was foreseen stalled on something besides the batch (a collection,
+    /// another process on the card), and is told as that: one stall moved the fit for seconds, and the door
+    /// refused for them (a/real-fix, replayed); a machine that is slower for good still drags it up.  Nor is a
+    /// stall jitter: the door does not foresee one, and three stalls in the window of one run held its
+    /// jitter up for twenty seconds of calls coming in, and the door at 128 calls where the run beside it took
+    /// 158 (a-door, sense/scale1.0).  What jitter is, is the spread of batches that ran.
+    fn ran(&mut self, r: Resource, took: f64, foreseen: Option<f64>) {
+        let stalled = foreseen.is_some_and(|foreseen| took > self.knobs.clamp * foreseen);
+        if let (Some(foreseen), false) = (foreseen, stalled) {
+            keep(&mut self.missed, took - foreseen, self.knobs.samples);
+        }
+        let told = foreseen.map_or(took, |foreseen| took.min(self.knobs.clamp * foreseen));
+        self.cost.update(r, told);
+    }
+
+    /// The `Knobs::quantile` of `samples`, none until there are `Knobs::least` of them.
+    fn quantile(&self, samples: &VecDeque<f64>, q: f64) -> Option<f64> {
+        if samples.len() < self.knobs.least {
+            return None;
+        }
+        let mut sorted: Vec<f64> = samples.iter().copied().collect();
+        sorted.sort_unstable_by(f64::total_cmp);
+        Some(sorted[((sorted.len() - 1) as f64 * q) as usize])
+    }
+
+    /// How much more than foreseen a batch may take: the quantile of what the last batches missed by, over
+    /// the median.  A few stalls among them move neither.  Nothing until a few have been seen.
+    fn jitter(&self) -> f64 {
+        let q = self.knobs.quantile;
+        match (
+            self.quantile(&self.missed, q),
+            self.quantile(&self.missed, 0.5),
+        ) {
+            (Some(high), Some(median)) => (high - median).max(0.0),
+            _ => 0.0,
         }
     }
 
-    /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
-    fn predict(&self, r: Resource) -> Option<f64> {
-        self.cost.predict(self.as_run(r))
+    /// What a held batch leaves itself over its prediction: the knobs' guard, if they set one; else what the
+    /// cost model misses by (`jitter`) and what a batch waits to start once it is made, each the quantile of
+    /// the last batches'.  Both are this machine's, measured as it runs.
+    fn guard(&self) -> f64 {
+        if let Some(ns) = self.knobs.guard_ns {
+            return ns as f64 / 1e9;
+        }
+        self.jitter()
+            + self
+                .quantile(&self.waited, self.knobs.quantile)
+                .unwrap_or(0.0)
+    }
+
+    /// A batch made at `made_ns` started at `started_ns`.
+    fn started(&mut self, made_ns: u64, started_ns: u64) {
+        let waited = started_ns.saturating_sub(made_ns) as f64 / 1e9;
+        keep(&mut self.waited, waited, self.knobs.samples);
+    }
+
+    /// A bound of what a program of chunks takes, `was` of late and `now` this once: longer than before is
+    /// believed at once, shorter `Knobs::settle` of the way at a time, since a bound is wanted and not a mean.
+    fn bound(&self, was: Option<f64>, now: f64) -> f64 {
+        was.map_or(now, |was| (was + self.knobs.settle * (now - was)).max(now))
+    }
+}
+
+/// `sample` kept among the last `window`.
+fn keep(samples: &mut VecDeque<f64>, sample: f64, window: usize) {
+    samples.push_back(sample);
+    while samples.len() > window {
+        samples.pop_front();
+    }
+}
+
+/// When a batch that could go now goes (`Knobs::release`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Release {
+    /// When it has to start to meet its earliest deadline, less the guard: until then it waits for the steps
+    /// the world is still to give, and they ride along (`pack`).
+    Hold,
+    /// Now: as soon as a step can be taken.
+    Greedy,
+    /// A fixed time (ns) after the stepper first had a step to take, whatever the deadlines: a gather window.
+    Window(u64),
+    /// Now, and in the order the sessions came, deadlines unread: every stepper a queue of its own.
+    Fifo,
+}
+
+/// How this deployment runs one stepper: every number the scheduler decides that stepper's batches and
+/// sessions by that is neither the model's (`Manifest`) nor a unit.  Each stepper has its own, registered with
+/// it (`register`) from the recipe it is served by, and the scheduler reads a stepper's knobs only for that
+/// stepper: what a recipe sets for one model moves no other.  There is no default; a recipe says every one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Knobs {
+    pub release: Release,
+    /// What a held batch leaves itself over its prediction, if set; None: what is measured of the stepper,
+    /// the cost model's error and the engine's wait (`StepperState::guard`).
+    pub guard_ns: Option<u64>,
+    /// Sessions through this stepper the door lets be open at once; None: as many as memory and time allow.
+    pub sessions: Option<usize>,
+    /// Batches the jitter and the wait to start are read from.
+    pub samples: usize,
+    /// Samples there have to be before either is read: until then the guard is nothing.
+    pub least: usize,
+    /// Which of them is read: the guard covers that share of batches.
+    pub quantile: f64,
+    /// What the cost model keeps of what it knew at each sample (its forgetting factor).
+    pub forget: f64,
+    /// A batch that took more than this many times its prediction is told to the cost model as that.
+    pub clamp: f64,
+    /// How far a program's bound comes down toward a shorter run, each time it runs.
+    pub settle: f64,
+    /// What every prediction is multiplied by: 1 is the cost model as fit; else it is made wrong on purpose,
+    /// to measure.
+    pub scale: f64,
+    /// Whether the door lets in a session the world feeds that the cost model foresees making the round late
+    /// (`Refusal::Late`), where every stepper it runs through says so.  Only to measure: where a policy falls
+    /// behind when nothing but memory and the session count is refused.
+    pub admit_late: bool,
+}
+
+impl Knobs {
+    /// Why these cannot be served by, if they cannot.
+    pub fn check(&self) -> Result<(), String> {
+        let bad = |what: &str| Err(format!("knob {what}"));
+        if self.samples == 0 || self.least == 0 || self.least > self.samples {
+            return bad("least must be between 1 and samples");
+        }
+        if !(self.quantile > 0.5 && self.quantile < 1.0) {
+            return bad("quantile must be over 0.5 and under 1");
+        }
+        if !(self.forget > 0.0 && self.forget <= 1.0) {
+            return bad("forget must be over 0 and at most 1");
+        }
+        if self.clamp.is_nan() || self.clamp < 1.0 {
+            return bad("clamp must be at least 1");
+        }
+        if !(self.settle > 0.0 && self.settle <= 1.0) {
+            return bad("settle must be over 0 and at most 1");
+        }
+        if self.scale.is_nan() || self.scale <= 0.0 {
+            return bad("scale must be over 0");
+        }
+        Ok(())
     }
 }
 
@@ -639,18 +779,23 @@ pub struct Scheduler {
     /// When a batch the last tick held back should go: the earliest deadline among its steps, less the time
     /// the batch is predicted to take.  None when nothing was held.
     held: Option<u64>,
-    /// The door (`open`): sessions it lets be open at once, if that is bounded, and whether it has shut.
-    max_sessions: Option<usize>,
+    /// Before when the world gives nothing (`quiet`): a server that takes its calls' input on a beat says its
+    /// next one.  0 when nothing is said, and a world that gives at any time.
+    quiet_ns: u64,
+    /// Whether the door (`open`) has shut.
     shut: bool,
+    /// What the door foresaw of the last session it refused for time (`Refusal::Late`).
+    late: Option<Foreseen>,
 }
 
-/// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
-const HOLD_GUARD_NS: u64 = 8_000_000;
-
-/// How much longer than it was seen to take a program of chunks is taken to take.  It is first seen when
-/// nothing else is running, and trusted when frames are: on an H200 a program that took 58 ms alone took 68
-/// beside the frames of sixty-four calls, and the calls were a frame late for it, once.
-const PROGRAM_ALLOWANCE: f64 = 1.25;
+/// A round as the door foresaw it, for a session it refused for time: the beat it had to fit in, and of
+/// each stepper the session runs through, the rows of the round, what they were predicted to take and the
+/// jitter allowed over that, in seconds.  Why a session was refused, where it was not for want of time.
+#[derive(Clone, Debug)]
+pub struct Foreseen {
+    pub beat_ns: u64,
+    pub steppers: Vec<(StepperId, Resource, f64, f64)>,
+}
 
 impl Scheduler {
     pub fn new(arena: Arena) -> Scheduler {
@@ -666,9 +811,25 @@ impl Scheduler {
             events: Vec::new(),
             counts: Counts::default(),
             held: None,
-            max_sessions: None,
+            quiet_ns: 0,
             shut: false,
+            late: None,
         }
+    }
+
+    pub fn knobs(&self, stepper: StepperId) -> Knobs {
+        self.steppers[stepper].knobs
+    }
+
+    /// Run `stepper` by `knobs` from the next tick on.  What is in flight runs out as it was sent; what was
+    /// measured is kept, read by the new knobs from here on.
+    pub fn set_knobs(&mut self, stepper: StepperId, knobs: Knobs) -> Result<(), String> {
+        knobs.check()?;
+        let s = &mut self.steppers[stepper];
+        s.knobs = knobs;
+        s.cost.forget(knobs.forget);
+        s.gathering = None;
+        Ok(())
     }
 
     /// When the batch the last `tick` held back is due to go, if it held one: the moment to tick again, unless
@@ -677,19 +838,27 @@ impl Scheduler {
         self.held
     }
 
-    pub fn register(&mut self, spec: Manifest) -> StepperId {
+    /// Register a stepper, `spec` what the model is and `knobs` how this deployment runs it.
+    pub fn register(&mut self, spec: Manifest, knobs: Knobs) -> StepperId {
         assert!(spec.max_num_batched_tokens > 0 && spec.max_batch_size > 0);
         spec.advance
             .check()
             .expect("a manifest is checked by whoever makes it (the binding does, and says why)");
+        knobs
+            .check()
+            .expect("knobs are checked by whoever makes them (the binding does, and says why)");
         let id = self.steppers.len();
         self.counts.steppers.push(Default::default());
         self.stepper_by_name.insert(spec.name.clone(), id);
         self.steppers.push(StepperState {
             took: vec![None; spec.chunks.as_ref().map_or(0, |c| c.tokens.len())],
+            missed: VecDeque::with_capacity(knobs.samples + 1),
+            waited: VecDeque::with_capacity(knobs.samples + 1),
+            cost: CostModel::of_programs(knobs.forget, &spec.position_rows),
             spec,
-            cost: CostModel::new(0.995),
             busy: false,
+            knobs,
+            gathering: None,
         });
         id
     }
@@ -712,6 +881,28 @@ impl Scheduler {
         self.stepper_by_name.get(name).copied()
     }
 
+    /// That a batch of `r` of `stepper`'s took `seconds`, though the scheduler sent none: told to its cost
+    /// model as a batch it sent would be.
+    pub fn observe(&mut self, stepper: StepperId, r: Resource, seconds: f64) {
+        self.steppers[stepper].cost.update(r, seconds);
+    }
+
+    /// Nanoseconds a held batch of `stepper` leaves itself over its prediction (`StepperState::guard`).
+    pub(super) fn guard_ns(&self, stepper: StepperId) -> u64 {
+        (self.steppers[stepper].guard() * 1e9) as u64
+    }
+
+    /// The world gives nothing before `until_ns`: what it gave is all there is until then.  A batch held for
+    /// steps still to come from it (`Release::Hold`) is not held past what can come (`pack`).
+    pub fn quiet(&mut self, until_ns: u64) {
+        self.quiet_ns = until_ns;
+    }
+
+    /// What the door foresaw of the last session it refused for time; None if it has refused none for time.
+    pub fn late(&self) -> Option<&Foreseen> {
+        self.late.as_ref()
+    }
+
     /// Seconds a batch of `stepper` that asks for `r` is predicted to take.
     pub fn predict(&self, stepper: StepperId, r: Resource) -> Option<f64> {
         self.steppers[stepper].predict(r)
@@ -728,6 +919,11 @@ impl Scheduler {
     /// that has not run is taken for its nearest smaller one that has, token for token, which is more than
     /// it will take; or with none, for the nearest larger.  Where none has run at all the smallest goes, which
     /// is how the first is found out.  None when not even the smallest will be over.
+    ///
+    /// A program is first seen when nothing else runs and is trusted when frames do, beside which it may take
+    /// longer (on an H200, 58 ms alone and 68 beside sixty-four calls): what it was last seen to take is a
+    /// bound that believes a longer run at once (`bound`), and over that it leaves itself the stepper's
+    /// measured guard, as a held batch does.  No allowance is assumed of a model or a card.
     fn program(&self, stepper: StepperId, left: f64) -> Option<u32> {
         let s = &self.steppers[stepper];
         let tokens = &s.spec.chunks.as_ref()?.tokens;
@@ -740,7 +936,8 @@ impl Scheduler {
                 .or_else(|| (0..i).rev().find_map(scaled))
                 .or_else(|| s.took[i..].iter().flatten().next().copied())
         };
-        let within = |i: usize| expected(i).is_some_and(|t| t * PROGRAM_ALLOWANCE <= left);
+        let guard = s.guard();
+        let within = |i: usize| expected(i).is_some_and(|t| t + guard <= left);
         let fits = (0..tokens.len()).rev().find(|&i| within(i));
         match fits {
             Some(i) => Some(tokens[i]),
@@ -894,12 +1091,18 @@ fn steady(spec: &Manifest, node: &NodeState) -> Resource {
 /// that may last only so long is read only so far back.
 fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
-    // A prompt that is kept is kept beside the window, to the page it ends in.
-    let beside = match spec.keep_prompt {
-        true => prompt.next_multiple_of(spec.tokens_per_page.max(1) as usize),
+    let tpp = spec.tokens_per_page.max(1) as usize;
+    // A prompt that is kept is kept to the page it ends in, and is in the window: what follows it is what it
+    // leaves of the window, a page at least (`Autoregressive::release`).
+    let prompt_pages = match spec.keep_prompt {
+        true => prompt.next_multiple_of(tpp),
         false => 0,
     };
-    (window > 0).then(|| (window + beside).min(prompt.saturating_add(max_new)))
+    (window > 0).then(|| {
+        window
+            .max(prompt_pages + tpp)
+            .min(prompt.saturating_add(max_new))
+    })
 }
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
@@ -1020,8 +1223,38 @@ mod denoise_reads_tests;
 #[cfg(test)]
 mod fed_tests;
 #[cfg(test)]
+mod isolation_tests;
+#[cfg(test)]
 mod stateful_tests;
 #[cfg(test)]
 mod stretch_tests;
 #[cfg(test)]
 mod tests;
+
+/// The knobs the tests run steppers by: the numbers the scheduler held as its own before they were knobs.
+#[cfg(test)]
+pub(crate) const KNOBS: Knobs = Knobs {
+    release: Release::Hold,
+    guard_ns: None,
+    sessions: None,
+    samples: 256,
+    least: 16,
+    quantile: 0.99,
+    forget: 0.995,
+    clamp: 2.0,
+    settle: 0.1,
+    scale: 1.0,
+    admit_late: false,
+};
+
+#[cfg(test)]
+impl Scheduler {
+    /// Every stepper's knobs, changed by `change`.
+    pub(crate) fn turn(&mut self, change: impl Fn(&mut Knobs)) {
+        for stepper in 0..self.steppers.len() {
+            let mut knobs = self.knobs(stepper);
+            change(&mut knobs);
+            self.set_knobs(stepper, knobs).unwrap();
+        }
+    }
+}

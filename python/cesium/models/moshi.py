@@ -27,10 +27,11 @@ session's state stays its own through the package's execution masks.
 from __future__ import annotations
 
 import copy
+import heapq
 import json
 import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -38,7 +39,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing, position_rows
+from ..graph import PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing, ladder, position_rows
 from ..kernels import select
 from ..kernels.sample import sample
 from ..stepper import Binding, Manifest, Stepper
@@ -439,9 +440,13 @@ class Moshi(Stepper):
         max_num_batched_tokens: int = 4096,
         max_batch_size: int = 64,
         encoder: str = "mimi_enc",
+        context: int | None = None,
     ):
+        """`context`: frames of the call the model keeps and attends to, in place of its config's."""
         self.path = loader.resolve(model)
         self.cfg = MoshiConfig.load(self.path)
+        if context:
+            self.cfg = replace(self.cfg, context=context)
         self.encoder = encoder
         self.lm = Temporal(self.path, self.cfg, dtype, tokens_per_page, max_num_batched_tokens, max_batch_size)
         m = self.lm.manifest
@@ -502,15 +507,20 @@ class Moshi(Stepper):
         """A voice's prompt, as the reference ships it: the embeddings its frames became and the delay buffer
         after them."""
         if name not in self.voices:
-            d = self.path / "voices"
-            if not d.exists():
-                with tarfile.open(self.path / VOICES_NAME) as tar:
-                    tar.extractall(self.path, filter="data")
+            d = self._voices()
             f = next(d.rglob(f"{name}.pt"), None)
             if f is None:
                 raise ValueError(f"no voice {name} under {d}")
             self.voices[name] = torch.load(f, map_location="cpu", weights_only=True)
         return self.voices[name]
+
+    def _voices(self) -> Path:
+        """Where the checkpoint's voices are, unpacked the first time they are asked for."""
+        d = self.path / "voices"
+        if not d.exists():
+            with tarfile.open(self.path / VOICES_NAME) as tar:
+                tar.extractall(self.path, filter="data")
+        return d
 
     def tokenize(self, text: str) -> list[int]:
         """The text prompt's tokens, in the system tags the model expects."""
@@ -650,6 +660,70 @@ class Moshi(Stepper):
             self.prefill.capture()
             self._capture_depformer()
             self._warm()
+        self.binding = b
+
+    def timed(self, reps: int = 5) -> list[tuple[tuple[int, int, int], float]]:
+        """Each program as a call runs it: a step of that many rows at a page of context, and the largest
+        that fits at a whole window of it a row, on pages borrowed from the arena while no call holds them.  What
+        a program pays and what context costs, before the first call; with all a step does on the host (the
+        frame's columns, sampling, the copies back), which on the device alone was a fifth short of what calls
+        found it took (160 rows of PersonaPlex on an H200: 26.6 ms, and 32.4 run)."""
+        if self.graphs is None:
+            return []
+        from types import SimpleNamespace
+
+        b, tpp, scratch = self.binding, self.lm.tpp, self.graphs.scratch
+        window = -(-self.cfg.context // tpp)
+        rows = max((n for n in self.buckets if n * window <= b.arena.core.available(b.kv_class) // 2), default=0)
+        emit = b.arena.named[f"{self.encoder}.emit"]
+        heard = b.arena.core.alloc(emit, 1)
+        pages = b.arena.core.alloc(b.kv_class, rows * window) if rows else []
+        self.feeds[heard[0] // self.feed_ppc, heard[0] % self.feed_ppc] = 0  # a frame of codes that are codes
+        cond = ("bytes", self._a_voice().encode())
+        sessions = [(1 << 62) + i for i in range(self.buckets[-1])]  # no call's
+
+        def steps(n: int, each: int) -> list:
+            return [
+                SimpleNamespace(
+                    session=s,
+                    cond=cond,
+                    sample=True,
+                    embeds=heard,
+                    sampling=dict(self.sampling),
+                    context=[],
+                    tokens=[0],
+                    start=each * tpp - 1,
+                    base=0,
+                    pages=pages[i * each : (i + 1) * each] if pages and each > 1 else [scratch],
+                )
+                for i, s in enumerate(sessions[:n])
+            ]
+
+        def seconds(batch: list) -> float:
+            took = []
+            for _ in range(reps):
+                torch.cuda.synchronize(self.device)
+                start = time.perf_counter()
+                self.step(batch)
+                took.append(time.perf_counter() - start)
+            return sorted(took)[len(took) // 2]
+
+        try:
+            out = [((n, n, n * tpp), seconds(steps(n, 1))) for n in self.buckets]
+            if rows:
+                each = min(window, self.graphs.max_pages)
+                out.append(((rows, rows, rows * each * tpp), seconds(steps(rows, each))))
+            return out
+        finally:
+            for s in sessions:
+                self.end(s)
+            b.arena.core.free(emit, heard)
+            if pages:
+                b.arena.core.free(b.kv_class, pages)
+
+    def _a_voice(self) -> str:
+        """The name of a voice the checkpoint ships: the first, by name."""
+        return min(f.stem for f in self._voices().rglob("*.pt"))
 
     @torch.inference_mode()
     def _warm(self) -> None:
@@ -817,19 +891,26 @@ class Moshi(Stepper):
         return mark
 
 
+# The slot counts a pass of Mimi is captured for: the rungs of the graphs' ladder (`graph.ladder`).  A pass runs
+# the fewest that hold every live slot, and a call takes the lowest slot free, so what a pass costs follows the
+# calls on the line, not the slots there are: Mimi runs every slot it holds, and with 320 of them for 192 calls
+# a run fell behind where one with 224 did not (a/nodoor-s224 against a/nodoor-cut).
+
+
 class _Slots:
-    """A batch of kyutai's streaming Mimi, a slot a session: one call runs every live session, and the package's
-    execution mask keeps a slot's state its own.  On CUDA the whole of `encode` or `decode` over the batch is one
-    graph, captured once at bind: the batch is always every slot, so the shapes never change, and the state the
-    package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
+    """A batch of kyutai's streaming Mimi, a slot a session: one call runs the live sessions, and the package's
+    execution mask keeps a slot's state its own.  On CUDA a pass of `encode` or `decode` is a graph, captured at
+    bind for each rung of the ladder up to the slots there are, over the first that many slots: each graph's state is
+    a view of the whole one's, so a pass over a few is a pass over all of them that leaves the rest as they were.
+    The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
 
     def __init__(self, path: Path, slots: int, device: torch.device, side: str):
         import os
 
         from moshi.models import loaders
 
-        # The package would capture its transformer on first use, on whatever thread that is; the graph here
-        # covers it, and a capture inside a capture is not allowed.
+        # The package would capture its transformer on first use, on whatever thread that is; the graphs here
+        # cover it, and a capture inside a capture is not allowed.
         os.environ["NO_CUDA_GRAPH"] = "1"
         self.mimi = loaders.get_mimi(str(path), device=device)
         self.mimi.streaming_forever(slots)
@@ -837,12 +918,14 @@ class _Slots:
         self.device = device
         self.side = side
         self.of: dict[int, int] = {}
-        self.free = list(range(slots))
-        # Slots whose call hung up, their state still that call's: reset together, once, when one is next taken.
-        # A reset walks every streaming module of Mimi; one a call at the frame they all join (the first frame
-        # of every call of a run, or a burst of callers) is a second on the worker for a hundred calls.
+        self.free = list(range(slots))  # a heap: the lowest slot is taken first
+        # Slots whose call hung up, their state still that call's: reset, all of them at once, when one is next
+        # taken, so that a call takes the lowest slot there is.
         self.dirty: list[int] = []
-        self.graph = None
+        self.resetting = torch.zeros(slots, dtype=torch.bool, device=device)
+        self.sizes = list(ladder(slots))
+        self.graphs: dict[int, tuple] = {}  # size -> (its pass, what it gives)
+        self.reset_graph = None
         if side == "encode":
             self.inputs = torch.zeros(slots, 1, FRAME, device=device)
         else:
@@ -850,48 +933,94 @@ class _Slots:
         if device.type == "cuda":
             self._capture()
 
-    def _run(self) -> torch.Tensor:
-        return self.mimi.encode(self.inputs) if self.side == "encode" else self.mimi.decode(self.inputs)
+    def _run(self, x: torch.Tensor) -> torch.Tensor:
+        return self.mimi.encode(x) if self.side == "encode" else self.mimi.decode(x)
+
+    def _first(self, state: dict, size: int) -> dict:
+        """Every streaming module's `state` over its first `size` slots, as views: what a pass over them writes
+        is the whole state's."""
+        from moshi.modules.transformer import RingKVCache
+
+        def view(x):
+            if isinstance(x, torch.Tensor) and x.dim() > 0 and x.shape[0] == self.slots:
+                return x[:size]
+            if isinstance(x, RingKVCache):  # (keys and values, slot, head, position, dim)
+                y = copy.copy(x)
+                y.cache, y.end_offset = x.cache[:, :size], view(x.end_offset)
+                return y
+            return x
+
+        first = {}
+        for name, s in state.items():
+            v = copy.copy(s)
+            for k, x in vars(s).items():
+                setattr(v, k, view(x))
+            v.batch_size = size
+            first[name] = v
+        return first
 
     @torch.inference_mode()
     def _capture(self) -> None:
-        from ..graph import capturing
-
-        # Warm up with every slot masked out, so the state stays as reset; then capture.
+        whole = self.mimi.get_streaming_state()
+        # Warm up with every slot masked out, so the state stays as reset; then capture, the largest first, every
+        # pass in one pool: a worker runs them one after another, and what one gives is read before the next.
         self.mask([])
+        pool = None
+        for size in reversed(self.sizes):
+            self.mimi.set_streaming_state(self._first(whole, size))
+            x = self.inputs[:size]
+            for _ in range(2):
+                self._run(x)
+            torch.cuda.synchronize(self.device)
+            graph = torch.cuda.CUDAGraph()
+            with capturing(graph, self.device, pool):
+                out = self._run(x)
+            pool = graph.pool()
+            graph.replay()  # the first replay uploads the graph: here, not on a call's first frame
+            self.graphs[size] = (graph, out)
+        self.mimi.set_streaming_state(whole)
+        # A reset walks every streaming module, a kernel or two each: a second on the worker for a hundred calls
+        # when each went alone.  As a graph it is one launch.
         for _ in range(2):
-            self._run()
+            self.mimi.reset_streaming(self.resetting)
         torch.cuda.synchronize(self.device)
-        graph = torch.cuda.CUDAGraph()
-        with capturing(graph, self.device):
-            self.outputs = self._run()
-        graph.replay()  # the first replay uploads the graph: here, not on a call's first frame
+        self.reset_graph = torch.cuda.CUDAGraph()
+        with capturing(self.reset_graph, self.device, pool):
+            self.mimi.reset_streaming(self.resetting)
         torch.cuda.synchronize(self.device)
-        self.graph = graph
         self.mimi.reset_streaming()
 
-    def run(self, x: torch.Tensor) -> torch.Tensor:
-        """The codes [slots, 8, 1] of frames `x` [slots, 1, FRAME], or the PCM [slots, 1, FRAME] of codes `x`
-        [slots, 8, 1]; slots outside the mask keep their state and their output is noise."""
-        self.inputs.copy_(x)
-        if self.graph is None:
-            return self._run()
-        self.graph.replay()
-        return self.outputs
+    def run(self, x: torch.Tensor, used: list[int]) -> torch.Tensor:
+        """A pass over the slots `used`, of frames `x` [slots, 1, FRAME] to codes [n, 8, 1], or of codes `x`
+        [slots, 8, 1] to PCM [n, 1, FRAME], a row a slot for the first n, n the fewest captured that hold every
+        slot used; slots not used keep their state, and their rows are noise."""
+        self.mask(used)
+        if not self.graphs:
+            self.inputs.copy_(x)
+            return self._run(self.inputs)
+        size = next(n for n in self.sizes if n > max(used))
+        self.inputs[:size].copy_(x[:size])
+        graph, out = self.graphs[size]
+        graph.replay()
+        return out
 
     def slot(self, session: int) -> int:
-        """The slot of `session`: a fresh one when it is new (its state as reset at bind, or reset now with every
-        other slot a call left)."""
+        """The slot of `session`: when it is new, the lowest free (its state as reset at bind, or reset now with
+        every other slot a call left)."""
         if session not in self.of:
-            if not self.free and self.dirty:
-                reset = torch.zeros(self.slots, dtype=torch.bool)
-                reset[self.dirty] = True
-                self.mimi.reset_streaming(reset.to(self.device))
-                self.free.extend(self.dirty)
+            if self.dirty:
+                self.resetting.zero_()
+                self.resetting[self.dirty] = True
+                if self.reset_graph is None:
+                    self.mimi.reset_streaming(self.resetting)
+                else:
+                    self.reset_graph.replay()
+                for s in self.dirty:
+                    heapq.heappush(self.free, s)
                 self.dirty.clear()
             if not self.free:
                 raise RuntimeError(f"Mimi has {self.slots} slots and all are taken")
-            self.of[session] = self.free.pop()
+            self.of[session] = heapq.heappop(self.free)
         return self.of[session]
 
     def end(self, session: int) -> None:
@@ -950,8 +1079,7 @@ class MimiEncoder(Stepper):
         if not live:
             return outs
         x *= 1 / 32768.0
-        self.batch.mask([s for _, s in live])
-        codes = self.batch.run(torch.from_numpy(x))[:, :, 0]
+        codes = self.batch.run(torch.from_numpy(x), [s for _, s in live])[:, :, 0]
         # Every live slot's codes into its page in one write.
         slots = torch.tensor([s for _, s in live], device=self.device)
         pages = torch.tensor([steps[i].emit[0] for i, _ in live], device=self.device)
@@ -967,16 +1095,16 @@ class MimiDecoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        # On a worker of its own, so a frame's decoding overlaps the next frame's encoding and model step.
-        # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
-        # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
-        # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
+        # On the worker of the encoder and the model, one after the other: one card is one timeline.  On a worker
+        # of its own, a round late past the beat's idle tail had the next frame's encoding run beside this one's
+        # decoding, and each pass of Mimi took two to three times as long (8 ms to 21 alone and beside, on an
+        # H200); 22 ms together against 15.7 one after the other.  The round was later for it, and the next
+        # one with it: the run fell behind and stayed behind (a/nodoor-cut, a/nodoor-s224).
         self.manifest = Manifest(
             name="mimi_dec",
             stride=1,
             max_num_batched_tokens=1 << 20,
             max_batch_size=slots,
-            own_worker=True,
             slots=slots,
         )
 
@@ -1005,8 +1133,7 @@ class MimiDecoder(Stepper):
             live.append((i, s))
         if not live:
             return outs
-        self.batch.mask([s for _, s in live])
-        pcm = self.batch.run(torch.from_numpy(codes))[:, 0]
+        pcm = self.batch.run(torch.from_numpy(codes), [s for _, s in live])[:, 0]
         wav = (pcm.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy()
         for i, s in live:
             outs[i] = [(("bytes", wav[s].tobytes()), 1)]

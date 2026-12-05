@@ -52,84 +52,147 @@ impl AddAssign for Resource {
     }
 }
 
+/// The features every batch has: a constant, its rows, its tokens, its context, its state.  A batch of single
+/// positions on a stepper of programs of fixed rows has a weight of its own instead of the first three
+/// (`CostModel::programs`).
 const DIM: usize = 5;
 
-fn dot(a: &[f64; DIM], b: &[f64; DIM]) -> f64 {
+fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 /// `a⁻¹ b` for a symmetric positive definite `a` (Cholesky).
-fn solve(a: &[[f64; DIM]; DIM], b: &[f64; DIM]) -> [f64; DIM] {
-    let mut l = [[0.0; DIM]; DIM];
-    for i in 0..DIM {
+fn solve(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
+    let d = b.len();
+    let mut l = vec![vec![0.0; d]; d];
+    for i in 0..d {
         for j in 0..=i {
-            let rest = a[i][j] - dot(&l[i], &l[j]); // the columns before j: l[i] is nothing yet from j on
+            let rest = a[i][j] - dot(&l[i][..j], &l[j][..j]); // the columns before j
             l[i][j] = if i == j { rest.sqrt() } else { rest / l[j][j] };
         }
     }
-    let mut x = *b;
-    for i in 0..DIM {
+    let mut x = b.to_vec();
+    for i in 0..d {
         x[i] = (x[i] - (0..i).map(|k| l[i][k] * x[k]).sum::<f64>()) / l[i][i];
     }
-    for i in (0..DIM).rev() {
-        x[i] = (x[i] - (i + 1..DIM).map(|k| l[k][i] * x[k]).sum::<f64>()) / l[i][i];
+    for i in (0..d).rev() {
+        x[i] = (x[i] - (i + 1..d).map(|k| l[k][i] * x[k]).sum::<f64>()) / l[i][i];
     }
     x
 }
 
-fn features(r: Resource) -> [f64; DIM] {
-    // Scaled so typical values are O(1); keeps the covariance well conditioned.  But not rows: the fit starts
-    // from weights of nothing and leaves them small where it can, and a row of a prompt costs milliseconds (a
-    // session opened), which over a hundredth of a row is a weight it would rather give the tokens.
-    [
-        1.0,
-        r.rows as f64,
-        r.tokens as f64 / 1e2,
-        r.tokens_ctx as f64 / 1e5,
-        r.state_bytes as f64 / 1e8,
-    ]
-}
-
 /// Linear model `time = w . features(resource)`, fitted by recursive least
 /// squares with directional forgetting (Cao and Schwartz, 2000).
+///
+/// A stepper that runs single positions as programs of fixed rows (`Manifest::position_rows`, captured
+/// graphs) pays, for a batch of them, what its program pays whatever is in it, and what the context its rows
+/// read costs.  The first is a staircase in the batch's rows, which a line through them is out by as much as
+/// a step of (192 to 224 rows is 9 ms on PersonaPlex's backbone, 224 to 256 is 17), so each program is a
+/// weight of its own.  The second is one weight for every batch: attention reads the keys and values of
+/// every position it attends to, at what the memory gives, whatever the program (12 ms a hundred thousand
+/// positions on an H200, a/l2long).
 #[derive(Clone, Debug)]
 pub struct CostModel {
-    w: [f64; DIM],
+    /// The rows of each program, smallest first.
+    programs: Vec<u32>,
+    /// Batches each program was seen to run.
+    ran: Vec<u64>,
+    w: Vec<f64>,
     /// What the samples have said, as information: the inverse of the fit's covariance.  A sample fades what
     /// was seen along it and adds itself; what was seen across it stays.  Faded all at one rate, as the
     /// textbook has it, what is not shown again goes to nothing, and in a covariance nothing known is
     /// growth without end: ten minutes of one batch and the weights were rounding error.
-    seen: [[f64; DIM]; DIM],
+    seen: Vec<Vec<f64>>,
     forget: f64,
     n: u64,
 }
 
 impl CostModel {
+    /// A model of steps that run as they come, with no programs.
     pub fn new(forget: f64) -> CostModel {
+        CostModel::of_programs(forget, &[])
+    }
+
+    /// A model of a stepper that runs single positions as the programs of `rows`.
+    pub fn of_programs(forget: f64, rows: &[u32]) -> CostModel {
         assert!(forget > 0.0 && forget <= 1.0);
+        let d = DIM + rows.len();
         // Next to nothing in every direction: weights of nothing, held to loosely.
-        let mut seen = [[0.0; DIM]; DIM];
+        let mut seen = vec![vec![0.0; d]; d];
         for (i, row) in seen.iter_mut().enumerate() {
             row[i] = 1e-3;
         }
+        let mut programs = rows.to_vec();
+        programs.sort_unstable();
         CostModel {
-            w: [0.0; DIM],
+            ran: vec![0; programs.len()],
+            programs,
+            w: vec![0.0; d],
             seen,
             forget,
             n: 0,
         }
     }
 
+    /// Forget at `forget` from the next sample on; what was learnt is kept.
+    pub fn forget(&mut self, forget: f64) {
+        assert!(forget > 0.0 && forget <= 1.0);
+        self.forget = forget;
+    }
+
     pub fn samples(&self) -> u64 {
         self.n
     }
 
+    /// The program a batch of `r` runs as: the smallest that holds it, if it is one of single positions.
+    pub fn program(&self, r: Resource) -> Option<usize> {
+        let positions = r.tokens == r.rows && r.rows > 0;
+        self.programs
+            .iter()
+            .position(|&rows| positions && rows as u64 >= r.rows)
+    }
+
+    /// `r` as the rows its program runs: the rows made up read nothing, the context is the batch's own.
+    pub fn as_run(&self, r: Resource) -> Resource {
+        match self.program(r) {
+            Some(p) => {
+                let rows = self.programs[p] as u64;
+                Resource {
+                    rows,
+                    tokens: rows,
+                    ..r
+                }
+            }
+            None => r,
+        }
+    }
+
+    fn features(&self, r: Resource, program: Option<usize>) -> Vec<f64> {
+        // Scaled so typical values are O(1); keeps the covariance well conditioned.  But not rows: the fit
+        // starts from weights of nothing and leaves them small where it can, and a row of a prompt costs
+        // milliseconds (a session opened), which over a hundredth of a row is a weight it would rather give
+        // the tokens.
+        let mut x = vec![0.0; self.w.len()];
+        match program {
+            Some(p) => x[DIM + p] = 1.0,
+            None => {
+                x[0] = 1.0;
+                x[1] = r.rows as f64;
+                x[2] = r.tokens as f64 / 1e2;
+            }
+        }
+        x[3] = r.tokens_ctx as f64 / 1e5;
+        x[4] = r.state_bytes as f64 / 1e8;
+        x
+    }
+
     /// Record that a step with this total resource took `time` seconds.
     pub fn update(&mut self, r: Resource, time: f64) {
-        let x = features(r);
-        let err = time - self.predict_raw(&x);
+        let program = self.program(r);
+        let x = self.features(r, program);
+        let err = time - dot(&self.w, &x);
         // seen = seen - (1 - forget) s s' / (x' s) + x x', with s = seen x
-        let s: [f64; DIM] = self.seen.map(|row| dot(&row, &x));
+        let s: Vec<f64> = self.seen.iter().map(|row| dot(row, &x)).collect();
         let fade = (1.0 - self.forget) / dot(&x, &s);
         for (i, row) in self.seen.iter_mut().enumerate() {
             for (j, seen) in row.iter_mut().enumerate() {
@@ -139,19 +202,40 @@ impl CostModel {
         for (w, k) in self.w.iter_mut().zip(solve(&self.seen, &x)) {
             *w += k * err;
         }
+        if let Some(p) = program {
+            self.ran[p] += 1;
+        }
         self.n += 1;
     }
 
-    fn predict_raw(&self, x: &[f64; DIM]) -> f64 {
-        dot(&self.w, x)
+    /// What program `p` pays whatever is in it: its own weight once it has run; else its nearest smaller one
+    /// that has, row for row, which is more than it will pay where a program pays something whatever its
+    /// rows; with none, its nearest larger.  None where none has run.
+    fn fixed(&self, p: usize) -> Option<f64> {
+        let rows = |j: usize| self.programs[j] as f64;
+        let ran = |j: usize| (self.ran[j] > 0).then(|| self.w[DIM + j]);
+        ran(p)
+            .or_else(|| {
+                (0..p)
+                    .rev()
+                    .find_map(|j| ran(j).map(|t| t * rows(p) / rows(j)))
+            })
+            .or_else(|| (p + 1..self.programs.len()).find_map(ran))
     }
 
-    /// Predicted seconds for a step, once there is enough data to trust.
+    /// Predicted seconds for a step, once there is enough data to trust.  A batch of a program none of which
+    /// has run is taken for a batch of as many rows as the program's, as it comes.
     pub fn predict(&self, r: Resource) -> Option<f64> {
         if self.n < 2 * DIM as u64 {
             return None;
         }
-        Some(self.predict_raw(&features(r)).max(0.0))
+        let read = self.w[3] * r.tokens_ctx as f64 / 1e5 + self.w[4] * r.state_bytes as f64 / 1e8;
+        let t = match self.program(r).map(|p| (p, self.fixed(p))) {
+            Some((_, Some(fixed))) => fixed + read,
+            Some((_, None)) => dot(&self.w, &self.features(self.as_run(r), None)),
+            None => dot(&self.w, &self.features(r, None)),
+        };
+        Some(t.max(0.0))
     }
 }
 
@@ -352,5 +436,48 @@ mod tests {
             })
             .unwrap();
         assert!((pred - 0.020).abs() < 1e-3, "pred {pred}");
+    }
+
+    #[test]
+    fn a_program_pays_its_own_and_every_program_pays_the_same_for_context() {
+        // Programs of 64, 128 and 192 rows pay 20, 28 and 40 ms whatever is in them, and every batch 12 ms
+        // a hundred thousand positions of context.  Shown 64 and 128 at the context of calls a few seconds
+        // old, the model foresees them at the context of a call a window long, and 192 from 128's, row for
+        // row.
+        let fixed = |rows: u64| match rows {
+            64 => 0.020,
+            128 => 0.028,
+            _ => 0.040,
+        };
+        let batch = |rows: u64, context: u64| Resource {
+            rows,
+            tokens: rows,
+            tokens_ctx: rows * context,
+            state_bytes: 0,
+        };
+        // A batch of `rows` that runs as the program of `program`, its rows `context` positions each.
+        let truth = |rows: u64, program: u64, context: u64| {
+            fixed(program) + 0.012 * (rows * context) as f64 / 1e5
+        };
+        let mut m = CostModel::of_programs(0.995, &[64, 128, 192]);
+        for context in (40..400).step_by(20) {
+            for rows in [40, 64, 100, 128] {
+                let program = if rows <= 64 { 64 } else { 128 };
+                m.update(batch(rows, context), truth(rows, program, context));
+            }
+        }
+        let near =
+            |got: f64, want: f64| assert!((got - want).abs() < 0.02 * want, "{got} vs {want}");
+        near(m.predict(batch(100, 2048)).unwrap(), truth(100, 128, 2048));
+        near(m.predict(batch(50, 2048)).unwrap(), truth(50, 64, 2048));
+        // 192 has not run: 128's 28 ms row for row, 42, which is more than its 40.
+        near(m.predict(batch(160, 1000)).unwrap(), 0.042 + 0.012 * 1.6);
+        // Nor is a prompt's chunk a program: what a row and a token cost.
+        let chunk = Resource {
+            rows: 2,
+            tokens: 26,
+            ..Default::default()
+        };
+        assert_eq!(m.program(chunk), None);
     }
 }
