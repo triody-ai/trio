@@ -227,7 +227,8 @@ class Line:
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 
     def microphone(self) -> Mic:
-        return Mic(2 * self.served.frame, lambda event: self.wire.send_text(json.dumps(event)), self.period)
+        say = lambda event: self.wire.send_text(json.dumps(event))  # noqa: E731
+        return Mic(2 * self.served.frame, say, self.period, self.server.step)
 
     async def read(self, text: str) -> bool:
         """One message of the client's, as the wire carried it.  Whether the line goes on (`take`)."""
@@ -564,7 +565,10 @@ class Mic:
 
     Where a call's frames begin is the server's to say.  On the call's first beat what has come is short of a
     frame, and the frame is made up with silence before it: from then on a frame's worth has come by every
-    beat, and the call is in step having waited for nothing.
+    beat, and the call is in step having waited for nothing.  A model that takes several frames a step (a
+    second of them) is in step with the server too: frames of silence go before the call's first, so that its
+    steps end on the beats every call's do and are one batch with theirs, however far apart the calls picked
+    up.  The call's first step is that much sooner, and that much of it silence.
 
     Packets do not keep time, so being in step is kept up, a beat at a time, by what the call has in hand
     beyond a frame: its `margin`.  A beat that finds the call a little short does not go without it: the frame
@@ -590,9 +594,10 @@ class Mic:
     #: Seconds between looks at what a call holds and has not needed, in beats of the model's own frame time.
     WINDOW_S = 5.0
 
-    def __init__(self, frame: int, say=None, period: float = 0.08):
+    def __init__(self, frame: int, say=None, period: float = 0.08, step: int = 1):
         self.frame = frame  # bytes
         self.period = period  # seconds a frame, and a beat
+        self.step = step  # frames a step of the model takes
         self.guard = self.JITTER  # how long before a beat the call's frame is to be whole: its path's jitter, as met
         self.missed: float | None = None  # the beat that went without the call, until its frame comes
         self.misses = 0
@@ -641,9 +646,11 @@ class Mic:
         spare, self.early, self.told = self.early - self.guard, None, -8  # and time for the client to act on it
         return spare
 
-    def take(self, at: float | None = None) -> tuple[bytes | None, int]:
+    def take(self, at: float | None = None, beat: int = 0) -> tuple[bytes | None, int]:
         """This beat's frame, and by how many bytes the call's frames moved against its audio in making it
         (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it.
+        `beat` is the beat's number: on the call's first, its frame has the frames of silence before it that put
+        its steps on the beats every call's end on, those whose number is one short of a multiple of a step.
 
         `at` is when the beat was due (now).  What came after it is the next beat's, however late the server is
         to this one: a server that looks late finds the next frame of every call whose frames come just after
@@ -660,7 +667,7 @@ class Mic:
             came, size = had[-1]
             self.margin = min(have, size, self.frame // 2) & ~1 if at - came < self.JITTER else 0
             n = min(self.frame, have - self.margin)
-            moved = self.frame - n
+            moved = self.frame - n + beat % self.step * self.frame
             pcm = bytes(moved) + bytes(self.pcm[:n])
         else:
             over = have - self.frame  # in hand beyond a frame

@@ -120,8 +120,10 @@ class Server:
         self.held: weakref.WeakValueDictionary[int, Session] = weakref.WeakValueDictionary()
         self.allocator: dict[str, int] = {}  # the device allocator's counts when the journal was last read
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
-        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
+        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`); and
+        #: frames of a microphone a step of the model takes, on which the calls' steps are put in step.
         self.mics: dict[int, Mic] = {}
+        self.step = _step(self.served) if self.served.duplex_pipeline is not None else 1
         #: Sessions that hear what a call hears, by the call: a branch of it, answering what it was asked.
         self.echoes: dict[int, int] = {}
         #: How a call's frames reach the engine: "beat", every call's on the one beat; or "arrival", each the
@@ -231,7 +233,7 @@ class Server:
             await asyncio.sleep(max(0.0, due - time.monotonic()))
             now, given = time.monotonic(), []
             for session, mic in list(self.mics.items()):
-                pcm, moved = mic.take(due)
+                pcm, moved = mic.take(due, n)
                 if pcm is None:
                     continue
                 if moved or mic.heard == 1:
@@ -259,13 +261,15 @@ class Server:
                             }
                         )
                     )
+                # A frame a position: the silence a call's first beat puts before its frame is frames too.
+                frames = [pcm[i : i + mic.frame] for i in range(0, len(pcm), mic.frame)]
                 if mic.shown and now - mic.showed >= SHOWN_S - period / 2:
                     # What the camera shows goes with the microphone of the moment, the latest of it once a
                     # second: the model sees a second by the frame that came in it.
-                    pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
-                given.append((session, source, [(("bytes", pcm), 1)]))
+                    frames[-1], mic.shown, mic.showed = frames[-1] + mic.shown, b"", now
+                given.append((session, source, [(("bytes", f), 1) for f in frames]))
                 if (echo := self.echoes.get(session)) is not None:
-                    given.append((echo, source, [(("bytes", pcm), 1)]))
+                    given.append((echo, source, [(("bytes", f), 1) for f in frames]))
             if given:
                 # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
                 # against them from here on.
@@ -452,6 +456,14 @@ class Session:
 def _lm(pipeline_: pipelines.Pipeline) -> str:
     """The language model's node: the writer of the pipeline's first output, its text."""
     return pipeline_.writer(pipeline_.outputs[0]).name
+
+
+def _step(served) -> int:
+    """Frames of a call's microphone a step of the model takes: the stride of the node that reads it, or one."""
+    source = served.duplex_pipeline.inputs[0].name
+    reader = next(n for n in served.duplex_pipeline.nodes if any(s.name == source for s in n.inputs))
+    manifest = next(s.manifest for s in served.steppers if s.manifest.name == reader.stepper)
+    return manifest.stride or 1
 
 
 def _audio(pipeline_: pipelines.Pipeline) -> str:

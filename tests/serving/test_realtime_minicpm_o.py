@@ -155,6 +155,42 @@ def test_a_call_is_heard_a_tenth_of_a_second_a_beat_and_answered_a_second_at_a_t
             pass
 
 
+def test_calls_that_pick_up_apart_are_heard_a_second_at_a_time_on_one_beat(calls):
+    """Two calls, the second picking up three tenths after the first: each is put in step with the server's
+    beat, silence before its first tenth, so that the seconds of both end on the same beats and the ear hears
+    them as one batch, not one call at a time (a batch each at a phase of its own, as many as there are
+    calls)."""
+    client, server = calls
+    rows: list[int] = []
+
+    def heard(name: str, sessions: list[int], took: float) -> None:
+        if name == "hear":
+            rows.append(len(sessions))
+
+    server.engine.on_batch.append(heard)
+    slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
+    try:
+        with client.websocket_connect("/v1/realtime") as a, client.websocket_connect("/v1/realtime") as b:
+            for ws in (a, b):
+                assert ws.receive_json()["type"] == "session.created"
+                ws.send_json({"type": "session.update", "session": {"instructions": "You are a patient guide."}})
+                assert ws.receive_json()["type"] == "session.updated"
+            for k in range(43):
+                if k < 40:
+                    a.send_json(slice_)
+                if k >= 3:
+                    b.send_json(slice_)
+                time.sleep(line.SLICE / line.HEARD)
+            for ws in (a, b):
+                ws.send_json({"type": "input_audio_buffer.commit"})
+                while ws.receive_json()["type"] != "response.done":
+                    pass
+    finally:
+        server.engine.on_batch.remove(heard)
+    # Three seconds of the two together, each a batch of both; a call's last tenths, alone, when it ends.
+    assert rows.count(2) >= 3 and rows.count(1) <= 2, rows
+
+
 def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
     """A call that sends images as well: more of them than one a second, of which the model is shown the latest
     with a second's microphone, and no more often.  What is no image is refused out loud and the call goes on."""

@@ -105,6 +105,12 @@ counts, while what the call says is held back. A second is kept as what
 the backbone read of it and said, a twentieth of the vendor's KV, and
 what is recalled is computed again when asked. Off unless said.
 
+A call to MiniCPM-o or Realtime-Venus is put in step with every other:
+the server puts frames of silence before its first, so that each second
+it hears ends on the beat every call's does, and the calls' seconds are
+read as one batch. Calls that picked up apart were each read alone, a
+batch a call, at as many times a second as there were calls.
+
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.
