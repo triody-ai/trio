@@ -48,16 +48,19 @@ def reference_voice() -> torch.Tensor:
     return torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
 
 
-def served(path, told: int, **kept):
+def served(path, told: int, device: str = "cpu", graphs: bool = True, **kept):
     """An engine over the checkpoint's ear, backbone and speech decoder; the codes are the output.  `kept`: what
-    the backbone keeps of a call (`Omni`'s `units` or `context`)."""
+    the backbone keeps of a call (`Omni`'s `units` or `context`).  On a card the backbone runs captured graphs,
+    unless not `graphs`."""
     omni = mo.Omni(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4, **kept)
     speech = mo.Speech(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4)
     senses = mo.Sense(str(path), dtype=torch.float32, slots=4, told=told)
     steppers = [senses, omni, speech]
-    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
+    if not graphs:
+        omni.graphs = omni.prefill = None
     p = pipeline.minicpm_o(told=told)
     p.nodes.pop()
     p.streams = [s for s in p.streams if s.name != "flow.pcm"]
@@ -71,11 +74,11 @@ def told(modules, tokens: list[int]) -> bytes:
     return modules["llm"].model.embed_tokens.weight[tokens].detach().float().contiguous().numpy().tobytes()
 
 
-def run(path, modules, pcm: torch.Tensor, results: dict, told_most: int = mo.UNIT_TOKENS * 4, **kept):
+def run(path, modules, pcm: torch.Tensor, results: dict, told_most: int = mo.UNIT_TOKENS * 4, **served_as):
     """A call of `pcm` through the engine, a tenth at a time; `results` {(second, tenth): tokens} is what the
     call tells it after that tenth, and the engine runs until it can do no more before the next.  Its events,
     and of each result how much of the backbone's text had come by the tenth after it."""
-    engine, p, omni, speech, senses = served(path, told_most, **kept)
+    engine, p, omni, speech, senses = served(path, told_most, **served_as)
     events = []
     tokens, cond = omni.prompt(BEFORE, "TEST", AFTER)
     session = engine.open(
@@ -203,6 +206,20 @@ def test_a_call_longer_than_the_seconds_kept_is_the_vendors_token_for_token(tmp_
     events, _ = run(tmp_path, modules, pcm, results, told_most=5, units=units)
     assert said(events, "omni.text") == [token for ids, _, _ in said_units for token in ids]
     assert said(events, "speech.s3") == [code for _, codes, _ in said_units for code in codes or []]
+
+
+@pytest.mark.gpu
+def test_a_call_past_the_seconds_kept_says_through_graphs_what_it_says_without(tmp_path):
+    """On a card the backbone's batches are captured graphs, whose rows' holes (`step.forgot`) are filled in
+    where the graph reads them: a call that has forgotten seconds says what it says when every batch runs as
+    it comes."""
+    modules = make(tmp_path, eager=2.5, delegating=2.0)
+    pcm = a_voice(9, seed=6)
+    results = {(4, 3): [BACKEND, 20, 21, 22, BACKEND_END]}
+    captured, _ = run(tmp_path, modules, pcm, results, told_most=5, units=2, device="cuda")
+    eager, _ = run(tmp_path, modules, pcm, results, told_most=5, units=2, device="cuda", graphs=False)
+    for stream in ("omni.text", "speech.s3"):
+        assert said(captured, stream) == said(eager, stream)
 
 
 @pytest.mark.model
