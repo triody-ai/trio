@@ -56,6 +56,8 @@ class Duplex:
     #: A call may show it what a camera shows: an image as an event carries one (`frame`), or the pixels of a
     #: video track (`picture`), either made the frame the eye reads.
     sees = True
+    #: A call says who it is, in the system turn of its prompt.
+    instructions = True
 
     def __init__(self, hear: Hear, omni: Omni, speech: Speech, speak: Wave):
         self.hear, self.omni, self.speech, self.speak = hear, omni, speech, speak

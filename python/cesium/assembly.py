@@ -199,21 +199,41 @@ def dit(model: str, *, dtype, steps: int = 50, guidance: float = 4.0, **_) -> Se
     return served
 
 
-def personaplex(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
-    """Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a frame of
-    a call.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
+def moshi(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
+    """Full duplex, Moshi's or PersonaPlex's: the pipeline a call runs on and its model, behind /v1/realtime, and
+    the samples in a frame of a call.  A call has a slot set aside for it, in the model's batch and in the codec's
+    two ends: `sessions`.  Which checkpoint it is, the model reads from the checkpoint (`MoshiConfig.load`)."""
     from .models import moshi
 
     served = Served()
     served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions, context=context)
     served.duplex_pipeline = pipelines.personaplex()
     served.sample_rate, served.frame = moshi.SAMPLE_RATE, moshi.FRAME
-    voices = served.duplex.path / "voices"
-    served.voices = sorted(f.stem for f in voices.rglob("*.pt")) if voices.exists() else []
+    served.voices = served.duplex.voices()
     served.steppers = [
         moshi.MimiEncoder(model, slots=sessions),
         served.duplex,
         moshi.MimiDecoder(model, slots=sessions),
+    ]
+    return served
+
+
+def hibiki(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
+    """Simultaneous translation, as full duplex: a call's microphone is what the model translates, and what it
+    says is the call's speaker.  The pipeline of PersonaPlex, Mimi at the codebooks the checkpoint hears and
+    says.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
+    from .models import hibiki as hb
+    from .models import moshi
+
+    served = Served()
+    served.duplex = translator = hb.Hibiki(model, dtype=dtype, max_batch_size=sessions, context=context)
+    cfg, mimi = translator.cfg, str(translator.path / translator.cfg.mimi)
+    served.duplex_pipeline = pipelines.personaplex(lm=translator.manifest.name)
+    served.sample_rate, served.frame = hb.SAMPLE_RATE, hb.FRAME
+    served.steppers = [
+        moshi.MimiEncoder(model, slots=sessions, weights=mimi, codebooks=cfg.heard),
+        translator,
+        moshi.MimiDecoder(model, slots=sessions, weights=mimi, codebooks=cfg.dep_q),
     ]
     return served
 

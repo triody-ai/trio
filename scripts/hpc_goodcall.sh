@@ -13,7 +13,12 @@
 # PLAN is servers and the loads each is driven at: `system@config:L-L-L/system@config:L`, e.g.
 # `cesium@pp:32-64-96/vllm-omni@cc2:16-32`.  Systems and their configurations (`start` below):
 #   cesium@pp         PersonaPlex on `cesium serve`, every call keeping 3000 frames (vLLM-Omni's ring)
+#   cesium@moshi      kyutai's Moshi (moshiko) on `cesium serve`, every call keeping its 3000 frames, told nothing
+#   kyutai@pytorch    the same checkpoint on kyutai's own server (`python -m moshi.server`, moshi 0.2.13): a call at
+#                     a time, so only its floor (load 0) is run
 #   vllm-omni@<yaml>  PersonaPlex on vLLM-Omni e9f3873 with the deploy $GATHER/<yaml>.yaml
+#   cesium@hibiki     Hibiki-Zero on `cesium serve`, its own window (3000 frames), callers speaking French, 256 slots:
+#                     a call's 0.34 GB of KV leaves the door to time, not memory
 #   cesium@minicpm-o  MiniCPM-o 4.5 on `cesium serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
 #   cesium@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
@@ -56,6 +61,7 @@ OSDI=$S/osdi27 GATHER=$S/osdi27/gather
 CS_ENV=$OSDI/cs-venv VO_ENV=$OSDI/vo-venv
 SG_SRC=$S/src/sglang-omni SG_VENV=$S/venvs/sglang-omni
 MINICPM=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
+MOSHI=${MOSHI:-kyutai/moshiko-pytorch-bf16}
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp XDG_CACHE_HOME=$S/.cache TRITON_CACHE_DIR=$S/.cache/triton
 export TORCH_HOME=$S/.cache/torch OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
 export PYTHONPATH=$SNAP/python
@@ -91,6 +97,7 @@ use_core() { cp "$SNAP/$1/_core.abi3.so" "$SNAP/python/cesium/_core.abi3.so"; }
 start() {
     local p; p=$(port)
     LOGF=$RAW/logs/server-$JOB-$1-$2.log
+    WAY=/v1/realtime UP='2*'
     case $1@$2 in
     cesium@pp)
         build_host && use_core host || return 1
@@ -101,6 +108,30 @@ start() {
         env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
             --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
+    cesium@hibiki)
+        build_host && use_core host || return 1
+        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
+            || { say "cesium: not the snapshot's"; return 1; }
+        WIRE=cesium CLIP=$S/goodcall/fr24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('kyutai/hibiki-zero-3b-pytorch-bf16', local_files_only=True))")
+        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 256 \
+            --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    cesium@moshi)
+        build_host && use_core host || return 1
+        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
+            || { say "cesium: not the snapshot's"; return 1; }
+        WIRE=cesium-moshi CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('$MOSHI', local_files_only=True))")
+        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
+            --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    kyutai@pytorch)
+        # Its one route is the call's: a plain GET of it is answered 4xx once the server is up.
+        WIRE=kyutai CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120 WAY=/api/chat UP='[24]*'
+        setsid "$CS_ENV/bin/python" -m moshi.server --hf-repo "$MOSHI" --host 127.0.0.1 --port "$p" --static none \
+            > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/api/chat ;;
     vllm-omni@*)
         [ -f "$GATHER/$2.yaml" ] || { say "no deploy $GATHER/$2.yaml"; return 1; }
         WIRE=vllm-omni CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
@@ -141,9 +172,10 @@ start() {
         PID=$! READY=http://127.0.0.1:$p/v1/realtime/capabilities ;;
     *) say "no system $1@$2"; return 1 ;;
     esac
-    URL=ws://127.0.0.1:$p/v1/realtime HTTP=http://127.0.0.1:$p
+    URL=ws://127.0.0.1:$p$WAY HTTP=http://127.0.0.1:$p
     for _ in $(seq 1 360); do
-        curl -sf "$READY" > /dev/null 2>&1 && { say "$1@$2: up on $p"; return 0; }
+        # shellcheck disable=SC2254  # UP is a pattern: what the server answers once it is up
+        case $(curl -s -o /dev/null -w '%{http_code}' "$READY" 2> /dev/null) in $UP) say "$1@$2: up on $p"; return 0 ;; esac
         kill -0 $PID 2> /dev/null || break
         sleep 5
     done
@@ -192,7 +224,7 @@ drive() {  # system config load seed: one run
     local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = cesium ] && journal=1
     [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
-        ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
     [ -n "$journal" ] && { curl -sf "$HTTP/journal?save=$d/journal" > "$d/journal.json" || say "  no journal"; }
@@ -236,6 +268,7 @@ for server in "${servers[@]}"; do
     case $system@$config in *@minicpm-o*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
     unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
     [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
+    case $system@$config in cesium@moshi|kyutai@*) VOICE="" PERSONA="" ;; esac  # Moshi is told nothing
     start "$system" "$config" || continue
     [ -n "${SHORT:-}" ] && WARM=20 MEDIAN=15 LONGEST=40  # a smoke test: the same path, minutes not hours
     top=$(tr - '\n' <<< "$loads" | sort -n | tail -1)
@@ -246,7 +279,7 @@ for server in "${servers[@]}"; do
     "$CALLER" -m cesium.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
         > "$RAW/warm-$JOB.json"
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
-        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         > "$RAW/logs/warm-$JOB-$system-$config.log" 2>&1 || say "$system@$config: the warm-up's caller failed (logs/warm-*)"
     for load in ${loads//-/ }; do
         for seed in ${SEEDS//-/ }; do

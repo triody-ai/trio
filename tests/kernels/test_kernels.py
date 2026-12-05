@@ -87,6 +87,25 @@ def test_decode_attention_splits_long_contexts(G, D):
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.parametrize(
+    "rows, window",
+    [
+        ([(1, 3000), (1, 1), (1, 70), (1, 1025)], 1000),  # decode: whole splits of keys before the window
+        ([(1, 45), (1, 40), (1, 3)], 40),  # the window ends inside a page, at it, and is not reached
+        ([(20, 50), (1, 33), (7, 7), (64, 70)], 9),  # prompts: blocks of keys before some queries' window
+        ([(300, 300), (129, 400)], 100),
+    ],
+)
+def test_attention_keeps_to_a_window(rows, window):
+    """A query sees the `window` positions ending with its own, though the table's first page holds older ones."""
+    q, kc, vc, cu, lens, tables = paged_case(11, rows, kvh=2, G=4, D=128, chunks=128, ppc=4)
+    max_q = max(nq for nq, _ in rows)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q, window)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q, window)
+    assert not got.isnan().any()
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
 @pytest.mark.parametrize("D", [256, 32])
 def test_attention_other_head_dims(D):
     q, kc, vc, cu, lens, tables = paged_case(5, [(1, 40), (9, 9), (1, 130)], kvh=4, G=4, D=D)

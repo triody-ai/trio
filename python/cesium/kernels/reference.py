@@ -126,13 +126,16 @@ def attention(
     tokens_per_page: int,
     scale: float,
     max_seqlen_q: int,
+    window: int = 0,
 ) -> torch.Tensor:
     """Causal attention of packed queries over paged KV.
 
     q: [T, H, D]; caches: [chunks, pages_per_chunk, tokens_per_page, KVH, D];
     cu_seqlens_q: [B+1]; seq_lens: [B] context length including this step's
     tokens; block_tables: [B, max_pages] page ids; max_seqlen_q is passed so
-    no implementation has to read it back from the device.
+    no implementation has to read it back from the device.  window: a query
+    sees only the `window` positions ending with its own (0: all before it);
+    a table keeps whole pages, so its first may hold positions already out.
     """
     T, H, D = q.shape
     kvh = k_cache.shape[3]
@@ -153,7 +156,8 @@ def attention(
         s = torch.einsum("qhd,khd->hqk", qb, k) * scale
         qpos = torch.arange(L - nq, L, device=q.device)[:, None]
         kpos = torch.arange(L, device=q.device)[None, :]
-        s = s.masked_fill(kpos > qpos, float("-inf"))
+        out_of_view = (kpos > qpos) | (kpos <= qpos - window) if window else kpos > qpos
+        s = s.masked_fill(out_of_view, float("-inf"))
         p = torch.softmax(s, dim=-1)
         out[cu[b] : cu[b + 1]] = torch.einsum("hqk,khd->qhd", p, v).to(q.dtype)
     return out

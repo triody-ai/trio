@@ -1,0 +1,27 @@
+{
+  "name": "call-untold",
+  "about": "A phone call as `call` is, to a model that is told nothing: no voice is asked for and no role is said, so it speaks as its checkpoint does (Moshi). A frame of microphone every 80 ms in real time for 30 s, a frame of the model's voice back for each. The clock starts 15 s after the line opens. A frame is late when it comes more than a frame after the microphone gave its own.",
+  "endpoint": "realtime",
+  "streams": {
+    "audio": {
+      "start": 0.08,
+      "rate": 12.5,
+      "tolerance": [
+        0.04,
+        0.08,
+        0.16
+      ],
+      "engine": "mimi_dec.pcm"
+    }
+  },
+  "request": {
+    "seconds": 30,
+    "settle": 15,
+    "frame": 1920,
+    "rate": 24000,
+    "temperature": 0.8
+  },
+  "inputs": [
+    ""
+  ]
+}

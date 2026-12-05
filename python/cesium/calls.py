@@ -37,6 +37,8 @@ class Duplex(Protocol):
     paced: bool
     #: A call may show it what a camera shows (`Sees`).
     sees: bool
+    #: A call may say who it is (`instructions`); or it is who its checkpoint is, and refuses a role.
+    instructions: bool
     #: What a call may ask of it, in the words voice-agent frameworks ask in (LiveKit's RealtimeCapabilities).
     capabilities: dict
     #: The tokens of its text that are no word: a transcript leaves them out.
@@ -129,6 +131,7 @@ class Line:
             "model": server.model,
             "voices": self.served.voices,
             "capabilities": self.served.duplex.capabilities,
+            "instructions": self.served.duplex.instructions,
             # PCM16, one channel, both ways: the rate a call's microphone is sent at and the samples of it a
             # beat takes, and the rate of what it hears.
             "input_audio": {
