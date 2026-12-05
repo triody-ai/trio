@@ -94,7 +94,9 @@ with the end of its turn, as the checkpoint as often does, is handed off
 as one ended by `</delegate>`, as the vendor's harness takes it; before,
 it was dropped, and so were most of what Realtime-Venus-Omni asked.
 MiniCPM-o says when a stretch of its speech is all sent
-(`response.output_audio.done`), where a client's playing of it ends.
+(`response.output_audio.done`), where a client's playing of it ends; and
+an error that answers an event with an `event_id` carries it back, as
+OpenAI's Realtime API does.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
