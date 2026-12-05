@@ -4,7 +4,9 @@ a call of this model, which is not PersonaPlex's: it hears at one rate and speak
 its steppers something when a call begins, and answers a second with a second of sound or with nothing."""
 
 import base64
+import contextlib
 import json
+import random
 import threading
 import time
 import types
@@ -70,6 +72,12 @@ def calls(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def four_calls(tmp_path_factory):
+    """A server of the tiny MiniCPM-o that holds four calls, and a client of it."""
+    yield from serving(tmp_path_factory.mktemp("minicpm-o-four"), "minicpm-o", sessions=4)
+
+
+@pytest.fixture(scope="module")
 def venus(tmp_path_factory):
     """A server of a tiny Realtime-Venus, one that hands tasks off as often as it speaks, and a client of it."""
     made = {"eager": 1.0, "delegating": 3.0, "worded": True}
@@ -92,7 +100,7 @@ def remembering(tmp_path_factory):
     )
 
 
-def serving(path, pipeline: str, kept: dict | None = None, **made):
+def serving(path, pipeline: str, kept: dict | None = None, sessions: int = 2, **made):
     make(path, **made)
     (path / "assets").mkdir()
     heard = (np.random.default_rng(0).standard_normal(line.HEARD) * 3000).astype(np.int16)
@@ -103,7 +111,13 @@ def serving(path, pipeline: str, kept: dict | None = None, **made):
         patch.setattr(mo, "Wave", Spoken)
         patch.setattr(line.voices, "read", lambda wave, models: None)
         server = Server(
-            str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline=pipeline, sessions=2, **(kept or {})
+            str(path),
+            device="cpu",
+            memory=256 * MB,
+            dtype=torch.float32,
+            pipeline=pipeline,
+            sessions=sessions,
+            **(kept or {}),
         )
         server.served.duplex._tokenizer = Words()
         server.served.duplex.words = lambda: lambda token: f" t{token}"
@@ -155,12 +169,12 @@ def test_a_call_is_heard_a_tenth_of_a_second_a_beat_and_answered_a_second_at_a_t
             pass
 
 
-def test_calls_that_pick_up_apart_are_heard_a_second_at_a_time_on_one_beat(calls):
-    """Two calls, the second picking up three tenths after the first: each is put in step with the server's
-    beat, silence before its first tenth, so that the seconds of both end on the same beats and the ear hears
+def test_calls_that_pick_up_apart_are_heard_a_second_at_a_time_on_one_beat(four_calls):
+    """Four calls, picking up at tenths of a second apart drawn at random: each is put in step with the server's
+    beat, silence before its first tenth, so that the seconds of all end on the same beats and the ear hears
     them as one batch, not one call at a time (a batch each at a phase of its own, as many as there are
     calls)."""
-    client, server = calls
+    client, server = four_calls
     rows: list[int] = []
 
     def heard(name: str, sessions: list[int], took: float) -> None:
@@ -169,26 +183,28 @@ def test_calls_that_pick_up_apart_are_heard_a_second_at_a_time_on_one_beat(calls
 
     server.engine.on_batch.append(heard)
     slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
+    phases = [0, *sorted(random.Random(7).sample(range(1, 10), 3))]
     try:
-        with client.websocket_connect("/v1/realtime") as a, client.websocket_connect("/v1/realtime") as b:
-            for ws in (a, b):
+        with contextlib.ExitStack() as stack:
+            lines = [stack.enter_context(client.websocket_connect("/v1/realtime")) for _ in phases]
+            for ws in lines:
                 assert ws.receive_json()["type"] == "session.created"
                 ws.send_json({"type": "session.update", "session": {"instructions": "You are a patient guide."}})
                 assert ws.receive_json()["type"] == "session.updated"
-            for k in range(43):
-                if k < 40:
-                    a.send_json(slice_)
-                if k >= 3:
-                    b.send_json(slice_)
+            for k in range(40 + phases[-1]):
+                for ws, phase in zip(lines, phases):
+                    if phase <= k < phase + 40:
+                        ws.send_json(slice_)
                 time.sleep(line.SLICE / line.HEARD)
-            for ws in (a, b):
+            for ws in lines:
                 ws.send_json({"type": "input_audio_buffer.commit"})
                 while ws.receive_json()["type"] != "response.done":
                     pass
     finally:
         server.engine.on_batch.remove(heard)
-    # Three seconds of the two together, each a batch of both; a call's last tenths, alone, when it ends.
-    assert rows.count(2) >= 3 and rows.count(1) <= 2, rows
+    # Three seconds of the four together, each a batch of all; a call's last tenths, alone or with fewer, when
+    # it ends.
+    assert rows.count(len(phases)) >= 3 and len(rows) - rows.count(len(phases)) <= len(phases), (phases, rows)
 
 
 def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):

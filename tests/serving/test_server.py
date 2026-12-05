@@ -1,6 +1,7 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import random
 import time
 from contextlib import contextmanager
 
@@ -403,9 +404,11 @@ def test_a_call_to_a_model_of_a_second_a_step_is_put_in_step_with_every_other():
         assert (first + 10 - silence - 1) % 10 == 9  # its first step ends on the beat every call's does
         mic.push(b"\2" * frame, at=came)
         assert mic.take(beat=first + 1) == (b"\2" * frame, 0)  # and from then on, a frame a beat
-    one = Mic(frame)
-    one.push(b"\3" * frame, at=came)
-    assert one.take(beat=13) == (b"\3" * frame, 0)
+    # A model of a frame a step (Moshi, Hibiki, PersonaPlex) is in step at whatever beat its call picks up.
+    for first in random.Random(3).sample(range(1000), 20):
+        one = Mic(frame)
+        one.push(b"\3" * frame, at=came)
+        assert one.take(beat=first) == (b"\3" * frame, 0)
 
 
 def test_a_call_is_cut_to_the_servers_beat():
