@@ -28,20 +28,25 @@ def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.T
         return F.scaled_dot_product_attention(q, k, v)[0].transpose(0, 1)
 
 
-@register("prefix_attention", always)
-def prefix_attention(
-    q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, seq_lens: torch.Tensor, page_table: torch.Tensor
-) -> torch.Tensor:
-    """Each row's queries over the first `seq_lens` keys of its pages, unmasked among them: a block of a video that
-    sees itself whole and the blocks before it.  q [B, n, H, D]; caches [pages, tokens_per_page, H, D], a page's
-    stride whatever the arena's is; seq_lens [B] and page_table [B, P] int32, a row's pages past its keys any page.
-    Every page of the table is gathered and the keys past a row's masked: nothing is read back to the host, so a
-    graph can hold it."""
-    k, v = (c[page_table.long()].flatten(1, 2).transpose(1, 2) for c in (k_cache, v_cache))
-    keep = torch.arange(k.shape[2], device=q.device) < seq_lens[:, None].to(q.device)
-    with sdpa_kernel(SDPA[1:], set_priority=True):  # cuDNN's takes no mask of this shape
-        o = F.scaled_dot_product_attention(q.transpose(1, 2), k, v, attn_mask=keep[:, None, None, :])
+@register("window_attention", always)
+def window_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, start: torch.Tensor) -> torch.Tensor:
+    """Each row's queries over its keys from `start` on, unmasked among them: a block of a video over its window,
+    the blocks before it and itself last.  q [B, n, H, D]; k, v [B, S, H, D], a row at any stride; start [B] int32,
+    the keys before it a row does not have."""
+    keep = torch.arange(k.shape[1], device=q.device) >= start[:, None].to(q.device)
+    with sdpa_kernel(SDPA[1:], set_priority=True):
+        o = F.scaled_dot_product_attention(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attn_mask=keep[:, None, None, :]
+        )
     return o.transpose(1, 2)
+
+
+@register("gather_pages", always)
+def gather_pages(src: torch.Tensor, pages: torch.Tensor, out: torch.Tensor) -> None:
+    """Each row's pages laid one after another, run by run: out [N, runs, W, C][n, r, s] = src [pages, runs,
+    C][pages[n, s], r].  A page's runs are a layer's keys and values, so a row's are each one run of W pages."""
+    for s in range(out.shape[2]):
+        out[:, :, s] = src[pages[:, s].long()]
 
 
 def _tile_of(starts: torch.Tensor) -> torch.Tensor:

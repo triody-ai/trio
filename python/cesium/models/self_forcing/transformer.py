@@ -282,9 +282,15 @@ class Generator(Stepper):
         if b.arena.chunk_bytes % self.manifest.kv_page_bytes:
             raise ValueError("a chunk of the arena must be whole pages of KV, so that a page id is a stride")
         self.kv = kv.flatten(0, 1)
+        # Each row's window as one run of keys a layer, the blocks it attends to one after another and its own
+        # last: gathered from its pages once a block for the block's five forwards, which attend over a run of
+        # keys faster than over pages of a block's 4680.
+        shape = (self.manifest.max_batch_size, c.layers, 2, self.window * c.block_tokens, c.heads, c.head_dim)
+        self.attended = b.arena.reserve(math.prod(shape) * self.dtype.itemsize).tensor(shape, self.dtype)
         self.latents = b.arena.pages(b.emit_class, c.block_shape(), self.dtype)
         self.text = None  # the encoder's pages, viewed at the first step: their class is the prompt's
-        self.attend = select("prefix_attention", b.device)
+        self.attend = select("window_attention", b.device)
+        self.gather = select("gather_pages", b.device)
         self.modulated = select("modulated_layer_norm", b.device)
         self.normed = select("normed_rows", b.device)
         self.gated = select("gated_add", b.device)
@@ -322,16 +328,15 @@ class Generator(Stepper):
         t: float,
         text: list,
         rot: torch.Tensor,
-        page: torch.Tensor,
-        seq_lens: torch.Tensor,
-        table: torch.Tensor,
+        start: torch.Tensor,
         head: bool = True,
     ) -> torch.Tensor | None:
-        """The flow at timestep `t` of each row's block x [N, C, F, H, W], its keys and values written to its
-        `page` at every layer and attended to with the row's pages before it.  `head`: whether to make the flow,
-        or only the keys and values (the pass at t = 0)."""
+        """The flow at timestep `t` of each row's block x [N, C, F, H, W], its keys and values written to the last
+        of its window's slots (`attended`) at every layer and attended to with the blocks before it, from `start`.
+        `head`: whether to make the flow, or only the keys and values (the pass at t = 0)."""
         w, c = self.w, self.cfg
         N, H, D, T, d = x.shape[0], c.heads, c.head_dim, c.block_tokens, c.dim
+        own = (self.window - 1) * T
         h = F.conv3d(x, w["patch_embedding.weight"], w["patch_embedding.bias"], stride=c.patch)
         h = h.flatten(2).transpose(1, 2).reshape(N * T, d)  # a row a token, a row's tokens one run
         e = sinusoid(c.freq_dim, torch.full((N,), t, device=x.device)).to(self.dtype)
@@ -351,12 +356,13 @@ class Generator(Stepper):
             a = b + "self_attn."
             m = (w[b + "modulation"] + e0).unbind(1)
             qkv = F.linear(self.modulated(h, c.eps, m[0], m[1], which), w[a + "qkv.weight"], w[a + "qkv.bias"])
-            self.normed(qkv[:, d : 2 * d], w[a + "norm_k.weight"], c.eps, rot, self.kv[:, i, 0].flatten(2), page)
-            self.kv[page, i, 1] = qkv[:, 2 * d :].view(N, T, H, D)
+            kv = self.attended[:, i]
+            self.normed(qkv[:, d : 2 * d], w[a + "norm_k.weight"], c.eps, rot, kv[:, 0, own:].flatten(2), rows)
+            kv[:N, 1, own:] = qkv[:, 2 * d :].view(N, T, H, D)
             if i == last and not head:
                 return None  # what the blocks after it attend to is written: nothing after this layer is
             self.normed(qkv[:, :d], w[a + "norm_q.weight"], c.eps, rot, q, rows)
-            y = self.attend(q.view(N, T, H, D), self.kv[:, i, 0], self.kv[:, i, 1], seq_lens, table)
+            y = self.attend(q.view(N, T, H, D), kv[:N, 0], kv[:N, 1], start)
             self.gated(h, F.linear(y.reshape(N * T, d), w[a + "o.weight"], w[a + "o.bias"]), m[2], which)
             a = b + "cross_attn."
             y = layer_norm(h, c.eps, w[b + "norm3.weight"], w[b + "norm3.bias"])
@@ -385,15 +391,25 @@ class Generator(Stepper):
         """A block of each row, from its noises [N, steps, C, F, H, W] (the first what it starts from, each next
         what is added back at the next step) and its prompt's hidden states: its clean latent, its keys and
         values at t = 0 written to its page."""
+        c, N, W = self.cfg, noise.shape[0], self.window
+        T = c.block_tokens
+        # A row's pages in its window's slots, its own (the last of its table's, `seq_lens`) in the last slot and
+        # those before it before that: the slots before `start` are none of its.
+        before = (seq_lens // T - 1).long()
+        at = (torch.arange(W, device=table.device) - (W - 1 - before)[:, None]).clamp_(min=0)
+        pages = self.kv.view(self.kv.shape[0], 2 * c.layers, -1)
+        self.gather(pages, table.gather(1, at), self.attended[:N].view(N, 2 * c.layers, W, -1))
+        start = (W * T - seq_lens).to(torch.int32)
         kv = self.text_kv(text)
-        rot = rotations(self.cfg, first)
+        rot = rotations(c, first)
         x = noise[:, 0]
         for i, (t, sigma, after) in enumerate(self.steps):
-            flow = self.forward(x, t, kv, rot, page, seq_lens, table)
+            flow = self.forward(x, t, kv, rot, start)
             x0 = (x.double() - sigma * flow.double()).to(self.dtype)
             if after:
                 x = ((1 - after) * x0.float() + after * noise[:, i + 1].float()).to(self.dtype)
-        self.forward(x0, 0.0, kv, rot, page, seq_lens, table, head=False)
+        self.forward(x0, 0.0, kv, rot, start, head=False)
+        self.kv[page] = self.attended[:N, :, :, (W - 1) * T :]
         return x0
 
     # Graphs: a block of each rung of rows, over buffers of their own.

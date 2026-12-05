@@ -520,3 +520,39 @@ def qk_norm_rope_kv(qkv, q_norm, k_norm, cos, sin, eps, heads, k_cache, v_cache,
         qkv, q_norm, k_norm, cos, sin, q, k_cache, v_cache, qkv.stride(0), lo, T, P, eps, H=heads, KVH=kvh, D=D
     )
     return q
+
+
+@triton.jit
+def _gathered_pages(
+    SRC, PAGES, OUT, C, W, stride_page, stride_run, stride_table, stride_row, stride_orun, BLOCK: tl.constexpr
+):
+    c = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    run = tl.program_id(1).to(tl.int64)
+    at = tl.program_id(2)
+    row, slot = at // W, at % W
+    page = tl.load(PAGES + row * stride_table + slot).to(tl.int64)
+    ok = c < C
+    x = tl.load(SRC + page * stride_page + run * stride_run + c, mask=ok)
+    tl.store(OUT + row.to(tl.int64) * stride_row + run * stride_orun + slot.to(tl.int64) * C + c, x, mask=ok)
+
+
+@register("gather_pages", cuda)
+def gather_pages(src: torch.Tensor, pages: torch.Tensor, out: torch.Tensor) -> None:
+    n, runs, w, c = out.shape
+    if src.stride(2) != 1 or src.stride(1) != c or out.stride(3) != 1 or out.stride(2) != c:
+        raise ValueError("gather_pages copies runs whose elements are contiguous, a page's runs at a stride")
+    block = 4096
+    _gathered_pages[(triton.cdiv(c, block), runs, n * w)](
+        src,
+        pages,
+        out,
+        c,
+        w,
+        src.stride(0),
+        src.stride(1),
+        pages.stride(0),
+        out.stride(0),
+        out.stride(1),
+        BLOCK=block,
+        num_warps=8,
+    )

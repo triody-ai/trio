@@ -257,28 +257,39 @@ def test_full_attention_on_hopper_matches_reference(rows):
 
 
 @pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
-@pytest.mark.parametrize("lens", [(1560,), (4680, 9360), (4680, 32760, 14040)])
-def test_prefix_attention_on_hopper_matches_reference(lens):
-    """A block of 4680 queries a row over its pages of 4680 keys, as Self-Forcing lays them: a page's stride is the
-    arena's, longer than the page, and the pages of a row are anywhere."""
+@pytest.mark.parametrize("starts", [(0,), (28080, 0), (18720, 32760 - 4680, 9360)])
+def test_window_attention_on_hopper_matches_reference(starts):
+    """A block of 4680 queries a row over a window of seven blocks' keys, as Self-Forcing lays them: a row's keys
+    a layer of a run that holds every layer's, those before its start none of its."""
     from cesium.kernels import flash
 
-    assert select("prefix_attention", torch.device("cuda")) is flash.prefix_attention
-    g = torch.Generator(device="cuda").manual_seed(len(lens))
-    tpp, H, D, pages = 4680, 12, 128, 24  # room for every row's pages, the longest row's many
-    arena = torch.randn(pages, 2, 3, tpp, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
-    k_cache, v_cache = arena[:, 0, 1], arena[:, 1, 1]  # a layer of a page that holds every layer's
-    free = torch.randperm(pages, device="cuda", generator=g).tolist()
-    P = max(-(-L // tpp) for L in lens)
-    table = torch.tensor([[free.pop() for _ in range(P)] for _ in lens], device="cuda", dtype=torch.int32)
-    seq_lens = torch.tensor(lens, device="cuda", dtype=torch.int32)
-    q = torch.randn(len(lens), 4680, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    assert select("window_attention", torch.device("cuda")) is flash.window_attention
+    g = torch.Generator(device="cuda").manual_seed(len(starts))
+    S, H, D = 32760, 12, 128
+    runs = torch.randn(len(starts), 3, 2, S, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    k, v = runs[:, 1, 0], runs[:, 1, 1]
+    start = torch.tensor(starts, device="cuda", dtype=torch.int32)
+    q = torch.randn(len(starts), 4680, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
     torch.testing.assert_close(
-        flash.prefix_attention(q, k_cache, v_cache, seq_lens, table),
-        reference.prefix_attention(q, k_cache, v_cache, seq_lens, table),
-        atol=2e-2,
-        rtol=2e-2,
+        flash.window_attention(q, k, v, start), reference.window_attention(q, k, v, start), atol=2e-2, rtol=2e-2
     )
+
+
+def test_gather_pages_lays_a_rows_pages_one_after_another():
+    """Pages of three runs (a layer's keys and values, say) at the arena's stride, longer than a page, gathered
+    for two rows of a window of four, a page more than once: the fast kernel moves the reference's bytes."""
+    from cesium.kernels import paged
+
+    assert select("gather_pages", torch.device("cuda")) is paged.gather_pages
+    g = torch.Generator(device="cuda").manual_seed(0)
+    arena = torch.randn(9, 3 * 5000 + 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    src = arena[:, : 3 * 5000].view(9, 3, 5000)
+    pages = torch.tensor([[4, 4, 0, 7], [8, 2, 2, 1]], device="cuda", dtype=torch.int32)
+    out = [torch.zeros(2, 3, 4, 5000, device="cuda", dtype=torch.bfloat16) for _ in range(2)]
+    paged.gather_pages(src, pages, out[0])
+    reference.gather_pages(src, pages, out[1])
+    assert torch.equal(out[0], out[1])
+    assert torch.equal(out[0][1, 2, 3], src[1, 2])
 
 
 def dit_case(n=301, hidden=640, seed=0):
