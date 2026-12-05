@@ -1,0 +1,261 @@
+//! A node that keeps a window of the elements it reads: the oldest stretch goes, and what came after moves down.
+
+use super::*;
+use crate::page::Arena;
+
+const MB: usize = 1 << 20;
+const HEAR: StepperId = 0;
+const LM: StepperId = 1;
+
+/// A call: `mic` -> hear (a window of 4, a page a position, and `told` beside it) -> lm (reads an element at a
+/// time, says 7 of it and then 0, which it waits on; keeps `window` elements).  The lm's prompt is [5, 6].
+fn call(window: u64) -> (Scheduler, ClassId, usize, usize) {
+    let mut arena = Arena::new(16 * MB, 2 * MB);
+    let pages = arena.class("pages", 64 * 1024);
+    let kv = arena.class("kv", 512 * 1024);
+    let mut s = Scheduler::new(arena);
+    let manifest = |name: &str| Manifest {
+        name: name.into(),
+        tokens_per_page: 4,
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        decode_steps: 1,
+        per_element: 0,
+        ..Default::default()
+    };
+    s.register(
+        Manifest {
+            advance: Advance::Window {
+                stride: 4,
+                lookback: 0,
+                first: 0,
+            },
+            emit: Some(pages),
+            emit_beside: 2,
+            ..manifest("hear")
+        },
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            kv_class: Some(kv),
+            sliding_elements: window,
+            element_context: 6,
+            ..manifest("lm")
+        },
+        KNOBS,
+    );
+    let mut p = Pipeline::default();
+    let mic = p.input("mic");
+    let told = p.input("told");
+    let heard = p.add_reading("hear", "hear", &[mic, told], &["pages"], 64)[0];
+    p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+    let sampling = SamplingParams {
+        max_new: 1000,
+        eos: vec![0],
+        ..Default::default()
+    };
+    s.open(
+        1,
+        p,
+        HashMap::from([(1, Payload::Tokens(vec![5, 6]))]),
+        HashMap::from([(1, sampling)]),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    (s, pages, mic, told)
+}
+
+/// Each step of the lm that read an element: where its positions start, what it was told was forgotten, and
+/// the pages of its table.
+#[derive(Default)]
+struct Script {
+    read: Vec<Read>,
+}
+
+type Read = (u64, Vec<(u64, u64)>, usize);
+
+impl Script {
+    fn answer(&mut self, pages: ClassId, stepper: StepperId, kind: &StepKind) -> StepOutput {
+        let element = |pages_: &[PageId]| {
+            let payload = Payload::Pages {
+                class: pages,
+                pages: pages_.to_vec(),
+            };
+            (payload, pages_.len() as u64)
+        };
+        match (stepper, kind) {
+            (
+                HEAR,
+                StepKind::Window {
+                    fresh,
+                    emit,
+                    beside,
+                    ..
+                },
+            ) => {
+                let mut made = Vec::new();
+                let told: usize = beside.iter().map(|e| e.len as usize).sum();
+                if told > 0 {
+                    made.push(element(&emit[*fresh as usize..*fresh as usize + told]));
+                }
+                if *fresh > 0 {
+                    made.push(element(&emit[..*fresh as usize]));
+                }
+                StepOutput::elements(made)
+            }
+            (LM, StepKind::Autoregressive { sample: false, .. }) => StepOutput::nothing(),
+            (
+                LM,
+                StepKind::Autoregressive {
+                    tokens,
+                    start,
+                    forget,
+                    pages,
+                    ..
+                },
+            ) => {
+                if tokens.iter().any(|&t| t < 0) {
+                    self.read.push((*start, forget.clone(), pages.len()));
+                    StepOutput::token(7)
+                } else {
+                    assert!(forget.is_empty(), "told once, by the step that reads");
+                    StepOutput::token(0)
+                }
+            }
+            _ => panic!("no such step in a call"),
+        }
+    }
+
+    fn run(&mut self, s: &mut Scheduler, pages: ClassId) {
+        loop {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
+                return;
+            }
+            for b in batches {
+                let outs = b
+                    .steps
+                    .iter()
+                    .map(|step| self.answer(pages, b.stepper, &step.kind))
+                    .collect();
+                s.complete(b.id, outs, 0.001).unwrap();
+            }
+        }
+    }
+}
+
+fn lm(s: &Scheduler) -> &Autoregressive {
+    s.sessions[&1].nodes[1].tokens()
+}
+
+#[test]
+fn past_its_window_the_oldest_stretch_goes_and_what_came_after_moves_down() {
+    let (mut s, pages, mic, _) = call(2);
+    let mut script = Script::default();
+    for _ in 0..5 {
+        s.append(1, mic, &[(Payload::Bytes(vec![1; 4]), 4)], 0)
+            .unwrap();
+        script.run(&mut s, pages);
+    }
+    // A stretch is the token waited on, an element's four, and the 7 said of it: the first begins with the
+    // prompt's last token.  Two are kept, and the third read beside them; the fourth is read where the first
+    // was forgotten, at what was position 19, and so is every one after it.
+    let starts: Vec<u64> = script.read.iter().map(|r| r.0).collect();
+    assert_eq!(starts, vec![2, 7, 13, 13, 13]);
+    let forgot: Vec<Vec<(u64, u64)>> = script.read.iter().map(|r| r.1.clone()).collect();
+    assert_eq!(
+        forgot,
+        vec![vec![], vec![], vec![], vec![(1, 6)], vec![(1, 6)]]
+    );
+    // The step that is told has the pages of what it moves down: positions to 19, and then its own.
+    assert_eq!(script.read[3].2, 19usize.div_ceil(4));
+    // Once its stepper has moved them, the pages they left go back: it holds its positions and no more.
+    let node = lm(&s);
+    assert_eq!(node.num_computed_tokens, 19);
+    assert_eq!(node.pages.len(), 19usize.div_ceil(4));
+    assert_eq!(
+        node.tokens[..2],
+        [5, 0],
+        "the prompt's own token went with the first stretch"
+    );
+}
+
+#[test]
+fn what_came_beside_widens_the_window_for_good_and_goes_as_the_oldest_does() {
+    let (mut s, pages, mic, told) = call(2);
+    let mut script = Script::default();
+    let second = |s: &mut Scheduler, script: &mut Script| {
+        s.append(1, mic, &[(Payload::Bytes(vec![1; 4]), 4)], 0)
+            .unwrap();
+        script.run(s, pages);
+    };
+    second(&mut s, &mut script);
+    // Told two positions between the first two elements: a stretch of five of its own.
+    s.append(1, told, &[(Payload::Bytes(vec![9, 9]), 2)], 0)
+        .unwrap();
+    script.run(&mut s, pages);
+    for _ in 0..4 {
+        second(&mut s, &mut script);
+    }
+    let read: Vec<(u64, Vec<(u64, u64)>)> =
+        script.read.iter().map(|r| (r.0, r.1.clone())).collect();
+    // Stretches: the first [1, 7), what was told [7, 11), then a second each.  Three seconds and what was
+    // told are kept before one goes; the oldest goes first, then what was told, then the seconds after it.
+    assert_eq!(
+        read,
+        vec![
+            (2, vec![]),
+            (7, vec![]),
+            (11, vec![]),
+            (17, vec![]),
+            (17, vec![(1, 6)]),
+            (19, vec![(1, 4)]),
+        ]
+    );
+    let r = lm(&s).reading.as_ref().unwrap();
+    assert_eq!((r.widened, r.beside, r.kept.len()), (1, 2, 4));
+}
+
+#[test]
+fn the_door_books_a_window_of_elements_at_the_most_each_is_and_what_came_beside_on_top() {
+    let (s, _, _, _) = call(2);
+    let spec = s.steppers[LM].spec.clone();
+    // A prompt of two, three stretches of six (its window and the one it reads), a page of the newest.
+    assert_eq!(kept(&spec, 2, 1000, 0, 0), Some(2 + 3 * 6));
+    assert_eq!(
+        kv_bound(&spec, 2, 1000, 0, 0),
+        Some(20usize.div_ceil(4) + 1)
+    );
+    // Told an element of two: a stretch more, of its two and as much as a stretch may be besides.
+    assert_eq!(kept(&spec, 2, 1000, 1, 2), Some(2 + 4 * 6 + 2));
+}
+
+#[test]
+fn a_node_that_rests_has_its_whole_prompt_again() {
+    let (mut s, pages, mic, _) = call(1);
+    let mut script = Script::default();
+    for _ in 0..3 {
+        s.append(1, mic, &[(Payload::Bytes(vec![1; 4]), 4)], 0)
+            .unwrap();
+        script.run(&mut s, pages);
+    }
+    assert_eq!(
+        lm(&s).tokens[1],
+        0,
+        "the first stretch went with the prompt's last token"
+    );
+    s.close(1, mic).unwrap();
+    script.run(&mut s, pages);
+    let node = lm(&s);
+    let r = node.reading.as_ref().unwrap();
+    assert_eq!(node.tokens, vec![5, 6]);
+    assert_eq!(
+        node.num_computed_tokens, 2,
+        "its prompt's last position is computed again, and nothing is said of it"
+    );
+    assert!(r.kept.is_empty() && !r.moved);
+}

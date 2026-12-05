@@ -29,7 +29,8 @@ class Manifest:
       `first` and grow with what came before (first, first, 2 first, ...) up
       to `stride`: a short first step for a reader that wants output soon.  A
       node may read a second stream beside its window: an element of it is
-      the next step's (`step.beside`), whole, and waits for no stride.
+      the next step's (`step.beside`), whole, and waits for no stride; what the
+      step makes of it is the first element it makes.
     - `num_inference_steps` steps of denoising over resident state, then one output.
     """
 
@@ -94,6 +95,20 @@ class Manifest:
     #: What it read before the newest is gone, so the node cannot start over from its prompt; it can be rolled back
     #: over the positions it keeps, and says them again on what conditions it then.
     reads_newest: bool = False
+
+    #: Elements of the stream it reads an autoregressive node keeps, or 0 (`per_element` 0): what it read of each,
+    #: from the token it waited on for it through all it said of it, is a stretch of its context, and once it
+    #: has more than this many the oldest is forgotten.  Positions after it move down, so a call's positions
+    #: stay as few as it keeps; the step after says what went (`step.forget`, (from, len) each, in order), and
+    #: before it computes, the stepper moves the KV of every position from `from + len` on down by `len`, as
+    #: though computed there.  Its prompt is kept, but for its last token, the first stretch's.  Only elements a
+    #: clock dates are counted: what its input's writer made of an element that came beside its window widens
+    #: the window by one for good, as a model held to a window of seconds keeps what it is told between them.
+    #: Not with `sliding_window`.
+    sliding_elements: int = 0
+    #: With `sliding_elements`: the most positions an element is to the node, with the token it waited on and
+    #: all it may say of it, which the door books each stretch at.
+    element_context: int = 0
     #: A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes (a captured
     #: graph a size): a batch of chunks is at most `chunk_rows` of them, run as the smallest of `chunk_tokens`
     #: that holds the batch's.  The scheduler then never makes one batch of both kinds, where every row would

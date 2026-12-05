@@ -55,10 +55,13 @@ impl Window {
         if let Some(class) = spec.emit {
             give_back(arena, class, emit, checked.as_deref().ok());
         }
-        for (payload, len) in checked? {
-            streams[main]
-                .push(payload, len)
-                .expect("credit was checked");
+        // What a step made of an element beside its window is the first it made: the element came first.
+        for (i, (payload, len)) in checked?.into_iter().enumerate() {
+            match i == 0 && consumed_beside.is_some() {
+                true => streams[main].push_beside(payload, len),
+                false => streams[main].push(payload, len),
+            }
+            .expect("credit was checked");
         }
         // The stretch of its input is read to the end: its output closes behind what it made of it.  That is
         // the node's end if the input has ended; if not, it begins again where the input opens again.

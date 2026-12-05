@@ -206,6 +206,19 @@ pub struct Manifest {
     /// waiting for another; it waits only for the first.  What it reads is gone once a newer one comes, so it
     /// cannot start over from its prompt; it can be rolled back over the positions it still keeps.
     pub reads_newest: bool,
+
+    /// Elements of the stream it reads an autoregressive node keeps (0: as many as `sliding_window` leaves):
+    /// what it read of each, from the token it waited on for the element to all it said of it, is a stretch
+    /// of its context, and once it has more than this many the oldest is forgotten.  The positions after it
+    /// move down, so its context is as long as what it keeps, and its stepper moves their KV down with them
+    /// (`StepKind::Autoregressive::forget`).  Its prompt, but for the token it last waited on, is kept.
+    /// Only elements a clock dates are counted (`Element::beside`), though the oldest forgotten may be
+    /// either: an element that came beside widens the window by one for good, which is what a model held to
+    /// a window of seconds does with what it is told between them.
+    pub sliding_elements: u64,
+    /// With `sliding_elements`: the most positions one element is to the node, with the token it waited on
+    /// and all it may say of it.  What the door books a stretch at.
+    pub element_context: u64,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
     /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
@@ -278,6 +291,11 @@ pub enum StepKind {
         emit: Vec<PageId>,
         /// Tokens the step may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
         decode_steps: u32,
+        /// Stretches of context forgotten since the node's last step (`Manifest::sliding_elements`), each
+        /// (from, len) as positions were when it went: before it computes, the stepper moves the KV of every
+        /// position from `from + len` on down by `len`, as though each had been computed there.  `start` is
+        /// where the step's positions are after them.
+        forget: Vec<(u64, u64)>,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
         /// for a step that penalizes repeats, the distinct ones, in order of
@@ -521,6 +539,17 @@ struct Reading {
     stopped: bool,
     /// Stretches of the stream it has read to the end.
     stretch: u32,
+    /// With a window of elements (`Manifest::sliding_elements`): where what it read of each element it still
+    /// keeps begins (the token it waited on for it), oldest first.
+    kept: VecDeque<usize>,
+    /// Elements it read that came beside (`Element::beside`) since it last rested, each a stretch its window
+    /// keeps more; and their positions, which the door books apart from the window's.
+    widened: u64,
+    beside: u64,
+    /// The token its prompt ends with, which the first stretch forgotten takes with it (`moved`): its prompt
+    /// is whole again when it rests.
+    waited: i32,
+    moved: bool,
 }
 
 impl Reading {
@@ -561,9 +590,13 @@ struct Autoregressive {
     seed: u64,
     generated: u32,
     sampling: SamplingParams,
-    reading: Option<Reading>,
+    /// What it reads, if it reads a stream: boxed, as most nodes read none.
+    reading: Option<Box<Reading>>,
     /// Its second output was closed by its reader, which its next step tells its stepper.
     cut: bool,
+    /// Stretches of its context forgotten that its stepper is still to be told of, (from, len) each in order
+    /// (`StepKind::Autoregressive::forget`): until it is, their KV is still in the pages after its own.
+    forgot: Vec<(u64, u64)>,
     cond: Option<Payload>,
     /// It reads the newest element of its input as its cond (`Manifest::reads_newest`).
     newest: bool,
@@ -1132,7 +1165,7 @@ fn a_step(spec: &Manifest, context: u64) -> Resource {
 }
 
 /// The prompt of a conversation: what it was opened with, before it said anything.
-fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Reading>) -> usize {
+fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Box<Reading>>) -> usize {
     reading
         .as_ref()
         .map_or(tokens.len() - generated as usize, |r| r.prompt)
@@ -1145,8 +1178,20 @@ fn steady(spec: &Manifest, node: &NodeState) -> Resource {
 
 /// Positions of context a node keeps at most, when its stepper keeps a window of it: the window, or all it
 /// will ever have where that is less.  A node that may say only `max_new` never has a window's worth: a call
-/// that may last only so long is read only so far back.
-fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
+/// that may last only so long is read only so far back.  A window of elements is its prompt, the stretches
+/// of its window and the one it reads before the oldest goes, each at the most an element is; and what came
+/// beside, `widened` elements of `beside` positions, which its window keeps on top (`Reading::widened`).
+fn kept(
+    spec: &Manifest,
+    prompt: usize,
+    max_new: usize,
+    widened: u64,
+    beside: u64,
+) -> Option<usize> {
+    if spec.sliding_elements > 0 {
+        let stretches = spec.sliding_elements + widened + 1;
+        return Some(prompt + (stretches * spec.element_context + beside) as usize);
+    }
     let window = spec.sliding_window as usize;
     let tpp = spec.tokens_per_page.max(1) as usize;
     // A prompt that is kept is kept to the page it ends in, and is in the window: what follows it is what it
@@ -1165,9 +1210,15 @@ fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
 /// page its newest position is in.  A step attends to that and writes what it computes: one position, but for
 /// a chunk of a prompt longer than the window, which is in the table with the window before it.
-fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
-    let kept = kept(spec, prompt, max_new)?;
-    let chunk = if prompt > spec.sliding_window as usize {
+fn kv_bound(
+    spec: &Manifest,
+    prompt: usize,
+    max_new: usize,
+    widened: u64,
+    beside: u64,
+) -> Option<usize> {
+    let kept = kept(spec, prompt, max_new, widened, beside)?;
+    let chunk = if spec.sliding_elements == 0 && prompt > spec.sliding_window as usize {
         prompt.min(spec.max_num_batched_tokens as usize)
     } else {
         0
@@ -1280,6 +1331,8 @@ fn block_hashes(
 mod beside_tests;
 #[cfg(test)]
 mod denoise_reads_tests;
+#[cfg(test)]
+mod elements_tests;
 #[cfg(test)]
 mod fed_tests;
 #[cfg(test)]

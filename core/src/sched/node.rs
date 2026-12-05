@@ -204,9 +204,9 @@ impl NodeState {
     }
 
     /// The node takes the next element of its input, if it is one that takes them whole and is ready to.
-    pub(super) fn feed(&mut self, per_element: u32, input: &Stream) {
+    pub(super) fn feed(&mut self, spec: &Manifest, input: &Stream) {
         if let Way::Autoregressive(node) = &mut self.0 {
-            node.feed(per_element, input);
+            node.feed(spec, input);
         }
     }
 

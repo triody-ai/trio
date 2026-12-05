@@ -374,11 +374,11 @@ impl Scheduler {
     fn feed(&mut self) {
         for session in self.sessions.values_mut().filter(|r| !r.failed) {
             for n in 0..session.nodes.len() {
-                let per_element = self.steppers[session.steppers[n]].spec.per_element;
+                let spec = &self.steppers[session.steppers[n]].spec;
                 let Some(&input) = session.pipeline.nodes[n].inputs.first() else {
                     continue;
                 };
-                session.nodes[n].feed(per_element, &session.streams[input]);
+                session.nodes[n].feed(spec, &session.streams[input]);
             }
         }
     }

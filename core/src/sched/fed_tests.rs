@@ -1669,9 +1669,9 @@ fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
     assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4, 6, 6]);
     // And the door owes such a call its window, the prompt in it, and the page it is writing: three and one.
     let spec = s.steppers[1].spec.clone();
-    assert_eq!(kv_bound(&spec, 2, 1 << 30), Some(3 + 1));
+    assert_eq!(kv_bound(&spec, 2, 1 << 30, 0, 0), Some(3 + 1));
     // A prompt that fills the window keeps a page of the newest after it.
-    assert_eq!(kv_bound(&spec, 6, 1 << 30), Some(3 + 1 + 1));
+    assert_eq!(kv_bound(&spec, 6, 1 << 30, 0, 0), Some(3 + 1 + 1));
 }
 
 /// Calls: a microphone left open, an encoder a page a frame, a model that keeps a window of six
@@ -2262,26 +2262,26 @@ fn a_window_of_kv_is_bounded_by_the_window_and_a_prompt_longer_than_it() {
     };
     let any = 1 << 30; // a call that may go on as long as it likes
     assert_eq!(
-        kv_bound(&spec(0, 4096), 300, any),
+        kv_bound(&spec(0, 4096), 300, any, 0, 0),
         None,
         "it keeps everything"
     );
-    assert_eq!(kv_bound(&spec(2048, 4096), 300, any), Some(129));
-    assert_eq!(kv_bound(&spec(2048, 4096), 2048, any), Some(129));
+    assert_eq!(kv_bound(&spec(2048, 4096), 300, any, 0, 0), Some(129));
+    assert_eq!(kv_bound(&spec(2048, 4096), 2048, any, 0, 0), Some(129));
     // A call that may say only 375 frames, half a minute, never fills its window: 675 positions.
-    assert_eq!(kv_bound(&spec(2048, 4096), 300, 375), Some(43 + 1));
-    assert_eq!(kv_bound(&spec(2048, 4096), 300, 5000), Some(129));
+    assert_eq!(kv_bound(&spec(2048, 4096), 300, 375, 0, 0), Some(43 + 1));
+    assert_eq!(kv_bound(&spec(2048, 4096), 300, 5000, 0, 0), Some(129));
     // And that is as far back as a step of it ever reads, which is what the door reckons its round with.
-    assert_eq!(kept(&spec(2048, 4096), 300, 375), Some(675));
-    assert_eq!(kept(&spec(2048, 4096), 300, any), Some(2048));
-    assert_eq!(kept(&spec(0, 4096), 300, 375), None);
+    assert_eq!(kept(&spec(2048, 4096), 300, 375, 0, 0), Some(675));
+    assert_eq!(kept(&spec(2048, 4096), 300, any, 0, 0), Some(2048));
+    assert_eq!(kept(&spec(0, 4096), 300, 375, 0, 0), None);
     // Longer than the window, a prompt runs a chunk at a time with the window before it.
     assert_eq!(
-        kv_bound(&spec(2048, 4096), 3000, any),
+        kv_bound(&spec(2048, 4096), 3000, any, 0, 0),
         Some(2048 / 16 + 3000_usize.div_ceil(16) + 1)
     );
     assert_eq!(
-        kv_bound(&spec(2048, 512), 3000, any),
+        kv_bound(&spec(2048, 512), 3000, any, 0, 0),
         Some(2048 / 16 + 512 / 16 + 1)
     );
 }

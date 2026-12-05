@@ -302,6 +302,9 @@ pub(crate) struct Step {
     pub cut: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
+    /// Stretches of context forgotten since the node's last step, (from, len) each, in order: the KV of the
+    /// positions after each moves down by its length before the step computes (`Manifest.sliding_elements`).
+    pub forget: Vec<(u64, u64)>,
     pub denoise_step: u32,
     pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
@@ -348,6 +351,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         last: false,
         cut: false,
         decode_steps: 0,
+        forget: Vec::new(),
         denoise_step: 0,
         num_inference_steps: 0,
         cond: None,
@@ -366,11 +370,13 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             warmup,
             emit,
             decode_steps,
+            forget,
             context,
             last,
             cut,
             cond,
         } => {
+            step.forget = forget.clone();
             step.last = *last;
             step.cut = *cut;
             step.decode_steps = *decode_steps;
@@ -554,6 +560,9 @@ impl PyScheduler {
             sliding_window: u64,
             keep_prompt: bool,
             reads_newest: bool,
+
+            sliding_elements: u64,
+            element_context: u64,
             chunk_rows: u32,
             chunk_tokens: Vec<u32>,
             position_rows: Vec<u32>,
@@ -589,6 +598,14 @@ impl PyScheduler {
                 "stepper {name} has a lookback or a first step but no stride"
             )));
         }
+        if sliding_elements > 0
+            && (!autoregressive || sliding_window > 0 || keep_prompt || element_context == 0)
+        {
+            return Err(PyValueError::new_err(format!(
+                "stepper {name} keeps a window of elements: it is autoregressive, keeps no window of \
+                 positions besides, and says the most positions an element is (element_context)"
+            )));
+        }
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
@@ -618,6 +635,9 @@ impl PyScheduler {
                 emit_beside,
                 keep_prompt,
                 reads_newest,
+
+                sliding_elements,
+                element_context,
                 slots,
             },
             knobs,

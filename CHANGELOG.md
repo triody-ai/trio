@@ -96,6 +96,12 @@ OpenAI's Realtime API does.
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.
 
+A node that reads a stream may keep a window of the elements it reads
+(`Manifest.sliding_elements`): past it the oldest stretch of its context
+is forgotten and what came after moves down, its stepper told to move
+the KV with it (`step.forget`), so its positions stay as few as it keeps.
+The door books it at its window, each element at its longest.
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats
