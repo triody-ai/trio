@@ -538,6 +538,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     )
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -601,6 +602,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     )
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -688,6 +690,7 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)), paced=[], clocks={})
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={7: call},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -738,6 +741,7 @@ def test_the_beat_is_the_first_calls():
         given = []
         return SimpleNamespace(
             mics={},
+            echoes={},
             held=held,
             epoch=time.monotonic() - 0.037,  # a beat the server's start put 37 ms before now, and every period
             served=SimpleNamespace(
