@@ -133,7 +133,12 @@ impl Scheduler {
     /// predicted to take and the jitter allowed over that.  None where a stepper has no prediction yet.
     fn foresee(&self, session: &Session) -> Option<Vec<(StepperId, Resource, f64, f64)>> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
-        for s in self.sessions.values().chain([session]) {
+        // A session already open is in the round once.
+        let others = self
+            .sessions
+            .values()
+            .filter(|&s| !std::ptr::eq(s, session));
+        for s in others.chain([session]) {
             for (n, node) in s.nodes.iter().enumerate().filter(|(_, node)| !node.done()) {
                 rows[s.steppers[n]] += steady(&self.steppers[s.steppers[n]].spec, node);
             }
@@ -153,6 +158,16 @@ impl Scheduler {
                 ))
             })
             .collect()
+    }
+
+    /// The round the door foresees now for open session `id`, with the sessions open and none more: the beat
+    /// the tightest of them keeps and what its round is foreseen to take, as for a session refused (`late`).
+    /// None where the session is not open, keeps no beat, or a stepper has no prediction yet.
+    pub fn foreseen(&self, id: SessionId) -> Option<Foreseen> {
+        let session = self.sessions.get(&id)?;
+        let beat_ns = self.sessions.values().filter_map(|s| self.beat(s)).min()?;
+        let steppers = self.foresee(session)?;
+        Some(Foreseen { beat_ns, steppers })
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,

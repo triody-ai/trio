@@ -1862,6 +1862,11 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
         (seen[0].2 - 0.030).abs() < 1e-6 && (seen[1].2 - 0.070).abs() < 1e-6,
         "{seen:?}"
     );
+    // Asked of the call that is open, the door foresees the round as it is: that call's rows, once.
+    let now = s.foreseen(1).unwrap();
+    assert_eq!(now.beat_ns, 90_000_000);
+    assert!(now.steppers.iter().all(|&(_, r, _, _)| r.rows == 1));
+    assert!(s.foreseen(2).is_none());
     // Measured without the door's foresight, it is let in, and is let go of again for what follows.
     s.turn(|k| k.admit_late = true);
     call(&mut s, 2).unwrap();

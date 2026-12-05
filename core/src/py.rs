@@ -684,6 +684,16 @@ impl PyScheduler {
         })
     }
 
+    /// The round the door foresees now for open session `id`, as `late` says one: None where the session is
+    /// not open, keeps no beat, or a stepper has no prediction yet.
+    fn foreseen(&self, id: u64) -> Option<Foresight> {
+        self.inner.foreseen(id).map(|f| {
+            let steppers = f.steppers.iter();
+            let steppers = steppers.map(|&(s, r, t, j)| (s, r.rows, r.tokens, r.tokens_ctx, t, j));
+            (f.beat_ns as f64 / 1e9, steppers.collect())
+        })
+    }
+
     #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]
     fn predict(
         &self,
