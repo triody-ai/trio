@@ -4,29 +4,31 @@ import Foundation
     import FoundationNetworking
 #endif
 
-/// The line to a cesium server: its `/v1/realtime`, OpenAI's Realtime events, on which a full-duplex
-/// model that hands jobs off (Realtime-Venus) asks for each as a call of its `delegate` function,
-/// and is told what came of it as the function's output, and speaks of it in the voice of the call.
+/// The line to a server of OpenAI's Realtime API: OpenAI's own (GPT-Realtime), or a cesium
+/// server's `/v1/realtime`, where a full-duplex model that hands jobs off (Realtime-Venus) asks for
+/// each as a call of its `delegate` function.  Either way a job is a function call, what came of it
+/// is the function's output, and the model speaks of it in the voice of the call.
 ///
-/// What cesium does not say, taco does without it.  It says what the model says and not what it
-/// heard: what you say is made into words on this Mac (`Words`), where there is a recogniser.  A
-/// reply has no name there: the line names each, from its first sound to the end cesium marks
-/// (`response.output_audio.done`).  The model hears nothing it is not to speak of, so what MOSS-Live
-/// is told to go by and not say (`Say.note`, `Say.know`) is not told; nor is an offer put away,
-/// which the model forgets as a person does.
-public final class Cesium: Party, @unchecked Sendable {
+/// Where the two differ is the `Server`'s, and said once there: whether the model takes taco's
+/// instructions (GPT-Realtime does; Realtime-Venus hands off only with the instructions it was
+/// trained with), and whether the server says what it heard.  Where it does not, what you say is
+/// made into words on this Mac (`Words`).  A model that is not instructed is told nothing it is not
+/// to speak of (`Say.note`, `Say.know`), and asks each thing as a task of its own, so what is asked
+/// while a job waits is one more line of the job; an instructed one writes the whole job each time.
+public final class Realtime: Party, @unchecked Sendable {
     public let heard: AsyncStream<Heard>
     private let task: URLSessionWebSocketTask
     private let put: AsyncStream<Heard>.Continuation
     private let words: (any Words)?
     private let log: (@Sendable (String) -> Void)?
     private let lock = NSLock()
-    private var wire = Wire()
+    private var wire: Wire
 
-    public init(_ url: URL, words: (any Words)? = nil, log: (@Sendable (String) -> Void)? = nil) {
-        let task = URLSession.shared.webSocketTask(with: Cesium.realtime(url))
+    public init(_ server: Server, words: (any Words)? = nil, log: (@Sendable (String) -> Void)? = nil) {
+        let task = URLSession.shared.webSocketTask(with: server.request)
         task.maximumMessageSize = 16 << 20
-        (self.task, self.words, self.log) = (task, words, log)
+        (self.task, self.words, self.log) = (task, server.transcribes ? nil : words, log)
+        wire = Wire(server)
         (heard, put) = AsyncStream.makeStream(of: Heard.self)
         task.resume()
         Task { [weak self] in
@@ -43,14 +45,47 @@ public final class Cesium: Party, @unchecked Sendable {
         }
     }
 
-    /// The route a server's address names, whatever scheme it was typed with.
-    static func realtime(_ url: URL) -> URL {
-        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) ?? URLComponents()
-        parts.scheme = ["https", "wss"].contains(parts.scheme?.lowercased() ?? "") ? "wss" : "ws"
-        if !parts.path.hasSuffix("/v1/realtime") {
-            parts.path = (parts.path.hasSuffix("/") ? String(parts.path.dropLast()) : parts.path) + "/v1/realtime"
+    /// Where the line goes, and what is said there of its model.
+    public struct Server: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            case cesium, openai
         }
-        return parts.url ?? url
+
+        public let kind: Kind
+        /// The route of the line, and the key it is opened with, where one is asked.
+        public let route: URL
+        public let key: String?
+
+        /// A cesium server, by its address, whatever scheme it was typed with.
+        public static func cesium(_ url: URL) -> Server {
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) ?? URLComponents()
+            parts.scheme = ["https", "wss"].contains(parts.scheme?.lowercased() ?? "") ? "wss" : "ws"
+            if !parts.path.hasSuffix("/v1/realtime") {
+                parts.path = (parts.path.hasSuffix("/") ? String(parts.path.dropLast()) : parts.path) + "/v1/realtime"
+            }
+            return Server(kind: .cesium, route: parts.url ?? url, key: nil)
+        }
+
+        /// OpenAI's, with a key of its platform.
+        public static func openai(key: String) -> Server {
+            Server(kind: .openai, route: URL(string: "wss://api.openai.com/v1/realtime?model=\(Server.model)")!, key: key)
+        }
+
+        /// Whether the model takes taco's instructions, and is told what happens to its jobs.
+        var instructed: Bool { kind == .openai }
+        /// Whether the server says what it heard.
+        var transcribes: Bool { kind == .openai }
+
+        var request: URLRequest {
+            var request = URLRequest(url: route)
+            if let key { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+            return request
+        }
+
+        /// OpenAI's model, voice and recogniser.
+        static let model = "gpt-realtime"
+        static let voice = "marin"
+        static let recogniser = "gpt-4o-mini-transcribe"
     }
 
     public func say(_ say: Say) {
@@ -77,8 +112,8 @@ public final class Cesium: Party, @unchecked Sendable {
         task.cancel(with: .normalClosure, reason: nil)
     }
 
-    /// A cesium server takes every line it can carry; one it cannot is told why and tried again.
-    public var refused: Refusal? { nil }
+    /// Why the server would not have the line: it said its key is not taken, or its account is spent.
+    public var refused: Refusal? { lock.withLock { wire.refusal } }
 
     public func ping(within seconds: Double = 4) async -> Double? {
         let start = ContinuousClock.now
@@ -92,9 +127,11 @@ public final class Cesium: Party, @unchecked Sendable {
         return Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
     }
 
-    /// Whether a server answers at `url` with a line: it says what it is as soon as it is reached.
-    public static func takes(_ url: URL, within seconds: Double = 8) async -> Result<Void, Refusal>? {
-        let line = Cesium(url)
+    /// Whether the server would have the line: a cesium server says what it is as soon as it is
+    /// reached; OpenAI says of its key whether it takes it, and whether its account has anything left.
+    public static func takes(_ server: Server, within seconds: Double = 8) async -> Result<Void, Refusal>? {
+        if server.kind == .openai { return await openai(server, within: seconds) }
+        let line = Realtime(server)
         let patience = Task {
             try? await Task.sleep(for: .seconds(seconds))
             line.close()
@@ -109,6 +146,18 @@ public final class Cesium: Party, @unchecked Sendable {
         return nil
     }
 
+    private static func openai(_ server: Server, within seconds: Double) async -> Result<Void, Refusal>? {
+        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/models/\(Server.model)")!, timeoutInterval: seconds)
+        request.setValue("Bearer \(server.key ?? "")", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request), let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
+        switch status {
+        case 200: return .success(())
+        case 401, 403: return .failure(.key)
+        case 429 where String(decoding: data, as: UTF8.self).contains("insufficient_quota"): return .failure(.credit)
+        default: return nil
+        }
+    }
+
     private func post(_ message: String) {
         if !message.contains("input_audio_buffer.append") { log?(">> " + message.prefix(300)) }
         task.post(.string(message))
@@ -117,21 +166,29 @@ public final class Cesium: Party, @unchecked Sendable {
     /// The line as a value: what the server says in, what taco reads out; what taco says in, what
     /// the server is sent out.
     struct Wire {
+        let server: Server
         /// The rates the server hears and speaks at, and the session it began.
-        var hears = 16000
+        var hears = 24000
         var speaks = 24000
         var session = ""
         var open = false
-        /// The reply being said, its words so far, and its pieces.
+        /// The server speaks of what it is told of a job by itself: it need not be asked to answer.
+        var answers = false
+        /// Why it would not have the line, where it said.
+        var refusal: Refusal?
+        /// The reply being said, its words so far, its pieces, and the item it is on the server.
         var reply: Reply?
         var replies = 0
         var text = ""
         var pieces = 0
-        /// What you said, the last few things, for an offer to carry.
+        var item = ""
+        /// What you said, the last few things, for an offer to carry, and what you are saying.
         var said: [String] = []
         var hearing = false
-        /// The job on the card, until it goes or is put away: each task the model handed off for it, a
-        /// line each, by the name of the last, and what you said from just before the first.
+        var saying = ""
+        /// The job on the card, until it goes or is put away: each task the model handed off for it
+        /// (a line each, where it asks each thing as a task of its own), by the name of the last, and
+        /// what you said from just before the first.
         var card: [String] = []
         var job: String?
         var asked: [String] = []
@@ -140,14 +197,20 @@ public final class Cesium: Party, @unchecked Sendable {
         var telling: [String: (job: String?, sentences: [String])] = [:]
         var told = 0
 
+        init(_ server: Server) {
+            self.server = server
+        }
+
         /// Something the server said: what taco reads of it, and what is sent back at once.
         mutating func take(_ text: String) -> ([Heard], [String]) {
             guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let type = object["type"] as? String else { return ([], []) }
             switch type {
             case "session.created":
                 let session = object["session"] as? [String: Any] ?? [:]
+                // cesium says its rates where it says what it is; OpenAI's are those taco asks for.
                 hears = (session["input_audio"] as? [String: Any])?["rate"] as? Int ?? hears
                 speaks = (session["output_audio"] as? [String: Any])?["rate"] as? Int ?? speaks
+                answers = (session["capabilities"] as? [String: Any])?["auto_tool_reply_generation"] as? Bool ?? false
                 return ([.attached], [])
             case "session.updated":
                 guard !open else { return ([], []) }
@@ -156,13 +219,13 @@ public final class Cesium: Party, @unchecked Sendable {
                 return ([.updated], [])
             case "response.output_audio.delta":
                 guard let sound = Data(base64Encoded: object["delta"] as? String ?? "") else { return ([], []) }
-                var events = begin()
+                var events = begin(object)
                 guard let reply else { return (events, []) }
                 pieces += 1
                 events += [.piece(reply, .number(pieces)), .sound(Wire.resample(sound, from: speaks, to: Wire.played))]
                 return (events, [])
             case "response.output_audio_transcript.delta":
-                var events = begin()
+                var events = begin(object)
                 guard let reply else { return (events, []) }
                 self.text += object["delta"] as? String ?? ""
                 events.append(.saying(reply, self.text))
@@ -177,12 +240,25 @@ public final class Cesium: Party, @unchecked Sendable {
                     let arguments = (item["arguments"] as? String).flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }),
                     let task = arguments["task"] as? String
                 else { return ([], []) }
-                // The model hands off each thing it is asked as a task of its own, and says the whole of
-                // none of them: what is asked while a job waits is one more line of it.
-                if card.isEmpty { asked = said }
+                if card.isEmpty || server.instructed { (card, asked) = ([], said) }
                 card.append(task.trimmingCharacters(in: .whitespacesAndNewlines))
                 self.job = job
                 return ([.offered(job: job, objective: card.joined(separator: "\n"), said: asked)], [])
+            case "input_audio_buffer.speech_started":
+                // You spoke over the reply: the server stopped it, and what was not played is not.
+                var events: [Heard] = hearing ? [] : [.speech]
+                hearing = true
+                if let cut = reply {
+                    (reply, self.text, pieces) = (nil, "", 0)
+                    events += [.cut(cut), .ended(cut)]
+                }
+                return (events, [])
+            case "conversation.item.input_audio_transcription.delta":
+                saying += object["delta"] as? String ?? ""
+                return (words(saying, said: false), [])
+            case "conversation.item.input_audio_transcription.completed":
+                saying = ""
+                return (words(object["transcript"] as? String ?? "", said: true), [])
             case "error":
                 let error = object["error"] as? [String: Any] ?? [:]
                 // A result longer than the model can be told at once is told again, shorter: the
@@ -190,7 +266,12 @@ public final class Cesium: Party, @unchecked Sendable {
                 if let event = error["event_id"] as? String, let result = telling.removeValue(forKey: event) {
                     guard error["code"] as? String == "invalid_event", result.sentences.count > 1 else { return ([], []) }
                     let shorter = Array(result.sentences.suffix(result.sentences.count / 2))
-                    return ([], [tell(result.job, shorter)])
+                    return ([], tell(result.job, shorter))
+                }
+                switch error["code"] as? String {
+                case "invalid_api_key": refusal = .key
+                case "insufficient_quota": refusal = .credit
+                default: break
                 }
                 return ([.refused(error["message"] as? String ?? text)], [])
             default:
@@ -199,33 +280,63 @@ public final class Cesium: Party, @unchecked Sendable {
         }
 
         /// A reply is begun by the first of it that comes.
-        private mutating func begin() -> [Heard] {
+        private mutating func begin(_ object: [String: Any]) -> [Heard] {
             guard reply == nil, open else { return [] }
             replies += 1
             reply = Reply(run: .text(session), turn: .number(replies))
+            item = object["item_id"] as? String ?? ""
             return [.began(reply!)]
         }
 
-        /// What taco says, as the server is told it: some of it, cesium has no word for.
+        /// What taco says, as the server is told it: what the server has no word for is not said.
         mutating func say(_ say: Say) -> [String] {
             switch say {
-            case .session:
-                // The model is who its checkpoint says it is: what it was trained to hand off and to
-                // say is its own, and taco is told nothing a prompt of taco's would change.
-                return [Wire.json(["type": "session.update", "session": [String: Any]()])]
+            case .session(let prompt, let names, let knows):
+                return [Wire.json(["type": "session.update", "session": session(prompt, names, knows)])]
             case .result(let job, let result, _):
                 gone(job)
-                return [tell(job, Wire.sentences(result))]
-            case .note(let job, _):
+                return tell(job, Wire.sentences(result))
+            case .know(let more):
+                return server.instructed ? [note(more)] : []
+            case .note(let job, let fact):
                 // The job went, or was put away: what is offered next is a job of its own.
                 gone(job)
-                return []
+                return server.instructed ? [note(fact)] : []
             case .cancel(let job):
                 gone(job)
-                return []
-            case .attach, .know, .media, .microphone, .played, .finished, .stopped:
+                return server.instructed ? [note("用户没有发出这张单子（\(job)），放下了。")] : []
+            case .stopped(let reply, let milliseconds):
+                guard server.kind == .openai, reply.turn == .number(replies), !item.isEmpty else { return [] }
+                return [Wire.json(["type": "conversation.item.truncate", "item_id": item, "content_index": 0, "audio_end_ms": milliseconds])]
+            case .attach, .media, .microphone, .played, .finished:
                 return []
             }
+        }
+
+        /// Who the model is, as its server is told: a model that is not instructed is who its
+        /// checkpoint says it is, and is told nothing a prompt of taco's would change.
+        private func session(_ prompt: String, _ names: [String], _ knows: String) -> [String: Any] {
+            guard server.instructed else { return [:] }
+            var instructions = prompt + "\n你的名字是 \(names.first ?? "taco")；听写有时会把它写成：\(names.dropFirst().joined(separator: "、"))。"
+            if !knows.isEmpty { instructions += "\n\n" + knows }
+            let delegate: [String: Any] = [
+                "type": "function", "name": "delegate",
+                "description": "委派给后台（用户电脑上的 Claude Code）一件你自己做不了的事。task 是委派的目标，照规则写。",
+                "parameters": ["type": "object", "properties": ["task": ["type": "string"]], "required": ["task"]] as [String: Any],
+            ]
+            let pcm: [String: Any] = ["type": "audio/pcm", "rate": 24000]
+            let audio: [String: Any] = [
+                "input": ["format": pcm, "transcription": ["model": Server.recogniser], "turn_detection": ["type": "server_vad"]] as [String: Any],
+                "output": ["format": pcm, "voice": Server.voice] as [String: Any],
+            ]
+            return ["type": "realtime", "model": Server.model, "instructions": instructions, "audio": audio, "tools": [delegate], "tool_choice": "auto"]
+        }
+
+        /// Something for the model to go by and not to speak of.
+        private func note(_ text: String) -> String {
+            let content: [[String: Any]] = [["type": "input_text", "text": text]]
+            let item: [String: Any] = ["type": "message", "role": "system", "content": content]
+            return Wire.json(["type": "conversation.item.create", "item": item])
         }
 
         private mutating func gone(_ job: String?) {
@@ -233,12 +344,20 @@ public final class Cesium: Party, @unchecked Sendable {
             (card, self.job, asked) = ([], nil, [])
         }
 
-        private mutating func tell(_ job: String?, _ sentences: [String]) -> String {
+        /// What came of a job, told to the function that asked for it; to a model that is to be asked
+        /// to answer, asked.  A job of an earlier line is no function of this one's: an instructed
+        /// model is told it as news.
+        private mutating func tell(_ job: String?, _ sentences: [String]) -> [String] {
             told += 1
             let event = "told_\(told)"
             telling[event] = (job, sentences)
-            let item: [String: Any] = ["type": "function_call_output", "call_id": job ?? "", "output": sentences.joined()]
-            return Wire.json(["type": "conversation.item.create", "event_id": event, "item": item])
+            let result = sentences.joined()
+            let item: [String: Any] =
+                job == nil && server.instructed
+                ? ["type": "message", "role": "system", "content": [["type": "input_text", "text": "后台来的消息：" + result]]]
+                : ["type": "function_call_output", "call_id": job ?? "", "output": result]
+            let told = Wire.json(["type": "conversation.item.create", "event_id": event, "item": item])
+            return answers ? [told] : [told, Wire.json(["type": "response.create"])]
         }
 
         /// What the microphone hears, as the server is sent it.
@@ -248,10 +367,13 @@ public final class Cesium: Party, @unchecked Sendable {
             return Wire.json(["type": "input_audio_buffer.append", "audio": heard.base64EncodedString()])
         }
 
-        /// What the recogniser made of what you say.
+        /// What was made of what you say, here or by the server.
         mutating func words(_ text: String, said over: Bool) -> [Heard] {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return [] }
+            guard !text.isEmpty else {
+                if over { hearing = false }
+                return []
+            }
             var events: [Heard] = hearing ? [] : [.speech]
             hearing = !over
             guard over else { return events + [.hearing(text)] }

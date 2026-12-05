@@ -59,11 +59,31 @@ public enum First: Equatable, Sendable {
 
 /// Somewhere a person is sent for what taco cannot give.
 public enum Site: Hashable, Sendable {
-    case moss, claude, deepseek
+    case moss, openai, cesium, claude, deepseek
+
+    /// The far ends taco's voice can go through, in the order they are offered.
+    public static let voices: [Site] = [.moss, .openai, .cesium]
+
+    public var name: String {
+        switch self {
+        case .moss: "MOSS-Live"
+        case .openai: "OpenAI"
+        case .cesium: "cesium"
+        case .claude: "Claude Code"
+        case .deepseek: "DeepSeek"
+        }
+    }
+
+    /// What is typed for it: a server's address for cesium, a key for the rest.
+    public var asks: String {
+        self == .cesium ? "server address" : "API key"
+    }
 
     public var url: URL {
         switch self {
         case .moss: URL(string: "https://platform.moss.cn")!
+        case .openai: URL(string: "https://platform.openai.com/api-keys")!
+        case .cesium: URL(string: "https://github.com/justkyriecai/cesium/blob/main/docs/cookbook/realtime-venus.md")!
         case .claude: URL(string: "https://claude.com/claude-code")!
         case .deepseek: URL(string: "https://platform.deepseek.com/api_keys")!
         }
@@ -73,6 +93,7 @@ public enum Site: Hashable, Sendable {
     public var topUp: URL {
         switch self {
         case .deepseek: URL(string: "https://platform.deepseek.com/top_up")!
+        case .openai: URL(string: "https://platform.openai.com/settings/organization/billing/overview")!
         default: url
         }
     }
@@ -109,6 +130,8 @@ public enum Wish: Equatable, Sendable {
     /// Leave to use the microphone; where it was refused, the way to where it is given.
     case microphone
     case key(String)
+    /// taco's voice goes through this far end from now on.
+    case far(Site)
     /// The key kept for a service is let go of, or tried again.
     case forget(Site)
     case test(Site)
@@ -174,7 +197,9 @@ public final class Setup: ObservableObject {
     /// Why taco does not hear; nil while it does.  And how the line to the model is.
     @Published public var silence: Silence? = .off
     @Published public var health = Health()
-    /// What the far end of the line is called, and whether it is paid for by the minute.
+    /// The far end taco's voice goes through, as it was chosen; what the line's far end is called,
+    /// and whether it is paid for by the minute.
+    @Published public var far = Site.moss
     @Published public var through = "MOSS-Live"
     @Published public var metered = true
     /// A project a job could go to, for an example of what to say.
@@ -241,7 +266,7 @@ struct Page: Equatable {
     /// What went wrong, where something did.
     var trouble: String?
     var small: String?
-    /// The key is typed here.
+    /// The key is typed here, for the far end chosen above it.
     var field = false
     /// Whether taco opens at login is chosen here.
     var login = false
@@ -262,7 +287,7 @@ struct Page: Equatable {
     var waiting: String?
     var other: [Act] = []
 
-    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, first: First = .asking, login: Bool = false, place: String? = nil) {
+    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, first: First = .asking, login: Bool = false, place: String? = nil, far: Site = .moss) {
         switch (stage, stage.need.flatMap { standing[$0] } ?? .unmet) {
         case (.hello, _):
             title = "taco"
@@ -286,13 +311,13 @@ struct Page: Equatable {
 
         case (.voice, let standing):
             title = "Give it a voice"
-            words = "taco speaks through MOSS-Live, or a cesium server of your own. Paste a MOSS-Live API key, or the server\u{2019}s address: it is kept on this Mac for you alone to read, and goes nowhere but there."
-            small = "While taco is on, what your microphone hears is sent there; MOSS-Live bills by the minute. Turn taco off in the notch, and the microphone closes."
+            words = "taco speaks through MOSS-Live, OpenAI, or a cesium server of your own. Choose one and paste its \(far.asks): it is kept on this Mac for you alone to read, and goes nowhere but there."
+            small = "While taco is on, what your microphone hears is sent there. MOSS-Live bills by the minute, OpenAI by what is said. Turn taco off in the notch, and the microphone closes."
             field = true
             if case .refused(let why) = standing { trouble = why }
             main = standing == .asking ? nil : Act(label: "Continue", deed: .key)
             waiting = "Trying it\u{2026}"
-            other = [Act(label: "Get a Key", deed: .wish(.site(.moss)))]
+            other = [Act(label: far == .cesium ? "How to Serve One" : "Get a Key", deed: .wish(.site(far)))]
 
         case (.claude, .absent):
             title = "Claude Code isn\u{2019}t here yet"

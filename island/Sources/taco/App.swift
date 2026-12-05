@@ -92,6 +92,8 @@ final class App: NSObject, NSApplicationDelegate {
     /// dialled, for the model would be told there is nowhere a job can go.
     private var surveyed = false
 
+    /// The far end taco's voice goes through, and what is kept for it: a key, or an address.
+    private var kind = Mac.far
     private var key: String?
     /// A person turned taco off; the Mac is asleep; its screen is locked.
     private var off = false
@@ -553,13 +555,35 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The key, looked for again.
     private func fetch() async {
-        key = Mac.key()
-        setup.standing[.voice] = key != nil ? .met : .unmet
-        setup.keys[.moss] = key.map { Far($0).shown }
+        kind = Mac.far
+        key = Mac.key(.init(kind))
+        setup.far = App.site(kind)
+        setup.standing[.voice] = far != nil ? .met : .unmet
+        for each in Far.Kind.allCases {
+            setup.keys[App.site(each)] = Mac.key(.init(each)).flatMap { Far(each, $0)?.shown }
+        }
     }
 
-    /// Where taco's voice comes from: what the key kept says, a MOSS-Live key or a cesium server's address.
-    private var far: Far? { key.map(Far.init) }
+    /// Where taco's voice goes: the far end chosen, dialled by what is kept for it.
+    private var far: Far? { key.flatMap { Far(kind, $0) } }
+
+    /// A far end as the window names it, and back.
+    nonisolated static func site(_ kind: Far.Kind) -> Site {
+        switch kind {
+        case .moss: .moss
+        case .openai: .openai
+        case .cesium: .cesium
+        }
+    }
+
+    nonisolated static func kind(_ site: Site) -> Far.Kind? {
+        switch site {
+        case .moss: .moss
+        case .openai: .openai
+        case .cesium: .cesium
+        default: nil
+        }
+    }
 
     /// What of a key the window shows: its last four characters.
     nonisolated static func tail(_ key: String) -> String { "\u{2022}\u{2022}\u{2022}\u{2022}" + key.suffix(4) }
@@ -569,8 +593,10 @@ final class App: NSObject, NSApplicationDelegate {
         let start = ProcessInfo.processInfo.systemUptime
         let took = { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
         switch site {
-        case .moss:
-            let far = Far(key)
+        case .moss, .openai, .cesium:
+            guard let kind = App.kind(site), let far = Far(kind, key) else {
+                return .refused("Type the server\u{2019}s address as it is reached, like http://gpu.local:8000.")
+            }
             switch await far.takes() {
             case .success?: return .answered(took())
             case .failure(.credit)?: return .spent
@@ -593,7 +619,7 @@ final class App: NSObject, NSApplicationDelegate {
         if dozing { return .asleep }
         // The first run opens the line at its last stage, when everything was said and agreed to.
         if let stage = setup.stage, stage != .ready { return .off }
-        if key == nil { return .unset }
+        if far == nil { return .unset }
         if setup.standing[.microphone] != .met || broken { return .deaf }
         switch refused {
         case .key?: return .barred
@@ -619,7 +645,7 @@ final class App: NSObject, NSApplicationDelegate {
             heard.stop()
             meter = nil
         }
-        if silence == nil, dialling == nil, let key { raise(key) }
+        if silence == nil, dialling == nil, let far { raise(far) }
         if silence != nil, dialling != nil { drop() }
         if silence == .asleep, ears == nil { ears = listenForName() }
         if silence != .asleep, let ears {
@@ -688,7 +714,7 @@ final class App: NSObject, NSApplicationDelegate {
         call.talking || call.speaking || call.order != nil || telling != nil || reading.dictating || stage.visible
     }
 
-    private func raise(_ key: String) {
+    private func raise(_ far: Far) {
         let audio = Audio()
         do {
             if options.tape.isEmpty {
@@ -704,7 +730,7 @@ final class App: NSObject, NSApplicationDelegate {
             return log("audio: \(error)")
         }
         self.audio = audio
-        dialling = Task { [weak self] in await self?.converse(key) }
+        dialling = Task { [weak self] in await self?.converse(far) }
     }
 
     private func drop() {
@@ -724,11 +750,11 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The line, dialled again whenever it closes: MOSS-Live keeps one an hour at most, and a cesium
     /// server goes away.
-    private func converse(_ key: String) async {
+    private func converse(_ far: Far) async {
         let write: @Sendable (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
         while !Task.isCancelled {
             // A far end that does not say what it heard has it made into words here.
-            let socket = Far(key).dial(words: Listener(), log: options.verbose ? write : nil)
+            let socket = far.dial(words: Listener(), log: options.verbose ? write : nil)
             self.socket = socket
             call = Call(knows: told.told, carried: owed)
             perform(call.dial())
@@ -774,7 +800,7 @@ final class App: NSObject, NSApplicationDelegate {
             // A refusal is said before there is a line, and would be said again to every redial.
             if let why = socket.refused, !opened {
                 refused = why
-                let name = Far(key).name
+                let name = far.name
                 switch why {
                 case .key:
                     log("\(name) does not take the key")
@@ -916,7 +942,7 @@ final class App: NSObject, NSApplicationDelegate {
         var line = Line()
         line.silence = call.open ? nil : silence ?? .dialling
         line.health = health
-        line.through = far?.name ?? Far.moss(key: "").name
+        line.through = kind.name
         (line.talking, line.heard, line.said) = (call.talking, call.heard, call.said)
         (line.turned, line.place) = (turned, setup.place)
         line.order = call.order.map { face($0, fate) } ?? ended
@@ -960,7 +986,7 @@ final class App: NSObject, NSApplicationDelegate {
         if voice != setup.voice { setup.voice = voice }
         if line.silence != setup.silence { setup.silence = line.silence }
         if health != setup.health { setup.health = health }
-        if line.through != setup.through { (setup.through, setup.metered) = (line.through, far?.paid ?? true) }
+        if line.through != setup.through { (setup.through, setup.metered) = (line.through, kind == .moss) }
         if setup.stage == .ready, line.talking, !setup.heard { setup.heard = true }
         if setup.stage == .ready, first != setup.first { setup.first = first }
     }
@@ -1202,30 +1228,44 @@ final class App: NSObject, NSApplicationDelegate {
             }
         case .key(let typed):
             setup.standing[.voice] = .asking
+            let (kind, site) = (self.kind, setup.far)
             Task {
-                let check = await App.trial(.moss, typed)
+                let check = await App.trial(site, typed)
                 switch check {
                 // A key whose account is out of credit is the right key: it is kept, and the
                 // notch says what it waits for.
                 case .answered, .spent:
                     do {
-                        try await Task.detached(operation: { try Mac.keep(typed) }).value
+                        try await Task.detached(operation: { try Mac.keep(typed, for: .init(kind)) }).value
+                        (setup.keys[site], setup.checks[site]) = (Far(kind, typed)?.shown, check)
+                        // Another was chosen meanwhile: what was kept is kept, and the voice is the other's.
+                        guard kind == self.kind else { break }
                         (key, refused) = (typed, nil)
                         setup.standing[.voice] = .met
-                        (setup.keys[.moss], setup.checks[.moss]) = (Far(typed).shown, check)
                         if setup.stage == .voice { setup.next() }
                     } catch {
                         setup.standing[.voice] = .refused("taco could not keep the key: \(error).")
                     }
-                case .refused(let why): setup.standing[.voice] = .refused(why)
-                case .trying: break
+                case .refused(let why) where kind == self.kind: setup.standing[.voice] = .refused(why)
+                case .refused, .trying: break
                 }
                 settle()
             }
+        case .far(let site):
+            // The line goes to the far end chosen: the one open is hung up, and it is dialled again.
+            guard let chosen = App.kind(site), chosen != kind else { return }
+            Mac.far = chosen
+            drop()
+            (kind, refused) = (chosen, nil)
+            key = Mac.key(.init(chosen))
+            setup.far = site
+            setup.standing[.voice] = far != nil ? .met : .unmet
+            settle()
         case .forget(let site):
-            Mac.forget(site == .moss ? .moss : .deepseek)
+            Mac.forget(App.kind(site).map { Mac.Service($0) } ?? .deepseek)
             (setup.keys[site], setup.checks[site]) = (nil, nil)
-            if site == .moss {
+            if let forgotten = App.kind(site) {
+                guard forgotten == kind else { return }
                 (key, refused) = (nil, nil)
                 setup.standing[.voice] = .unmet
                 settle()
@@ -1235,7 +1275,7 @@ final class App: NSObject, NSApplicationDelegate {
                 writeAhead()
             }
         case .test(let site):
-            guard let held = site == .moss ? key : penKey else { return }
+            guard let held = App.kind(site).map({ Mac.key(.init($0)) }) ?? penKey else { return }
             setup.checks[site] = .trying
             Task { setup.checks[site] = await App.trial(site, held) }
         case .claude(let on):

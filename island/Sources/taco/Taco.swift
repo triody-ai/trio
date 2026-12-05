@@ -135,8 +135,7 @@ enum Taco {
         default: microphone = "refused: System Settings, Privacy & Security, Microphone"
         }
         let key: String
-        if let kept = Mac.key() {
-            let far = Far(kept)
+        if let kept = Mac.key(.init(Mac.far)), let far = Far(Mac.far, kept) {
             switch await far.takes() {
             case .success?: key = "kept, and \(far.name) takes it"
             case .failure(.key)?: key = "kept, and \(far.name) does not take it"
@@ -144,7 +143,7 @@ enum Taco {
             case nil: key = "kept; \(far.name) could not be asked"
             }
         } else {
-            key = "none"
+            key = "none for \(Mac.far.name)"
         }
         let claude = Claude().map { "\($0.executable.path), \($0.connected() ? "with" : "without") taco's plugin" } ?? "none"
         let wake: String
@@ -157,7 +156,7 @@ enum Taco {
         let login = Mac.login.map { $0 ? "taco opens at login" : "taco does not open at login" } ?? "taco is not run as an app"
         let places = Claude().map { Places(folders: $0.folders()) }
         let projects = places.map { $0.folders.isEmpty ? "none Claude Code has worked in" : $0.folders.map($0.name).joined(separator: ", ") } ?? "none"
-        print("microphone   \(microphone)\nkey          \(key)\nClaude Code  \(claude)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
+        print("microphone   \(microphone)\nvoice        \(Mac.far.name)\nkey          \(key)\nClaude Code  \(claude)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
     }
 
     static func hand(_ task: String, to session: String?, in dir: String?, _ claude: Claude) throws {

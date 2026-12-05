@@ -1,8 +1,9 @@
 import Foundation
 
 /// Whoever is at the far end of a call: what it says comes out as it is said, and it is told what
-/// taco says and what the microphone hears.  MOSS-Live is one (`Moss`), a cesium server another
-/// (`Cesium`), and `Call` reads them the same way: each says what it does in `Heard`, and is told
+/// taco says and what the microphone hears.  MOSS-Live is one (`Moss`); a server of OpenAI's
+/// Realtime API, OpenAI's own or a cesium server, another (`Realtime`); and `Call` reads them the
+/// same way: each says what it does in `Heard`, and is told
 /// in `Say`, and what one has no word for it leaves unsaid.
 public protocol Party: AnyObject, Sendable {
     var heard: AsyncStream<Heard> { get }
@@ -24,33 +25,59 @@ public enum Refusal: Error, Sendable {
     case credit
 }
 
-/// The far end of taco's line, as it is kept: a MOSS-Live key, or the address of a cesium server
-/// (`http://host:8000`, `ws://…`), whichever was typed.
+/// The far end of taco's line, with what it is dialled by.
 public enum Far: Equatable, Sendable {
     case moss(key: String)
+    case openai(key: String)
     case cesium(URL)
 
-    public init(_ kept: String) {
-        let kept = kept.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: kept), let scheme = url.scheme?.lowercased(), ["http", "https", "ws", "wss"].contains(scheme), url.host != nil {
-            self = .cesium(url)
-        } else {
-            self = .moss(key: kept)
+    /// Which far end taco's voice goes through: one setting, a key or an address kept for each.
+    public enum Kind: String, CaseIterable, Sendable {
+        case moss, openai, cesium
+
+        /// What it is called where taco says where its voice comes from.
+        public var name: String {
+            switch self {
+            case .moss: "MOSS-Live"
+            case .openai: "OpenAI"
+            case .cesium: "cesium"
+            }
+        }
+
+        /// What is kept for it: a key, or a server's address.
+        public var asks: String {
+            self == .cesium ? "server address" : "API key"
         }
     }
 
-    /// What it is called where taco says where its voice comes from.
-    public var name: String {
-        switch self {
-        case .moss: "MOSS-Live"
-        case .cesium: "cesium"
+    /// The far end of a kind, by what was kept for it; nil where that is not one: an address is
+    /// `http://host:8000` or `ws://…`, typed with its host.
+    public init?(_ kind: Kind, _ kept: String) {
+        let kept = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !kept.isEmpty else { return nil }
+        switch kind {
+        case .moss: self = .moss(key: kept)
+        case .openai: self = .openai(key: kept)
+        case .cesium:
+            guard let url = URL(string: kept), let scheme = url.scheme?.lowercased(), ["http", "https", "ws", "wss"].contains(scheme), url.host != nil else { return nil }
+            self = .cesium(url)
         }
     }
+
+    public var kind: Kind {
+        switch self {
+        case .moss: .moss
+        case .openai: .openai
+        case .cesium: .cesium
+        }
+    }
+
+    public var name: String { kind.name }
 
     /// What of it the window shows: a key's last four characters, a server's place in full.
     public var shown: String {
         switch self {
-        case .moss(let key): "\u{2022}\u{2022}\u{2022}\u{2022}" + String(key.suffix(4))
+        case .moss(let key), .openai(let key): "\u{2022}\u{2022}\u{2022}\u{2022}" + String(key.suffix(4))
         case .cesium(let url): url.host.map { $0 + (url.port.map { ":\($0)" } ?? "") } ?? url.absoluteString
         }
     }
@@ -58,12 +85,13 @@ public enum Far: Equatable, Sendable {
     /// What is said where it could not be asked whether it takes the line.
     public var unreached: String {
         switch self {
-        case .moss: "MOSS-Live can\u{2019}t be reached. Check your connection, then try again."
-        case .cesium(let url): "Nothing answers at \(Far.cesium(url).shown). Check the server is running, then try again."
+        case .cesium: "Nothing answers at \(shown). Check the server is running, then try again."
+        default: "\(name) can\u{2019}t be reached. Check your connection, then try again."
         }
     }
 
-    /// Whether the line is paid for by the minute.
+    /// Whether taco counts what the line costs: MOSS-Live's, by the minute.  OpenAI bills what is
+    /// said by the token, which taco does not count; a cesium server is yours.
     public var paid: Bool {
         if case .moss = self { return true }
         return false
@@ -73,7 +101,8 @@ public enum Far: Equatable, Sendable {
     public func dial(words: (any Words)? = nil, log: (@Sendable (String) -> Void)? = nil) -> any Party {
         switch self {
         case .moss(let key): Moss(key: key, log: log)
-        case .cesium(let url): Cesium(url, words: words, log: log)
+        case .openai(let key): Realtime(.openai(key: key), words: words, log: log)
+        case .cesium(let url): Realtime(.cesium(url), words: words, log: log)
         }
     }
 
@@ -82,7 +111,8 @@ public enum Far: Equatable, Sendable {
     public func takes(within seconds: Double = 8) async -> Result<Void, Refusal>? {
         switch self {
         case .moss(let key): await Moss.takes(key, within: seconds)
-        case .cesium(let url): await Cesium.takes(url, within: seconds)
+        case .openai(let key): await Realtime.takes(.openai(key: key), within: seconds)
+        case .cesium(let url): await Realtime.takes(.cesium(url), within: seconds)
         }
     }
 }

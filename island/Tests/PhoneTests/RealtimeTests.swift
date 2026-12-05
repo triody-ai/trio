@@ -4,21 +4,27 @@ import Testing
 @testable import Phone
 
 private func event(_ object: [String: Any]) -> String {
-    Cesium.Wire.json(object)
+    Realtime.Wire.json(object)
 }
 
 private func object(_ text: String) -> [String: Any] {
     (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]) ?? [:]
 }
 
+private let cesium = Realtime.Server.cesium(URL(string: "http://gpu.local:8000")!)
+private let openai = Realtime.Server.openai(key: "sk-test")
+
 private let created = event([
     "type": "session.created",
-    "session": ["input_audio": ["rate": 16000, "frame": 1600], "output_audio": ["rate": 24000], "tools": [["name": "delegate"]]],
+    "session": [
+        "input_audio": ["rate": 16000, "frame": 1600], "output_audio": ["rate": 24000], "tools": [["name": "delegate"]],
+        "capabilities": ["auto_tool_reply_generation": true],
+    ],
 ])
 
 /// A line that is open: the server said what it is, and the call was picked up.
-private func open() -> Cesium.Wire {
-    var wire = Cesium.Wire()
+private func open() -> Realtime.Wire {
+    var wire = Realtime.Wire(cesium)
     _ = wire.take(created)
     _ = wire.say(.session(prompt: "", names: [], knows: ""))
     _ = wire.take(event(["type": "session.updated", "session": ["id": "7", "voice": "HT_ref_audio"]]))
@@ -31,7 +37,7 @@ private func sound(_ samples: Int) -> String {
 
 @Suite struct ReadingCesium {
     @Test func theLineOpensAsMossLiveDoes() {
-        var wire = Cesium.Wire()
+        var wire = Realtime.Wire(cesium)
         #expect(wire.take(created).0 == [.attached])
         let asked = wire.say(.session(prompt: "你叫 taco", names: ["taco"], knows: "项目表"))
         #expect(asked.count == 1 && object(asked[0])["type"] as? String == "session.update")
@@ -55,7 +61,7 @@ private func sound(_ samples: Int) -> String {
     }
 
     @Test func soundAtAnotherRateIsPlayedAtTacos() {
-        var wire = Cesium.Wire()
+        var wire = Realtime.Wire(cesium)
         _ = wire.take(event(["type": "session.created", "session": ["input_audio": ["rate": 24000, "frame": 1920], "output_audio": ["rate": 48000]]]))
         _ = wire.take(event(["type": "session.updated", "session": ["id": "1"]]))
         let heard = wire.take(sound(4800)).0
@@ -68,7 +74,7 @@ private func sound(_ samples: Int) -> String {
     }
 
     @Test func nothingIsSentBeforeTheCallIsPickedUp() {
-        var wire = Cesium.Wire()
+        var wire = Realtime.Wire(cesium)
         _ = wire.take(created)
         #expect(wire.send(Data(count: 640)) == nil)
         #expect(open().send(Data(count: 640)) != nil)
@@ -90,7 +96,8 @@ private func sound(_ samples: Int) -> String {
     @Test func whatIsAskedWhileAJobWaitsIsOneMoreLineOfIt() {
         var wire = open()
         func offer(_ id: String, _ task: String) -> [Heard] {
-            let call: [String: Any] = ["type": "function_call", "name": "delegate", "call_id": id, "arguments": #"{"task": "\#(task)"}"#]
+            let arguments = String(decoding: try! JSONSerialization.data(withJSONObject: ["task": task]), as: UTF8.self)
+            let call: [String: Any] = ["type": "function_call", "name": "delegate", "call_id": id, "arguments": arguments]
             return wire.take(event(["type": "response.output_item.done", "item": call])).0
         }
         _ = wire.words("帮我查一下南昌今天的天气。", said: true)
@@ -111,6 +118,7 @@ private func sound(_ samples: Int) -> String {
 
     @Test func whatCameOfAJobIsItsFunctionsOutput() {
         var wire = open()
+        // cesium's model speaks of it unasked: no response is asked for.
         let told = wire.say(.result(job: "call_7_1", "南昌今天多云。十八到二十四度。", done: true))
         #expect(told.count == 1)
         let item = object(told[0])["item"] as? [String: Any] ?? [:]
@@ -138,32 +146,116 @@ private func sound(_ samples: Int) -> String {
 
     @Test func whatTheModelIsNotToSpeakOfIsNotToldIt() {
         var wire = open()
-        for say in [Say.note(job: "j", "Claude Code 开始做了"), .know("项目表"), .cancel(job: "j"), .attach, .media, .microphone(true), .finished(Reply(run: .text("7"), turn: .number(1)))] {
+        for say in [Say.note(job: "j", "Claude Code 开始做了"), .know("项目表"), .cancel(job: "j"), .attach, .media, .microphone(true), .finished(Reply(run: .text("7"), turn: .number(1))),
+            .stopped(Reply(run: .text("7"), turn: .number(1)), milliseconds: 300),
+        ] {
             #expect(wire.say(say) == [], "\(say)")
         }
     }
 
     @Test func aResultIsCutAtItsSentences() {
-        #expect(Cesium.Wire.sentences("好了。全部通过！还有问题吗？") == ["好了。", "全部通过！", "还有问题吗？"])
-        #expect(Cesium.Wire.sentences("Done. 3.5 s faster\nOK") == ["Done.", " 3.5 s faster\n", "OK"])
+        #expect(Realtime.Wire.sentences("好了。全部通过！还有问题吗？") == ["好了。", "全部通过！", "还有问题吗？"])
+        #expect(Realtime.Wire.sentences("Done. 3.5 s faster\nOK") == ["Done.", " 3.5 s faster\n", "OK"])
     }
 }
 
 @Suite struct Dialling {
-    @Test func anAddressIsACesiumServerAndAnythingElseAMossLiveKey() {
-        #expect(Far("http://gpu.local:8000") == .cesium(URL(string: "http://gpu.local:8000")!))
-        #expect(Far("  wss://voice.example.com  ") == .cesium(URL(string: "wss://voice.example.com")!))
-        #expect(Far("sk-0123456789abcd") == .moss(key: "sk-0123456789abcd"))
-        #expect(Far("http:/nohost") == .moss(key: "http:/nohost"))
-        #expect(Far("sk-0123456789abcd").shown == "\u{2022}\u{2022}\u{2022}\u{2022}abcd")
-        #expect(Far("http://gpu.local:8000").shown == "gpu.local:8000")
-        #expect(Far("sk-1").paid && !Far("http://gpu.local:8000").paid)
+    @Test func aFarEndIsDialledByWhatWasKeptForIt() {
+        #expect(Far(.cesium, "http://gpu.local:8000") == .cesium(URL(string: "http://gpu.local:8000")!))
+        #expect(Far(.cesium, "  wss://voice.example.com  ") == .cesium(URL(string: "wss://voice.example.com")!))
+        #expect(Far(.cesium, "gpu.local:8000") == nil && Far(.cesium, "http:/nohost") == nil)
+        #expect(Far(.moss, "sk-0123456789abcd") == .moss(key: "sk-0123456789abcd"))
+        #expect(Far(.openai, "sk-proj-0123") == .openai(key: "sk-proj-0123"))
+        #expect(Far(.openai, "  ") == nil)
+        #expect(Far(.moss, "sk-0123456789abcd")?.shown == "\u{2022}\u{2022}\u{2022}\u{2022}abcd")
+        #expect(Far(.cesium, "http://gpu.local:8000")?.shown == "gpu.local:8000")
+        #expect(Far.moss(key: "k").paid && !Far.openai(key: "k").paid && !Far.cesium(URL(string: "http://h")!).paid)
     }
 
     @Test func aServersAddressIsItsRealtimeLine() {
-        #expect(Cesium.realtime(URL(string: "http://gpu.local:8000")!).absoluteString == "ws://gpu.local:8000/v1/realtime")
-        #expect(Cesium.realtime(URL(string: "https://voice.example.com/")!).absoluteString == "wss://voice.example.com/v1/realtime")
-        #expect(Cesium.realtime(URL(string: "ws://h:1/v1/realtime")!).absoluteString == "ws://h:1/v1/realtime")
+        #expect(Realtime.Server.cesium(URL(string: "http://gpu.local:8000")!).route.absoluteString == "ws://gpu.local:8000/v1/realtime")
+        #expect(Realtime.Server.cesium(URL(string: "https://voice.example.com/")!).route.absoluteString == "wss://voice.example.com/v1/realtime")
+        #expect(Realtime.Server.cesium(URL(string: "ws://h:1/v1/realtime")!).route.absoluteString == "ws://h:1/v1/realtime")
+        #expect(Realtime.Server.cesium(URL(string: "http://h:1")!).request.value(forHTTPHeaderField: "Authorization") == nil)
+        let request = openai.request
+        #expect(request.url?.absoluteString == "wss://api.openai.com/v1/realtime?model=gpt-realtime")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+    }
+}
+
+/// A line to OpenAI: the model is taco's, it says what it heard, and it is asked to answer.
+@Suite struct ReadingOpenAI {
+    private func open() -> Realtime.Wire {
+        var wire = Realtime.Wire(openai)
+        _ = wire.take(event(["type": "session.created", "session": ["id": "sess_1", "type": "realtime"]]))
+        _ = wire.say(.session(prompt: "你叫 taco", names: ["taco", "塔可"], knows: "项目表：cesium"))
+        _ = wire.take(event(["type": "session.updated", "session": ["id": "sess_1"]]))
+        return wire
+    }
+
+    @Test func theModelIsToldWhoItIsAndWhatItHandsOffBy() {
+        var wire = Realtime.Wire(openai)
+        #expect(wire.take(event(["type": "session.created", "session": ["id": "sess_1"]])).0 == [.attached])
+        let update = object(wire.say(.session(prompt: "你叫 taco", names: ["taco", "塔可"], knows: "项目表：cesium"))[0])
+        let session = update["session"] as? [String: Any] ?? [:]
+        let instructions = session["instructions"] as? String ?? ""
+        #expect(instructions.hasPrefix("你叫 taco") && instructions.contains("塔可") && instructions.hasSuffix("项目表：cesium"))
+        #expect(((session["tools"] as? [[String: Any]])?.first?["name"] as? String) == "delegate")
+        let audio = session["audio"] as? [String: Any] ?? [:]
+        #expect(((audio["input"] as? [String: Any])?["transcription"] as? [String: Any])?["model"] as? String == "gpt-4o-mini-transcribe")
+        // The microphone goes at 24 kHz.
+        _ = wire.take(event(["type": "session.updated", "session": ["id": "sess_1"]]))
+        #expect(Data(base64Encoded: object(wire.send(Data(count: 640)) ?? "")["audio"] as? String ?? "")?.count == 2 * 480)
+    }
+
+    @Test func whatYouSayIsWhatTheServerHeard() {
+        var wire = open()
+        #expect(wire.take(event(["type": "input_audio_buffer.speech_started"])).0 == [.speech])
+        #expect(wire.take(event(["type": "conversation.item.input_audio_transcription.delta", "delta": "帮我查"])).0 == [.hearing("帮我查")])
+        #expect(wire.take(event(["type": "conversation.item.input_audio_transcription.delta", "delta": "一下天气"])).0 == [.hearing("帮我查一下天气")])
+        #expect(wire.take(event(["type": "conversation.item.input_audio_transcription.completed", "transcript": "帮我查一下天气。"])).0 == [.transcript("帮我查一下天气。")])
+        #expect(wire.take(event(["type": "input_audio_buffer.speech_started"])).0 == [.speech])
+    }
+
+    @Test func speakingOverAReplyCutsItAndWhatWasHeardOfItIsKept() {
+        var wire = open()
+        let reply = Reply(run: .text("sess_1"), turn: .number(1))
+        _ = wire.take(event(["type": "response.output_audio.delta", "item_id": "item_9", "delta": Data(count: 4800).base64EncodedString()]))
+        #expect(wire.take(event(["type": "input_audio_buffer.speech_started"])).0 == [.speech, .cut(reply), .ended(reply)])
+        let truncate = object(wire.say(.stopped(reply, milliseconds: 640))[0])
+        #expect(truncate["type"] as? String == "conversation.item.truncate" && truncate["item_id"] as? String == "item_9" && truncate["audio_end_ms"] as? Int == 640)
+    }
+
+    @Test func eachJobItHandsOffIsTheWholeCard() {
+        var wire = open()
+        func offer(_ id: String, _ task: String) -> [Heard] {
+            let arguments = String(decoding: try! JSONSerialization.data(withJSONObject: ["task": task]), as: UTF8.self)
+            let call: [String: Any] = ["type": "function_call", "name": "delegate", "call_id": id, "arguments": arguments]
+            return wire.take(event(["type": "response.output_item.done", "item": call])).0
+        }
+        _ = wire.take(event(["type": "conversation.item.input_audio_transcription.completed", "transcript": "查一下南昌的天气。"]))
+        #expect(offer("c1", "项目：无\n查南昌今天的天气") == [.offered(job: "c1", objective: "项目：无\n查南昌今天的天气", said: ["查一下南昌的天气。"])])
+        _ = wire.take(event(["type": "conversation.item.input_audio_transcription.completed", "transcript": "再加上新加坡。"]))
+        #expect(offer("c2", "项目：无\n查南昌和新加坡今天的天气").first == .offered(job: "c2", objective: "项目：无\n查南昌和新加坡今天的天气", said: ["查一下南昌的天气。", "再加上新加坡。"]))
+    }
+
+    @Test func whatHappensToAJobIsToldAndWhatCameOfItAnswered() {
+        var wire = open()
+        let note = object(wire.say(.note(job: "c1", "Claude Code 开始做了"))[0])
+        #expect(note["type"] as? String == "conversation.item.create" && (note["item"] as? [String: Any])?["role"] as? String == "system")
+        #expect(wire.say(.know("项目表变了")).count == 1 && wire.say(.cancel(job: "c1")).count == 1)
+        let told = wire.say(.result(job: "c1", "南昌今天多云。", done: true))
+        #expect(told.count == 2 && object(told[1])["type"] as? String == "response.create")
+        #expect((object(told[0])["item"] as? [String: Any])?["call_id"] as? String == "c1")
+        // A job of an earlier line is no function of this one's: it is told as news.
+        let news = object(wire.say(.result(job: nil, "测试都过了。", done: true))[0])
+        #expect((news["item"] as? [String: Any])?["type"] as? String == "message")
+    }
+
+    @Test func aKeyItDoesNotTakeIsARefusal() {
+        var wire = open()
+        #expect(wire.take(event(["type": "error", "error": ["code": "invalid_api_key", "message": "bad key"]])).0 == [.refused("bad key")])
+        #expect(wire.refusal == .key)
     }
 }
 

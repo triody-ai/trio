@@ -15,7 +15,7 @@ public struct Front: View {
             if let stage = setup.stage {
                 Welcome(
                     setup: setup, stage: stage,
-                    page: Page(stage, standing: setup.standing, heard: setup.heard, first: setup.first, login: setup.login != nil, place: setup.place))
+                    page: Page(stage, standing: setup.standing, heard: setup.heard, first: setup.first, login: setup.login != nil, place: setup.place, far: setup.far))
                     .frame(width: Front.width)
             } else {
                 Home(setup: setup)
@@ -97,12 +97,24 @@ struct Welcome: View {
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
             if page.field {
-                SecureField("", text: $key, prompt: Text("MOSS-Live API key, or cesium address").foregroundStyle(Ink.wash3))
-                    .textFieldStyle(.plain).font(Ink.mono(13)).foregroundStyle(Ink.ink)
-                    .padding(.horizontal, 12).frame(height: 36)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.wash1.opacity(0.7)))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(page.trouble == nil ? Ink.wash2 : Ink.seal, lineWidth: 1))
-                    .padding(.top, 20)
+                Picker("", selection: Binding(get: { setup.far }, set: { [setup] to in MainActor.assumeIsolated { setup.wish(.far(to)) } })) {
+                    ForEach(Site.voices, id: \.self) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 280)
+                .padding(.top, 20)
+                Group {
+                    let prompt = Text("\(setup.far.name) \(setup.far.asks)").foregroundStyle(Ink.wash3)
+                    if setup.far == .cesium {
+                        TextField("", text: $key, prompt: prompt)
+                    } else {
+                        SecureField("", text: $key, prompt: prompt)
+                    }
+                }
+                .textFieldStyle(.plain).font(Ink.mono(13)).foregroundStyle(Ink.ink)
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.wash1.opacity(0.7)))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(page.trouble == nil ? Ink.wash2 : Ink.seal, lineWidth: 1))
+                .padding(.top, 12)
             }
             if let trouble = page.trouble {
                 Text(trouble).font(Ink.text(12)).foregroundStyle(Ink.seal).multilineTextAlignment(.center)

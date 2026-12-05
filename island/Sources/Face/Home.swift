@@ -169,7 +169,7 @@ private struct VoicePage: View, Settings {
                             Button(on ? "Turn Off" : setup.silence == .asleep ? "Wake" : "Turn On") { setup.wish(.turn(!on)) }
                                 .buttonStyle(Pill(filled: !on))
                             if setup.silence == .unpaid {
-                                Button("Top Up") { setup.wish(.site(.moss)) }.buttonStyle(Quiet())
+                                Button("Top Up") { setup.wish(.site(setup.far)) }.buttonStyle(Quiet())
                             }
                         }
                         .padding(.top, 18)
@@ -198,7 +198,15 @@ private struct VoicePage: View, Settings {
 
             Heading("Setup")
             VStack(spacing: 0) {
-                KeyRow(setup: setup, site: .moss)
+                // One setting: where the voice goes.  What is kept for each far end stays kept.
+                row("Voice", nil) {
+                    Picker("", selection: Binding(get: { setup.far }, set: { [setup] to in MainActor.assumeIsolated { setup.wish(.far(to)) } })) {
+                        ForEach(Site.voices, id: \.self) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                line
+                KeyRow(setup: setup, site: setup.far).id(setup.far)
                 line
                 row("Microphone", microphone.0, microphone.1) {
                     if setup.standing[.microphone] != .met {
@@ -249,7 +257,7 @@ private struct VoicePage: View, Settings {
     private var hint: String? {
         switch setup.silence {
         case .asleep: "Say \u{201C}taco taco\u{201D} to wake it."
-        case .unset: "Add a MOSS-Live key, or a cesium server\u{2019}s address, below."
+        case .unset: "Add \(setup.far == .cesium ? "a cesium server\u{2019}s address" : "an \(setup.far.name) key") below."
         case .deaf: "Allow the microphone below."
         case .barred: "Try another key below."
         case .unpaid: "Top up your \(setup.through) account, then turn it on."
@@ -623,11 +631,11 @@ private struct KeyRow: View, Settings {
                             .disabled(setup.checks[site] == .trying)
                         Button("Change") { changing = true }.buttonStyle(Key(filled: false))
                     }
-                default: Button("Get a Key") { setup.wish(.site(site)) }.buttonStyle(Quiet())
+                default: Button(site == .cesium ? "How to Serve One" : "Get a Key") { setup.wish(.site(site)) }.buttonStyle(Quiet())
                 }
             }
             if standing != .asking, standing != .met || changing {
-                KeyField(prompt: site == .moss ? "MOSS-Live API key, or cesium address" : "\(name) API key", key: $key) { setup.wish(site == .moss ? .key($0) : .pen($0)) }
+                KeyField(prompt: "\(name) \(site.asks)", key: $key) { setup.wish(voice ? .key($0) : .pen($0)) }
             }
         }
         .animation(.easeOut(duration: 0.18), value: changing)
@@ -637,8 +645,10 @@ private struct KeyRow: View, Settings {
         }
     }
 
-    private var name: String { site == .moss ? setup.through : "DeepSeek" }
-    private var standing: Standing { site == .moss ? setup.standing[.voice] ?? .unmet : setup.pen }
+    /// A far end of taco's voice, rather than the model that writes ahead.
+    private var voice: Bool { Site.voices.contains(site) }
+    private var name: String { site.name }
+    private var standing: Standing { voice ? setup.standing[.voice] ?? .unmet : setup.pen }
 
     private var said: (String?, Color) {
         switch standing {

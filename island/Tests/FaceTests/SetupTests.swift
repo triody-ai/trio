@@ -57,6 +57,10 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         #expect(page.main?.deed == .key)
         #expect(page.small?.contains("bills by the minute") == true)
         #expect(page.other.map(\.deed) == [.wish(.site(.moss))])
+        // What is typed, and where one is got, are the chosen far end's.
+        let served = Page(.voice, standing: unmet, far: .cesium)
+        #expect(served.words.contains("server address"))
+        #expect(served.other.map(\.label) == ["How to Serve One"] && served.other.map(\.deed) == [.wish(.site(.cesium))])
         #expect(Page(.voice, standing: unmet.merging([.voice: .refused("Not this one.")]) { $1 }).trouble == "Not this one.")
     }
 
