@@ -81,7 +81,9 @@ class TextEncoder(Stepper):
             outs = iter(self.step(given) if given else [])
             return [next(outs) if r.elements else [] for r in steps]
         prompts = [r.elements[-1][2][1][: self.text_len] for r in steps]
-        n = max(map(len, prompts))
+        # Every prompt is run at the full length, as the vendor's loop runs it: padded to the longest of the
+        # batch, a prompt's states in bf16 were 2.6% to 4% apart with what was encoded beside it.
+        n = self.text_len
         ids = torch.zeros(len(steps), n, dtype=torch.int64)
         mask = torch.zeros(len(steps), n, dtype=torch.int64)
         for i, p in enumerate(prompts):
