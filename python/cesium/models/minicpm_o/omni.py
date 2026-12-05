@@ -186,29 +186,13 @@ class Omni(Reader):
         return outs
 
     def _said(self, r, unit: Unit, token: int, turn_over: bool) -> tuple[list, bool]:
-        """The unit's text is whole: what the speech decoder reads of it, and whether its turn of speech ends
-        with it.  Of a unit that only listened it reads nothing; nor of one whose listener wanted no more of it;
-        nor of a task the backbone hands off (`Unit.spoken`).  A unit that was nothing but a task, in a turn of
-        speech, ends that turn: the decoder reads the vector that tells it to begin, says what is left of the
-        turn, and stops; and the unit that then ends the model's turn, with no word of its own, has nothing
-        left to close.  The last two are Realtime-Venus's `streaming_generate`."""
-        t = self.tokens
+        """The unit's text is whole: what the speech decoder reads of it (`Unit.gives`), and whether its turn of
+        speech ends with it."""
+        kept, closes = unit.gives(token, turn_over, self.tokens)
+        if kept is None:
+            return [], closes
         spoken = self.spoken[r.session]
-        if unit.hushed or (token == t.listen and not spoken):
-            unit.speaking &= not turn_over
-            return [], turn_over
-        kept, handed = unit.spoken(t)
-        if handed and not kept:
-            said = [self._write(torch.stack([self.begin]), r.emit)] if unit.speaking else []
-            if said or turn_over:
-                unit.flushed = bool(said) and not turn_over
-            unit.speaking = False
-            return said, bool(said) or turn_over
-        if turn_over and unit.flushed and all(token in t.special for token in unit.text):
-            unit.flushed = unit.speaking = False
-            return [], True
-        unit.flushed, unit.speaking = False, not turn_over
-        return [self._write(torch.stack([*(spoken[k] for k in kept), self.begin]), r.emit)], turn_over
+        return [self._write(torch.stack([*(spoken[k] for k in kept), self.begin]), r.emit)], closes
 
 
 def _rows(s: Sampling, rows: list[int]) -> Sampling:
