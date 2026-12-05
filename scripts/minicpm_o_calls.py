@@ -575,6 +575,9 @@ class Call:
         self.session: int | None = None
         self.refused: str | None = None
         self.next = 0  # the tenth of a second to give next
+        #: Tenths of silence given before its first, that its seconds end on the beats every call's do
+        #: (`calls.Mic`, as the server puts a call in step).
+        self.lead = 0
         self.events: list = []
         self.over = threading.Event()
         self.asks: list[Call] = []  # the branches its questions were answered on, the last maybe still open
@@ -660,18 +663,22 @@ def level(
             if c.refused or c.over.is_set() or c.next == total or c.start > at + 1e-9:
                 continue
             if c.session is None:
-                clock = Clock(start=t0 + c.start + UNIT + BEAT, rate=SLICES / UNIT, lead=a.lead)
+                # Its seconds on the beats every call's end on, as the server has them: silence before its first
+                # tenth, by the beat that tenth is given on, and given now.  A tenth is due a second after it is.
+                c.lead = math.ceil((c.start + BEAT) / BEAT - 1e-9) % SLICES
+                clock = Clock(start=t0 + c.start + UNIT + BEAT - c.lead * BEAT, rate=SLICES / UNIT, lead=a.lead)
                 try:
                     c.session = open_call(engine, p, omni, speech, prompt, c.on_event, clock=clock)
                 except Refused as e:
                     c.refused = str(e.args[0])
                     continue
+                given.append((c.session, "mic", [(("bytes", bytes(len(slices[0]))), 1)] * c.lead))
             branch = c.asks[-1] if c.asks and c.asks[-1].session is not None and not c.asks[-1].closed else None
             if branch is not None and c.next >= branch.until:
                 branch.closed = True
                 closing.append(branch.session)
                 branch = None
-            due = a.ask and c.next % SLICES == 0 and c.next + a.answer * SLICES < total
+            due = a.ask and (c.next + c.lead) % SLICES == 0 and c.next + a.answer * SLICES < total
             if due and at >= c.start + (len(c.asks) + 1) * a.ask and (not c.asks or c.asks[-1].closed):
                 first = c.start + (c.next + 1) * BEAT
                 clock = Clock(start=t0 + first + UNIT, rate=SLICES / UNIT, lead=a.lead)
@@ -712,7 +719,7 @@ def level(
                 engine.abort(b.session)
 
     t = omni.tokens
-    read, lags, steady, delays, spoke, codes_total, stops_total = [], [], [], [], 0, 0, 0
+    read, lags, steady, firsts, delays, spoke, codes_total, stops_total = [], [], [], [], [], 0, 0, 0
     stages: dict[str, list[float]] = {"text": [], "codes": [], "sound": []}
     lo, hi = calls[-1].start, calls[0].start + seconds
     for c in calls:
@@ -729,8 +736,10 @@ def level(
         sound = [(at, e.len) for at, e in c.events if e.kind == "output" and e.stream == "flow.pcm"]
         heard = codes if not a.wave else sound
         mine = []
+        # When the last tenth of each of its units was given: the silence before its first is the first unit's.
+        ended = [c.start + min((k + 1) * SLICES - c.lead, total) * BEAT for k in range(len(units))]
         for k, (at, _) in enumerate(units):
-            due = t0 + c.start + (k + 1) * UNIT
+            due = t0 + ended[k]
             if k in given:
                 # Its codes are whole when the decoder stopped; a unit still being spoken is not answered.
                 said, whole = at, stop_of.get(k, math.inf)
@@ -747,8 +756,10 @@ def level(
                         stages[stage].append(took)
             if at < math.inf:
                 mine.append(at - due)
+                if k == 0:  # a call's first answer, from when its first tenth was given
+                    firsts.append(at - t0 - c.start)
         lags += mine
-        steady += [lag for k, lag in enumerate(mine) if lo <= c.start + (k + 1) * UNIT <= hi]
+        steady += [lag for k, lag in enumerate(mine) if lo <= ended[k] <= hi]
         spoke += sum(k in given for k in range(len(units)))
         codes_total += len(codes)
         stops_total += len(stops)
@@ -777,7 +788,7 @@ def level(
             }
         )
     accepted = [c for c in calls if c.session is not None]
-    expected = seconds * len(accepted)
+    expected = sum(-(-(total + c.lead) // SLICES) for c in accepted)
     late = expected - len(lags) + sum(lag > UNIT for lag in lags)
     said = words(a, omni, [x for _, x in tokens_of(accepted[0].events, "omni.text")]) if accepted else ""
     dated = lambda v: sum(v["lateness"]["counts"])  # noqa: E731  positions the scheduler had a time for
@@ -854,6 +865,8 @@ def level(
         },
         "door": door,
         "lag_ms": quantiles(lags),
+        # A call's first unit answered, from when the call's first tenth was given: what a caller waits for first.
+        "first_ms": quantiles(firsts),
         "steady": {
             "window_s": [lo, hi],
             "units": len(steady),
