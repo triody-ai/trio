@@ -34,7 +34,13 @@ class Arena:
         self.chunk_bytes = chunk_bytes
         self.pool = pool
         self.base = core.base(pool)
-        self.buf = torch.empty(nbytes - nbytes % chunk_bytes, dtype=torch.uint8, device=device)
+        try:
+            self.buf = torch.empty(nbytes - nbytes % chunk_bytes, dtype=torch.uint8, device=device)
+        except RuntimeError as e:  # CUDA's out of memory among them: another process holds the device, or it is small
+            raise MemoryError(
+                f"{device} would not give an arena of {nbytes / (1 << 30):.1f} GiB ({str(e).splitlines()[0]}). "
+                "See what else holds the device, or give the arena less: --gpu-memory-utilization"
+            ) from None
         #: Every arena's classes: id -> (arena, page bytes); and by name.
         self.classes: dict[int, tuple[Arena, int]] = {} if classes is None else classes
         self.named: dict[str, int] = {} if named is None else named
