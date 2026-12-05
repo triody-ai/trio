@@ -35,6 +35,9 @@
 #   trio@realtime-venus-camera   the same, every call's camera on: a picture of the checkpoint's a second
 #   trio@realtime-venus-audio    Realtime-Venus-Audio, the same without the eye
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
+#   sglang-omni@venus Realtime-Venus-Omni on SGLang-Omni ae65c7c, which serves it as MiniCPM-o, as `half`
+#   vendor@realtime-venus<K>  K of Realtime-Venus's own model servers (its demo's, a call each, memory on) behind
+#                     one door (scripts/realtime_venus_vendor_line.py): the vendor's loop on one card
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
 # What runs is a commit, never a working tree: `submit` refuses a tree with changes to what a job runs, and
@@ -73,6 +76,7 @@ IMG=/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif
 OSDI=$S/osdi27 GATHER=$S/osdi27/gather
 CS_ENV=$OSDI/cs-venv VO_ENV=$OSDI/vo-venv
 SG_SRC=$S/src/sglang-omni SG_VENV=$S/venvs/sglang-omni
+RV_SRC=$S/rv-src/repo  # Realtime-Venus at e53ae8d: its demo's model server
 MINICPM=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 MOSHI=${MOSHI:-kyutai/moshiko-pytorch-bf16}
 
@@ -180,7 +184,28 @@ start() {
                 --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
                 --memory 0.9" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
-    sglang-omni@half)
+    vendor@realtime-venus*)  # K of the vendor's own model servers, a call each, behind one door
+        local k=${2#realtime-venus} ports=() v
+        k=${k:-4}
+        WIRE=cesium-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
+        for _ in $(seq 1 "$k"); do ports+=("$(port)"); done
+        setsid singularity exec -e --nv \
+            --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
+            --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs \
+            --env PYTHONPATH=$RV_SRC:$S/venvs/vendor-extra \
+            "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
+                cd $RV_SRC
+                for v in ${ports[*]}; do
+                    python -m demos.model.server --model-path $VENUS/Realtime-Venus-Omni --model-type omni --port \$v &
+                done
+                for v in ${ports[*]}; do
+                    until curl -sf http://127.0.0.1:\$v/healthz > /dev/null; do sleep 5; done
+                done
+                exec python $SNAP/scripts/realtime_venus_vendor_line.py --port $p ${ports[*]/#/--vendor }" > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    sglang-omni@half|sglang-omni@venus)
+        local weights=$MINICPM
+        [ "$2" = venus ] && weights=$VENUS/Realtime-Venus-Omni
         WIRE=sglang-omni CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         local kv=$((96 * 3200 * 147456)) perception=$((96 * 268435456))
         local flags="--thinker.engine.kv_cache_bytes $kv --perception.gpu_memory_fraction null --perception.total_reserve_bytes $perception"
@@ -195,7 +220,7 @@ start() {
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA) MASTER_PORT MASTER_ADDR
                 export LD_LIBRARY_PATH=$SG_VENV/ffmpeg-libs:$SG_VENV/lib/python3.12/site-packages/av.libs:\${LD_LIBRARY_PATH:-}
                 . $SG_VENV/bin/activate; cd $SG_SRC
-                exec python -m sglang_omni.cli serve --model-path $MINICPM --variant session --enable-realtime \
+                exec python -m sglang_omni.cli serve --model-path $weights --variant session --enable-realtime \
                 --max_sessions 96 $flags --port $p" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/v1/realtime/capabilities ;;
     *) say "no system $1@$2"; return 1 ;;
