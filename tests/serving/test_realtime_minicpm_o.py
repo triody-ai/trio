@@ -262,13 +262,13 @@ def test_a_result_the_call_tells_is_read_at_once(venus, monkeypatch):
         assert ws.receive_json()["type"] == "session.created"
         ws.send_json({"type": "session.update", "session": {}})
         assert ws.receive_json()["type"] == "session.updated"
-        for output in ("<delegate></delegate>  ", too_long):
-            ws.send_json(
-                {"type": "conversation.item.create", "item": {"type": "function_call_output", "output": output}}
-            )
+        for n, output in enumerate(("<delegate></delegate>  ", too_long)):
+            item = {"type": "function_call_output", "output": output}
+            ws.send_json({"type": "conversation.item.create", "event_id": f"told_{n}", "item": item})
             while (event := ws.receive_json())["type"] != "error":
                 pass
-            assert event["error"]["code"] == "invalid_event"
+            # Said of the event it refuses: a client that tells two results knows which was too long.
+            assert event["error"]["code"] == "invalid_event" and event["error"]["event_id"] == f"told_{n}"
         result = {"type": "function_call_output", "call_id": "call_1", "output": "It is sunny."}
         ws.send_json({"type": "conversation.item.create", "item": result})
         for _ in range(30):

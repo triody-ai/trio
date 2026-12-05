@@ -143,6 +143,7 @@ class Line:
         self.units = None
         self.results: deque[tuple[str, bytes]] = deque()
         self.since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
+        self.event: str | None = None  # the `event_id` of the client's event being done, which an error answers
         self.watching = asyncio.ensure_future(self.watch())
 
     async def greet(self) -> None:
@@ -176,13 +177,23 @@ class Line:
 
     async def read(self, text: str) -> bool:
         """One message of the client's, as the wire carried it.  Whether the line goes on (`take`)."""
+        self.event = None
         try:
             msg = json.loads(text)
             kind = msg["type"]
         except (ValueError, TypeError, KeyError):
-            await _say(self.wire, _error("invalid_event", "a message is a JSON object with a type"))
+            await self.refuse("invalid_event", "a message is a JSON object with a type")
             return True
+        self.event = msg.get("event_id")
         return await self.take(kind, msg)
+
+    async def refuse(self, code: str, why: str) -> None:
+        """What the client sent is not done, and it is told why while the call goes on: with the `event_id` it gave
+        the event, as OpenAI's Realtime API answers one, so that a client knows which of its events it was."""
+        error = _error(code, why)
+        if self.event is not None:
+            error["error"]["event_id"] = self.event
+        await _say(self.wire, error)
 
     async def take(self, kind: str, msg: dict) -> bool:
         """One message of the client's, done.  Whether the line goes on: it does not past a call it could not
@@ -204,11 +215,11 @@ class Line:
             await self.tell(msg)
         elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
             if kind == "input_image_buffer.append" and on_a_call:
-                await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))
+                await self.refuse("not_supported", "this model does not see: it is sent audio alone")
             # Otherwise audio, or a frame, to no call: what a client was still sending as its call ended.
         else:
             why = NOT_DONE.get(kind, f"{kind} is not an event this model takes")
-            await _say(self.wire, _error("not_supported", why))
+            await self.refuse("not_supported", why)
         return True
 
     async def begin(self, said: dict) -> bool:
@@ -219,7 +230,7 @@ class Line:
         try:
             told = duplex.open(voice, said.get("instructions", ""))
         except ValueError as err:
-            await _say(self.wire, _error("invalid_event", str(err)))
+            await self.refuse("invalid_event", str(err))
             return True
         # The model says what each of its steppers is told; the pipeline, which node is which stepper's.
         nodes = self.served.duplex_pipeline.nodes
@@ -282,7 +293,7 @@ class Line:
             self.mic.shown = await asyncio.get_running_loop().run_in_executor(None, self.duplex.frame, image)
         except Exception:  # noqa: BLE001  (whatever an image decoder says of what is no image)
             why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
-            await _say(self.wire, _error("invalid_event", why))
+            await self.refuse("invalid_event", why)
 
     async def tell(self, msg: dict) -> None:
         """What a call tells the model: the result of a task it handed off, as an event says a function call's
@@ -291,11 +302,11 @@ class Line:
         item = msg.get("item") or {}
         if item.get("type") != "function_call_output" or not isinstance(item.get("output"), str):
             why = "conversation.item.create carries a function_call_output: the result of a task, as output"
-            return await _say(self.wire, _error("invalid_event", why))
+            return await self.refuse("invalid_event", why)
         try:
             told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, item["output"])
         except ValueError as err:
-            return await _say(self.wire, _error("invalid_event", str(err)))
+            return await self.refuse("invalid_event", str(err))
         self.results.append((str(item.get("call_id", "")), told))
         self.tell_now()
 
@@ -318,7 +329,7 @@ class Line:
         try:
             pcm = base64.b64decode(msg["audio"])
         except (KeyError, TypeError, ValueError):
-            await _say(self.wire, _error("invalid_event", "input_audio_buffer.append carries audio: PCM16 in base64"))
+            await self.refuse("invalid_event", "input_audio_buffer.append carries audio: PCM16 in base64")
             return
         self.heard(pcm)
 

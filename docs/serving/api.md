@@ -450,7 +450,10 @@ the same line may open another with another `session.update`.
 ```
 
 `code` says which in a word, and `retryable` whether the same call is
-worth making again: here, a little later, or at another server.
+worth making again: here, a little later, or at another server. An error
+that answers an event the client gave an `event_id` carries it back, as
+OpenAI's Realtime API does, so that a client knows which of its events
+was not done.
 
 | `code` | `retryable` | | The call |
 |---|---|---|---|
