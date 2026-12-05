@@ -58,8 +58,10 @@ def hopper(device: torch.device) -> bool:
 
 @register("full_attention", hopper)
 def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    o = fa3().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
-    return (o[0] if isinstance(o, tuple) else o)[0]
+    one = q.dim() == 3
+    o = fa3().flash_attn_func(*(x.contiguous()[None] if one else x.contiguous() for x in (q, k, v)))
+    o = o[0] if isinstance(o, tuple) else o
+    return o[0] if one else o
 
 
 @register("window_attention", hopper)
@@ -90,5 +92,7 @@ def blackwell(device: torch.device) -> bool:
 
 @register("full_attention", blackwell)
 def full_attention_fa4(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    o = fa4().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
-    return (o[0] if isinstance(o, tuple) else o)[0]
+    one = q.dim() == 3
+    o = fa4().flash_attn_func(*(x.contiguous()[None] if one else x.contiguous() for x in (q, k, v)))
+    o = o[0] if isinstance(o, tuple) else o
+    return o[0] if one else o

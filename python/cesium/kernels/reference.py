@@ -21,11 +21,13 @@ SDPA = [SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION, SDPBackend.EFFIC
 
 @register("full_attention", always)
 def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Every query over every key, no mask: q, k, v [S, H, D] -> [S, H, D]."""
-    # Four dimensions, [1, H, S, D]: with three the fused kernels refuse, and the math one would need S x S scores.
-    q, k, v = (x.transpose(0, 1)[None] for x in (q, k, v))
+    """Every query over every key, no mask: q, k, v [S, H, D] -> [S, H, D], or a batch of them [B, S, H, D]."""
+    # Four dimensions, [B, H, S, D]: with three the fused kernels refuse, and the math one would need S x S scores.
+    one = q.dim() == 3
+    q, k, v = ((x[None] if one else x).transpose(1, 2) for x in (q, k, v))
     with sdpa_kernel(SDPA, set_priority=True):
-        return F.scaled_dot_product_attention(q, k, v)[0].transpose(0, 1)
+        o = F.scaled_dot_product_attention(q, k, v).transpose(1, 2)
+    return o[0] if one else o
 
 
 @register("window_attention", always)

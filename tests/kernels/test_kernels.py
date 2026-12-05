@@ -257,6 +257,17 @@ def test_full_attention_on_hopper_matches_reference(rows):
 
 
 @pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+def test_full_attention_of_a_batch_on_hopper_matches_reference():
+    """Two blocks of a video's 4680 queries, each over its own prompt's 512 keys: Self-Forcing's cross-attention."""
+    from cesium.kernels import flash
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    q = torch.randn(2, 4680, 12, 128, device="cuda", dtype=torch.bfloat16, generator=g)
+    k, v = (torch.randn(2, 512, 12, 128, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
 @pytest.mark.parametrize("starts", [(0,), (28080, 0), (18720, 32760 - 4680, 9360)])
 def test_window_attention_on_hopper_matches_reference(starts):
     """A block of 4680 queries a row over a window of seven blocks' keys, as Self-Forcing lays them: a row's keys

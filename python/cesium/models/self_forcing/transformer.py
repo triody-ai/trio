@@ -291,6 +291,7 @@ class Generator(Stepper):
         self.text = None  # the encoder's pages, viewed at the first step: their class is the prompt's
         self.attend = select("window_attention", b.device)
         self.gather = select("gather_pages", b.device)
+        self.cross = select("full_attention", b.device)
         self.modulated = select("modulated_layer_norm", b.device)
         self.normed = select("normed_rows", b.device)
         self.gated = select("gated_add", b.device)
@@ -368,8 +369,8 @@ class Generator(Stepper):
             y = layer_norm(h, c.eps, w[b + "norm3.weight"], w[b + "norm3.bias"])
             self.normed(F.linear(y, w[a + "q.weight"], w[a + "q.bias"]), w[a + "norm_q.weight"], c.eps, None, q, rows)
             k, v = text[i]
-            y = F.scaled_dot_product_attention(q.view(N, T, H, D).transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
-            h += F.linear(y.transpose(1, 2).reshape(N * T, d), w[a + "o.weight"], w[a + "o.bias"])
+            y = self.cross(q.view(N, T, H, D), k, v)
+            h += F.linear(y.reshape(N * T, d), w[a + "o.weight"], w[a + "o.bias"])
             y = self.modulated(h, c.eps, m[3], m[4], which)
             y = F.gelu(F.linear(y, w[b + "ffn.0.weight"], w[b + "ffn.0.bias"]), approximate="tanh")
             self.gated(h, F.linear(y, w[b + "ffn.2.weight"], w[b + "ffn.2.bias"]), m[5], which)
