@@ -130,8 +130,8 @@ own past does.
   block after the first is made as late as it can be and still play on
   time: the scheduler holds it while the prompt can still change, so it is
   made of the newest prompt there is when it has to start, and its frames
-  reach the player 0.36 s before they play at the median (0.87 s at
-  most). A block already started is made of the prompt before. Until the
+  reach the player about half a second before they play at the median
+  (0.94 s at most, over three thirty-second videos). A block already started is made of the prompt before. Until the
   scheduler has measured what it misses a block by (sixteen blocks of a
   server's first video), it holds none, and the blocks run ahead.
 - **Prompts given faster than blocks are made are each encoded**, in
