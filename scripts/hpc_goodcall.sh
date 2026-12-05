@@ -299,7 +299,7 @@ drive() {  # system config load seed: one run
 }
 
 check() {  # load: the caller against a fake server of 20 ms, its calls short, at the plan's largest load
-    local p d=$RAW/caller-check/$JOB-$WIRE-$1
+    local p d=$RAW/caller-check/$JOB-$WIRE-$1-$(date +%s)  # a pool's worker is one PBS job for many runs
     p=$(port)
     mkdir -p "$RAW/caller-check"
     "$CALLER" -m trio_engine.bench.fake --wire "$WIRE" --port "$p" --delay-ms 20 > /dev/null 2>&1 &
@@ -319,7 +319,7 @@ inn = [c for c in r["calls"] if c["in"]]
 p50 = sorted(c["p50"] for c in inn)
 ok = r["caller"]["ok"] and r["missing"] == 0 and inn and all(c["whole"] for c in inn) and 0.019 <= p50[len(p50) // 2] <= 0.024
 print(f"caller check: {len(inn)} calls, peak {r['meta']['peak']}, median p50 {1e3 * p50[len(p50) // 2]:.1f} ms of 20, "
-      f"caller p99 {r['caller']['p99_ms']} ms, loop p99 {r['caller']['loop_p99_ms']} ms: {'ok' if ok else 'FAILED'}")
+      f"caller p99 {r['caller']['p99_ms']} ms, p99.9 {r['caller']['p999_ms']} ms, loop p99 {r['caller']['loop_p99_ms']} ms: {'ok' if ok else 'FAILED'}")
 sys.exit(0 if ok else 1)
 PY
 }
@@ -336,7 +336,13 @@ for server in "${servers[@]}"; do
     [ -n "${SHORT:-}" ] && WARM=20 MEDIAN=15 LONGEST=40  # a smoke test: the same path, minutes not hours
     top=$(tr - '\n' <<< "$loads" | sort -n | tail -1)
     [ "$top" -gt 0 ] || top=8
-    if ! out=$(check "$top" 2>&1); then say "$out"; say "the caller does not keep time here: no runs"; stop; exit 3; fi
+    # The node is shared, and its neighbours can hold the caller up for a while: each run is read only if its
+    # caller kept time, so a check that failed is asked again before the node is given up.
+    for attempt in 1 2 3; do
+        out=$(check "$top" 2>&1) && break
+        say "$out"
+    done
+    [[ $out == *": ok" ]] || { say "the caller does not keep time here: no runs"; stop; exit 3; }
     say "$out"
     # Warm-up, unread: every kernel compiled, and a door's cost model fitted to a load like the ones to come.
     "$CALLER" -m trio_engine.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
