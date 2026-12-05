@@ -1,0 +1,129 @@
+# Self-Forcing
+
+[Self-Forcing](https://github.com/guandeh17/Self-Forcing) is Wan2.1-T2V-1.3B
+distilled to make a video three latent frames at a time, each block in
+four denoising steps over the keys and values of the blocks before it. A
+video can be watched while it is made, and its prompt changed while it
+plays. In cesium a block is a step of an autoregressive node, its keys
+and values a page, and the video's frames a stream on a clock: every
+block is due when it plays, 0.75 s apart at 16 fps.
+
+What that gives a server:
+
+- **A video's first frames come 0.6 s after it is asked for**, and it
+  never stalls: the scheduler runs the block due soonest first, across every
+  video.
+- **Videos are batched** where the card has room: the blocks of several
+  videos due at the same time are one step of the generator, side by side.
+- **A video the card cannot keep on time is refused** (503, `late`)
+  rather than slowing every video that is playing.
+- **A new prompt steers the blocks after it**: the encoder makes a page of it,
+  and the generator conditions each block on the newest page there is.
+- **Memory a video holds is bounded**: the model attends over seven
+  blocks, so a video keeps seven pages of keys and values however long
+  it plays; the oldest is let go as the next is made.
+
+## What you need
+
+- **A GPU.** One H200 keeps one video at 16 fps, 832×480: its blocks
+  reach the viewer 758 ms apart at p99, for the 750 ms each plays, and over
+  thirty seconds every frame came at least 1.4 s before it played (`cesium bench self-forcing`, three runs). A second video is
+  refused; the recipe (`cesium/cookbook/self-forcing/h200.toml`) sets
+  one. Smaller cards were not measured.
+- **The `self-forcing` extra:**
+
+    ```bash
+    pip install 'cesium-engine[self-forcing]'
+    ```
+
+- The weights of
+  [`gdhe17/Self-Forcing`](https://huggingface.co/gdhe17/Self-Forcing)
+  (the generator, 5.7 GB) and of
+  [`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers)
+  (its text encoder, umT5-XXL, and its VAE), downloaded on first use.
+
+## Serve it
+
+```bash
+cesium serve gdhe17/Self-Forcing
+```
+
+The server makes one video to time a block before it says it is up: a
+video starts playing that long after it is asked for, and a block's
+period more, for whatever round of other videos is under way.
+
+## Use it
+
+**With curl.** Ask for the video, then read its mp4, which plays as it is
+made:
+
+```bash
+curl http://localhost:8000/v1/videos -H 'Content-Type: application/json' \
+  -d '{"prompt": "A lighthouse at dusk, waves below.", "seconds": 10}'
+# {"id": "5f0c...", "object": "video", "status": "queued", "progress": 0, "size": "832x480", ...}
+
+curl http://localhost:8000/v1/videos/5f0c.../content -o lighthouse.mp4
+```
+
+While it plays, change what it shows:
+
+```bash
+curl http://localhost:8000/v1/videos/5f0c.../prompt -H 'Content-Type: application/json' \
+  -d '{"prompt": "A lighthouse at night, in a storm."}'
+```
+
+**In a player.** The mp4 is fragmented a frame at a time, so a player
+opened on the content URL starts with the first block:
+
+```bash
+ffplay http://localhost:8000/v1/videos/5f0c.../content
+```
+
+## Request parameters
+
+Those of [`POST /v1/videos`](../serving/api.md#post-v1videos), and
+[a prompt as it plays](../serving/api.md#self-forcing). What that page
+leaves unsaid:
+
+| Field | |
+|---|---|
+| `seconds` | As long as asked. The model was trained on five, and holds its window of seven blocks after that. |
+| `size` | The model's own, 832×480. |
+| `seed` | The noise of every block is a function of the seed, the block and the step, so a seed makes one video, alone or beside others. |
+
+## How it was checked
+
+Each stepper is held to diffusers or transformers on tiny random models,
+token for token in float32 (`tests/models/test_self_forcing.py`): the
+generator against Wan's transformer run over the whole video under the
+mask the vendor's loop amounts to, past its window and across a change
+of prompt; the decoder against the VAE's decode of the whole video. On
+the real weights, `scripts/self_forcing_vendor.py` runs cesium and the
+vendor's `CausalInferencePipeline` from the same noise and says how far
+apart they are, a block at a time. In bf16 they are as far apart as the
+vendor is from itself with another attention kernel (FlashAttention-3
+against SDPA): the first block's latents 4.6% and 3.7% apart over two
+prompts, where the vendor's two kernels are 5.6% and 5.0% apart, and
+each block after within the vendor's spread. In float32 with TF32 off, at
+160×96, the first block agrees to 1e-4 (70 dB of PSNR in its frames); the
+blocks after it drift from that as any difference in a video made from its
+own past does.
+
+## Limits
+
+- **One video an H200.** A block at a full window is 0.47 s of the
+  generator and 0.29 s of the decoder running beside it, 0.74 s a block for
+  0.75 s of video. Two videos batched are 0.92 s of the generator a block:
+  its attention is FlashAttention-3 near the card's peak, so a batch saves
+  nothing over the two one after the other. The vendor's own loop on the
+  same card makes a block at a full window in 0.52 s and decodes it in
+  0.25 s, one after the other: 0.77 s a block, slower than it plays.
+- **A prompt steers the third block from now.** The generator makes a
+  block while the decoder decodes the one before, so it stays up to two
+  blocks ahead of what plays, and a block it has made plays as it was
+  made.
+- **Prompts given faster than blocks are made are each encoded**, in
+  turn, and each steers a block: the encoder does not skip to the newest.
+- **The decoder's causal state is outside the arena**, a slot a video
+  (`--sessions`), and its blocks are decoded a video at a time.
+- **One size**: 832×480 at 16 fps, what the model was distilled at.

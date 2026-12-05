@@ -51,6 +51,7 @@ nav:
       - Orpheus, speech: cookbook/orpheus.md
       - DiT, images: cookbook/dit.md
       - MiniMax-H3, video: cookbook/h3.md
+      - Self-Forcing, live video: cookbook/self-forcing.md
   - Design:
       - Design: DESIGN.md
       - Naming: NAMING.md

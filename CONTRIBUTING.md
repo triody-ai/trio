@@ -50,7 +50,7 @@ reaches only the rows below it.
 | `catalog` | what is served: a row a pipeline, and what each row makes of a checkpoint | `catalog.py`, `assembly.py` | structures, models, engine | `tests/serving/test_catalog.py` |
 | `readings` | what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept | `bench/`, `bench/journals/` | core, structures, engine | `tests/bench/` |
 | `serving` | the servers: the front every one has, the API, calls and their wires.  It needs no model | `front.py`, `server.py`, `api.py`, `calls.py`, `rtc.py` | structures, engine, catalog, readings | `tests/serving/` |
-| `videos` | the MiniMax-H3 server, on the same front | `videos.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py` |
+| `videos` | the video servers, MiniMax-H3's and Self-Forcing's, on the same front | `videos.py`, `live.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py`, `tests/serving/test_live.py` |
 | `bench` | `cesium bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
 | `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |
 | `playground` | the pages for a browser, a program of its own | `playground/` | serving | `tests/programs/test_playground.py` |
