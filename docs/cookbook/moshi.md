@@ -70,6 +70,29 @@ have not been said yet, so kyutai's server sends nothing for it. cesium
 sends a frame of silence there, so that every frame of microphone still has
 its frame of voice back.
 
+## How it does
+
+On one H200, calls coming and going at random (Poisson arrivals, a call's
+length log-normal with a median of 45 s), every call sending 20 ms of
+microphone a packet, against kyutai's own server (`python -m moshi.server`)
+on the same card. Latency is from the packet that completes a frame to its
+frame of voice back, a call's p99, the median over calls:
+
+| Calls on the line | 1 | 16 | 32 | 48 | 64 | 72 |
+|---|---|---|---|---|---|---|
+| cesium, ms | 35 | 37 | 42 | 50 | 56 | 56 |
+| kyutai's server, ms | 20 | one call at a time | | | | |
+
+- kyutai's server answers one call 15 ms sooner, and takes no second
+  call while it has one.
+- cesium keeps 99 % of calls good, each call's p99 within 70 ms (kyutai's
+  floor and 50 ms), up to 65.6 calls on the line on average. At 72 its
+  door refuses 5 % of calls, the ones it has no memory for; every call it
+  lets in is whole.
+
+Every run is in
+[bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall).
+
 ## Limits
 
 - The model's text and codes agree with kyutai's own loop

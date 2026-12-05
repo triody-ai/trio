@@ -6,7 +6,9 @@
 Moshi as a call on `/v1/realtime`, on the model code that serves
 PersonaPlex: what differs between the two checkpoints is read from the
 checkpoint. A Moshi call says nothing of who it is; one that does is
-refused, and a line says which a model takes (`instructions`).
+refused, and a line says which a model takes (`instructions`). On an
+H200 under random arrivals a call's p99 is 35 ms alone and 56 ms at 64
+calls; kyutai's own server answers one call in 20 ms and takes no other.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
