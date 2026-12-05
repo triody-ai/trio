@@ -98,6 +98,11 @@ two servers compared keep the same window. MiniCPM-o says when each
 second of the microphone is answered (`trio.unit.done`), as SGLang-Omni
 says `sglang.unit.done`. A server prints every thread's stack to its log
 on `SIGUSR1`.
+two servers compared keep the same window. MiniCPM-o says when each second
+once, in order. A client is told where a node heard the stretch it was in
+was cut (`Cut`), and what the node made for that stretch in a step already
+under way is dropped. A server prints every thread's stack to its log on
+`SIGUSR1`.
 
 `python -m trio_engine.bench.caller` drives any of the realtime servers (trio,
 vLLM-Omni, SGLang-Omni) with calls that come and go at random, 20 ms of

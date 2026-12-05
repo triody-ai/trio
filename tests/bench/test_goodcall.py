@@ -128,6 +128,35 @@ def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is
     assert read("audio", b"") == []
 
 
+def test_a_unit_cut_short_is_answered_where_the_backbone_heard_the_cut():
+    """The caller wants no more of what the model is saying.  Unit 1 was given the speech decoder by a step
+    that was out when the cut came, and its sound is dropped with the turn: it is answered where the backbone
+    heard the cut.  The next unit is the one the backbone stops with, and gives the decoder nothing.  Cut in the
+    middle of a unit, the backbone says the rest of it to no one: answered with its `<unit>`."""
+    from trio_engine.models.minicpm_o.call import Duplex
+    from trio_engine.models.minicpm_o.layout import Tokens
+
+    t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
+               chunk_tts_eos=9, turn_eos=10)  # fmt: skip
+    duplex = object.__new__(Duplex)
+    duplex.omni = types.SimpleNamespace(tokens=t)
+    read = duplex.units()
+    assert read("text", [6, 42, 8, 2, 1], 0) == []  # unit 0 spoken
+    assert read("audio", b"") == [0]
+    assert read("text", [6, 44, 8], 5) == []  # unit 1 spoken, by the step that was out
+    assert read("cut", pos=8) == []
+    assert read("text", [2, 1], 8) == [1]  # its sound is not coming
+    assert read("text", [10, 5, 2, 1], 10) == [2]  # the unit it stops with: `<|turn_eos|>`, and it listens
+    assert read("audio", b"") == []
+
+    read = duplex.units()
+    assert read("text", [6, 42, 43], 0) == []
+    assert read("cut", pos=3) == []
+    assert read("text", [44, 8, 2, 1], 3) == [0]  # what was left of unit 0 was said to no one
+    assert read("text", [10, 5, 2, 1], 7) == [1]
+    assert read("audio", b"") == []
+
+
 def a_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

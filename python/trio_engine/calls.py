@@ -566,6 +566,10 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
                     kind = "audio" if e.stream == audio else "text" if e.stream == text else None
                     for k in units(kind, e.data) if kind else ():
                         await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
+                if units is not None and e.stream in (audio, text):
+                    for k in units("audio" if e.stream == audio else "text", e.data, e.pos):
+            elif e.kind == "cut" and units is not None and e.stream == text:
+                units("cut", pos=e.pos)
             elif e.kind == "failed":
                 await wire.send_text(json.dumps(_error("failed", e.reason)))
                 await wire.send_text(json.dumps({"type": "response.done"}))

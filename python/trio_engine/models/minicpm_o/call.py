@@ -141,31 +141,47 @@ class Duplex:
         return see.frame(pixels, eye.scale, eye.patch)
 
     def units(self):
-        """A call's reader of which seconds it has answered: given each output (its text's tokens, or a unit's
-        sound), the units answered by it.  A unit is closed by the backbone's `<unit>`; one the speech decoder
-        was given nothing of (`Unit.gives`, which the backbone asks too) is answered then, and one it speaks
-        when its second of sound is handed over: the flow hands over one for every unit spoken (`Wave.step`),
-        in order.  This is how scripts/minicpm_o_calls.py reads a unit's answer in process."""
+        """A call's reader of which seconds it has answered: given each event of its text (its tokens from
+        position `pos`, or where the backbone heard it was cut, `cut`) or of its sound (a unit's, `audio`), the
+        units answered by it.  The reader says of each unit what the backbone said of it, by the backbone's own
+        rule (`Unit`): a unit the speech decoder was given nothing of is answered with its `<unit>`, and one it
+        was given something of when the flow hands its second of sound over (`Wave.step`, one a unit, in
+        order).  A cut is told the backbone with its next step (`step.cut`), and the reader learns at which of
+        its tokens (`Cut`): from there on it says what the backbone says knowing it, and what it gave the speech
+        decoder before it knew is dropped with the stretch that was cut, its sound not to come."""
         from collections import deque
 
         t = self.omni.tokens
-        unit, gave = Unit(), [False]
+        unit = Unit()
         spoken: deque[int] = deque()
-        closed = [0]
+        now = {"unit": 0, "gave": False, "fresh": True, "cut": None}
 
-        def read(kind: str, data) -> list[int]:
+        def read(kind: str, data=None, pos: int = 0) -> list[int]:
             if kind == "audio":
                 return [spoken.popleft()] if spoken else []
-            done = []
-            for token in data:
+            if kind == "cut":
+                now["cut"] = pos
+                return []
+            done: list[int] = []
+            for i, token in enumerate(data):
+                if now["cut"] is not None and pos + i >= now["cut"]:
+                    done += spoken
+                    spoken.clear()
+                    unit.stop()
+                    now["cut"] = None
                 if token == t.unit:
-                    k, closed[0] = closed[0], closed[0] + 1
-                    (spoken if gave[0] else done).append(k)
-                    unit.begin()
+                    if not now["gave"]:
+                        done.append(now["unit"])
+                    now["unit"] += 1
+                    now["gave"], now["fresh"] = False, True
                     continue
+                if now["fresh"]:  # the step that reads the next second begins its unit, after any cut it is told
+                    unit.begin()
+                    now["fresh"] = False
                 over, turn_over = unit.say(token, t)
-                if over:
-                    gave[0] = unit.gives(token, turn_over, t)[0] is not None
+                if over and unit.gives(token, turn_over, t)[0] is not None:
+                    now["gave"] = True
+                    spoken.append(now["unit"])
             return done
 
         return read

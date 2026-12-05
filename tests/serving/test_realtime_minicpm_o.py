@@ -169,6 +169,34 @@ def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
     assert 1 <= len(seen) <= 3 and set(seen) == {1}
 
 
+@pytest.mark.parametrize("model", ["calls", "venus"])
+def test_a_call_asked_to_stop_has_every_second_answered_once(model, request):
+    """The caller asks the model to stop while it speaks, and the call goes on.  What the speech decoder had of
+    the turn is dropped, and the backbone says the rest of its unit to no one: the line counts by what the
+    backbone did (`trio.unit.done`), so every second of the call is answered once, in order, none waiting
+    on sound that is not coming."""
+    client, _ = request.getfixturevalue(model)
+    voice = (np.random.default_rng(2).standard_normal(100 * line.SLICE) * 3000).astype(np.int16).reshape(100, -1)
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        for k, pcm in enumerate(voice):
+            if k in (30, 60):
+                ws.send_json({"type": "response.cancel"})
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm.tobytes()).decode()})
+            time.sleep(line.SLICE / line.HEARD)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        answered, cancelled = [], 0
+        while (event := ws.receive_json())["type"] != "response.done":
+            assert event["type"] != "error", event
+            cancelled += event["type"] == "response.cancelled"
+            if event["type"] == "trio.unit.done":
+                answered.append(event["unit"])
+    assert cancelled == 2
+    assert answered == list(range(len(answered))) and len(answered) >= 10
+
+
 def test_a_line_of_a_model_that_hands_tasks_off_says_the_function_it_calls(venus):
     """Realtime-Venus on a line: the session says the one function the model calls (`delegate`, a task in words),
     and that it answers a result of its own accord; MiniCPM-o's line says none."""
