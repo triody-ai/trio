@@ -8,6 +8,10 @@ const MB: usize = 1 << 20;
 /// prompt (given) -> gen, which reads the newest prompt and writes a block a step, and a page of latents with
 /// each.  A page of KV is a block.
 fn setup() -> (Scheduler, ClassId, ClassId, Pipeline) {
+    setup_with(KNOBS)
+}
+
+fn setup_with(knobs: Knobs) -> (Scheduler, ClassId, ClassId, Pipeline) {
     let mut arena = Arena::new(32 * MB, 2 * MB);
     let kv = arena.class("kv", MB);
     let latents = arena.class("latents", 64 * 1024);
@@ -26,7 +30,7 @@ fn setup() -> (Scheduler, ClassId, ClassId, Pipeline) {
             sliding_window: 3,
             ..Default::default()
         },
-        KNOBS,
+        knobs,
     );
     let mut p = Pipeline::default();
     let prompt = p.input("prompt");
@@ -336,5 +340,89 @@ fn a_prompt_being_encoded_conditions_the_next_step() {
     assert_ne!(
         pages[0], pages[1],
         "block 1 is made on the page of the prompt given after block 0"
+    );
+}
+
+#[test]
+fn a_block_the_world_may_still_steer_waits_until_it_has_to_start() {
+    let guard = Knobs {
+        guard_ns: Some(50_000_000),
+        ..KNOBS
+    };
+    let (mut s, _, latents, p) = setup_with(guard);
+    for _ in 0..32 {
+        let r = Resource {
+            rows: 1,
+            tokens: 1,
+            tokens_ctx: 1,
+            ..Default::default()
+        };
+        s.observe(0, r, 0.4);
+    }
+    // A block a second, the first due at 10 s.
+    let clock = Clock {
+        start_ns: 10_000_000_000,
+        rate: 1.0,
+        lead_ns: 0,
+    };
+    open(&mut s, &p, 1, 4, HashMap::from([(1, clock)]));
+    s.append(1, 0, &prompt(7), 0).unwrap();
+    assert_eq!(
+        block(&mut s, latents).1,
+        0,
+        "the first goes now: the client waits for it"
+    );
+    assert!(s.schedule(0).is_empty(), "the second waits");
+    let go = s.wake().expect("woken when it has to start");
+    assert!(
+        go > 10_000_000_000 && go < 11_000_000_000 - 350_000_000,
+        "after the first plays, and with what a block takes and its guard before its time: {go}"
+    );
+    // What the world gives until then steers it.
+    s.append(1, 0, &prompt(8), go - 1).unwrap();
+    let batches = s.schedule(go);
+    let StepKind::Autoregressive {
+        cond, start, emit, ..
+    } = &batches[0].steps[0].kind
+    else {
+        panic!("an autoregressive step")
+    };
+    assert_eq!((cond.clone(), *start), (Some(Payload::Tokens(vec![8])), 1));
+    let page = Payload::Pages {
+        class: latents,
+        pages: vec![emit[0]],
+    };
+    let id = batches[0].id;
+    s.complete(id, vec![StepOutput::token_and(0, vec![(page, 1)])], 0.4)
+        .unwrap();
+    // Once the world gives no more, nothing can steer it, and it goes now.
+    s.close(1, 0).unwrap();
+    assert_eq!(s.schedule(go).len(), 1);
+}
+
+#[test]
+fn a_block_is_not_held_before_its_guard_is_known() {
+    let (mut s, _, latents, p) = setup();
+    for _ in 0..32 {
+        let r = Resource {
+            rows: 1,
+            tokens: 1,
+            tokens_ctx: 1,
+            ..Default::default()
+        };
+        s.observe(0, r, 0.4);
+    }
+    let clock = Clock {
+        start_ns: 10_000_000_000,
+        rate: 1.0,
+        lead_ns: 0,
+    };
+    open(&mut s, &p, 1, 4, HashMap::from([(1, clock)]));
+    s.append(1, 0, &prompt(7), 0).unwrap();
+    block(&mut s, latents);
+    assert_eq!(
+        block(&mut s, latents).1,
+        1,
+        "with no batch yet missed by, the second goes now"
     );
 }

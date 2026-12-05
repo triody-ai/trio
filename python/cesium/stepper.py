@@ -87,6 +87,8 @@ class Manifest:
     #: An autoregressive node that reads its input for what conditions it, not for positions to advance over: each
     #: step is handed the newest element the input has (`step.cond`), and the node goes on without waiting for
     #: another; it waits only for the first.  A prompt changed while a video plays conditions the next step on.
+    #: Dated, a step after the first is held until it has to start while the world still gives what the input is
+    #: made of (a recipe's `release = "hold"`), so that what is given until then conditions it.
     #: What it read before the newest is gone, so the node cannot start over from its prompt; it can be rolled back
     #: over the positions it keeps, and says them again on what conditions it then.
     reads_newest: bool = False

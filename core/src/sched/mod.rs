@@ -681,6 +681,11 @@ impl StepperState {
                 .unwrap_or(0.0)
     }
 
+    /// Whether its guard is known: set by the knobs, or measured of enough batches (`Knobs::least`).
+    fn guarded(&self) -> bool {
+        self.knobs.guard_ns.is_some() || self.missed.len() >= self.knobs.least
+    }
+
     /// A batch made at `made_ns` started at `started_ns`.
     fn started(&mut self, made_ns: u64, started_ns: u64) {
         let waited = started_ns.saturating_sub(made_ns) as f64 / 1e9;

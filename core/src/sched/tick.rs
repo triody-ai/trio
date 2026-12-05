@@ -301,9 +301,18 @@ impl Scheduler {
         // beat gave all of this beat's, and a call that gave none this beat (picked up and not yet talking,
         // done talking and not yet gone, a frame late) gives at the next beat at the soonest.  Held for it,
         // every call of the beat waited for the batch's deadline for nothing: 40 ms on one beat in thirteen,
-        // for sixty-four PersonaPlex calls on an H200.
+        // for sixty-four PersonaPlex calls on an H200.  A batch of steps the world may still steer (`steered`)
+        // waits the same way, for what the world may still give them: a video's next block made as soon as it
+        // could be was made of the prompt there was then, and a prompt given after it was seen only once the
+        // blocks made ahead of it had played, the more of them the longer the video (4.6 s of blocks ahead at
+        // the median of 40, on an H200 that makes a block in 0.63 s of the 0.75 s it plays).
+        let steered = || {
+            steps
+                .iter()
+                .all(|s| self.steered(&self.sessions[&s.session], s.node))
+        };
         let go = match self.steppers[stepper].knobs.release {
-            Release::Hold if all_dated && self.world_coming(stepper) => self
+            Release::Hold if all_dated && (self.world_coming(stepper) || steered()) => self
                 .starts_by(stepper, total, earliest)
                 .filter(|&go| go > self.quiet_ns),
             Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
@@ -377,6 +386,19 @@ impl Scheduler {
             && !self.runnable(session, n)
             && fed_by_world(session, n)
             && dated_by_world(session, n)
+    }
+
+    /// Whether node `n` of `session` makes what the world may still steer: it is conditioned on the newest of its
+    /// input (`Manifest::reads_newest`), the world still gives what that input is made of, and it has made a
+    /// position already.  Its first is made of what the client has just given, and the client waits for it.
+    /// Nor is a step held for it before its stepper's guard is known: held with none, the blocks of a server's
+    /// first video came up to a quarter of a second late.
+    fn steered(&self, session: &Session, n: usize) -> bool {
+        let stepper = &self.steppers[session.steppers[n]];
+        stepper.spec.reads_newest
+            && stepper.guarded()
+            && fed_by_world(session, n)
+            && session.streams[session.pipeline.nodes[n].outputs[0]].head() > 0
     }
 
     /// Whether a batch of `stepper` has steps still to come from the world, which it may wait for.

@@ -14,7 +14,10 @@ and no more: a node conditioned on the newest element of its input
 holds, and a beat from a dated stream a node writes. `cesium bench
 self-forcing` counts a video's frames as its viewer gets them (the
 `video` workload): on an H200 one video plays on time, its first frames
-0.6 s after it is asked for, and a second is refused.
+0.6 s after it is asked for, and a second is refused. A block after the
+first is made as late as it can be (a step the world may still steer
+waits until it has to start), so a prompt plays within about a second
+and a half of being given, however long the video has played.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its

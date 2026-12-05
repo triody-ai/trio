@@ -49,8 +49,10 @@ cesium serve gdhe17/Self-Forcing
 ```
 
 The server makes one video to time a block before it says it is up: a
-video starts playing that long after it is asked for, and a block's
-period more, for whatever round of other videos is under way.
+video's first block is due that long after it is asked for, and a
+block's period more, for whatever round of other videos is under way.
+The video plays from when its first block is sent, and every block after
+is due by then.
 
 ## Use it
 
@@ -121,10 +123,14 @@ own past does.
   from it what it gives (0.64 s and 0.21 s a block, no sooner in all). The
   vendor's own loop on the same card makes a block at a full window in
   0.52 s and decodes it in 0.25 s: 0.77 s a block, slower than it plays.
-- **A prompt steers the third block from now.** The generator makes a
-  block while the decoder decodes the one before, so it stays up to two
-  blocks ahead of what plays, and a block it has made plays as it was
-  made.
+- **A prompt plays within about a second and a half of being given.** A
+  block after the first is made as late as it can be and still play on
+  time: the scheduler holds it while the prompt can still change, so it is
+  made of the newest prompt there is when it has to start, and its frames
+  reach the player 0.36 s before they play at the median (0.87 s at
+  most) on an H200. A block already started is made of the prompt before. Until the
+  scheduler has measured what it misses a block by (sixteen blocks of a
+  server's first video), it holds none, and the blocks run ahead.
 - **Prompts given faster than blocks are made are each encoded**, in
   turn, and each steers a block: the encoder does not skip to the newest.
 - **One size a server**, `cesium serve --size WIDTHxHEIGHT` (832×480 by

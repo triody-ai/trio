@@ -145,7 +145,11 @@ another (a prompt's hidden states, then its conditions). An
 autoregressive node may instead read its input for what conditions it
 (`reads_newest`): each step takes the newest element there is and waits
 for none after the first, so a video's prompt changed as it plays
-conditions its next block. The pipeline names steppers,
+conditions its next block. A dated step after the first waits until it
+has to start, as long as the world may still change what conditions it:
+the blocks of a video are made as late as they can be, so what plays is
+what was asked last, and not what was asked when the block was made
+ahead. The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a session is opened.
 

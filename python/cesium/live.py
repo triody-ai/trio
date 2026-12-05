@@ -143,20 +143,28 @@ class Live:
     def _event(self, video: Video, e) -> None:
         if e.kind == "output" and e.stream == self.frames:
             video.status, video.made = "in_progress", video.made + e.len
-            video.writing.submit(self._write, video, e.data)
+            video.writing.submit(self._write, video, e.data, time.monotonic() if video.made == e.len else None)
             if video.made == video.blocks:  # nothing more is made of a prompt
                 video.writing.submit(self.engine.close, video.session, "prompt")
         elif e.kind in ("finished", "failed", "closed"):
             status = "completed" if e.kind == "finished" else "failed"
             video.writing.submit(self._end, video, status, getattr(e, "reason", None))
 
-    def _write(self, video: Video, frames: bytes) -> None:
+    def _write(self, video: Video, frames: bytes, made: float | None = None) -> None:
         from .video import Writer
 
         if not hasattr(video, "writer"):
             video.writer = Writer(self.decoder.width, self.decoder.height, sf.FPS, gop=sf.FPS, live=True)
         rgb = np.frombuffer(frames, np.uint8).reshape(-1, self.decoder.height, self.decoder.width, 3)
         self._send(video, video.writer.frames(rgb))
+        if made is not None:
+            # It plays from when its first block is sent, not from when it was due: a block after it that waits
+            # until it has to start (to be steered by what is said until then) waits for that.  A block is due
+            # a frame before it plays (its last frame goes out with the next block's first) and as long before
+            # that as the first took to write.
+            sent = time.monotonic()
+            start, rate = sf.playing(sent, self.decoder.temporal)
+            self.engine.clock(video.session, self.frames, self.Clock(start, rate, 1 / sf.FPS + sent - made))
 
     def _end(self, video: Video, status: str, why) -> None:
         if video.finished.is_set():
@@ -224,9 +232,9 @@ def first_block(engine, words: Callable[[str], list[int]], decoder: sf.VideoDeco
 
 @contextmanager
 def serving(a) -> Iterator[tuple]:
-    """Self-Forcing as `cesium serve` serves it: (the app, its engine).  A video starts playing a block's period
-    after its first block would be made on an idle engine: a round of every other video's steps may be under way
-    when it comes, and the door holds a round to a period."""
+    """Self-Forcing as `cesium serve` serves it: (the app, its engine).  A video's first block is due a block's
+    period after it would be made on an idle engine: a round of every other video's steps may be under way when it
+    comes, and the door holds a round to a period.  It plays from when that block is sent (`Live._write`)."""
     shape = {}
     if getattr(a, "size", None):
         width, height = (int(n) for n in a.size.lower().split("x"))
