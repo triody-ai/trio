@@ -97,7 +97,7 @@ struct Welcome: View {
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
             if page.field {
-                SecureField("", text: $key, prompt: Text("MOSS API key").foregroundStyle(Ink.wash3))
+                SecureField("", text: $key, prompt: Text("MOSS-Live API key, or cesium address").foregroundStyle(Ink.wash3))
                     .textFieldStyle(.plain).font(Ink.mono(13)).foregroundStyle(Ink.ink)
                     .padding(.horizontal, 12).frame(height: 36)
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.wash1.opacity(0.7)))

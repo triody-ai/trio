@@ -203,8 +203,9 @@ can be skipped, so that taco works when the window is done:
 
 - **The microphone.** The Mac asks; once it is allowed, the ring on the
   page lights up with your voice.
-- **A voice.** A key for MOSS-Live, which taco speaks through for now. It
-  is asked of MOSS-Live before it is kept, and kept in
+- **A voice.** A key for MOSS-Live, or the address of a cesium server
+  of your own (`http://host:8000`), which taco speaks through. Either is
+  tried before it is kept, and kept in
   `~/Library/Application Support/taco/keys.json`, which only you can read.
 - **Claude Code.** Where it is not installed yet, the page says where to
   get it, and looks again when you come back. taco adds itself to Claude Code as a plugin (`claude
@@ -242,7 +243,7 @@ from:
 - Open taco again (or OPEN TACO under the sessions, or right-click the
   notch) for its window, a page for each thing taco does down its side.
   **Voice**: how taco stands and the switch for it, then its MOSS-Live
-  key, the microphone and when it sleeps. A key, here or for DeepSeek on
+  key or cesium server, the microphone and when it sleeps. A key, here or for DeepSeek on
   Write Ahead's page, shows its last four characters and how quickly it
   answered when last tried; it can be tried again, changed (a new key is
   tried before it is kept) or removed. Each page also says what its
@@ -264,13 +265,14 @@ from:
   says there what it lacks, and one whose MOSS-Live account is out of
   credit says so, with the way to top it up, instead of dialling again.
 - Three bars beside OPEN TACO, and under the switch on the Voice page, are the line
-  to MOSS-Live: lit as it answers a ping, sent every five seconds (three
+  to MOSS-Live or cesium, named beside them: lit as it answers a ping, sent every five seconds (three
   under 250 ms, two under 600, one beyond), with the milliseconds beside
   them; swept while it is dialled, in red where it dropped and is dialled
   again; dark red where it cannot be had.
 
-While taco is on the microphone goes to MOSS-Live, all of it, and the line
-is paid for by the minute (¥0.15 at the time of writing). So do the names
+While taco is on the microphone goes to the far end of its line, all of
+it: MOSS-Live, where the line is paid for by the minute (¥0.15 at the
+time of writing), or your cesium server. So do the names
 of your projects and of the sessions taco began, which the model is told so
 that it can name one. The model is told to say nothing to what was not
 said to it, and it is a model: it may answer the room. The ring turns it
@@ -279,7 +281,7 @@ sleeps, and while its screen is locked; and taco hangs up by itself after
 three minutes with nothing said to it (Settings, Sleep: up to half an hour,
 or never), unless it is offering a job, or a job it handed over is at work
 or done and not yet heard. What came of a job can be said only on the line
-whose model took it: MOSS-Live has no name for a job on any other, even on
+whose model took it: the model has no name for a job on any other, even on
 one that takes up the same conversation again, and a job told by no name
 is spoken two seconds of and then stops. So the line is kept until Tab
 has taco say it, or the row has been looked at. Asleep, it listens for "taco taco" on the Mac alone, with Apple's
@@ -302,6 +304,27 @@ Mac that made it, and another Mac asks its owner to allow it (System
 Settings, Privacy & Security, Open Anyway). `SIGN` and `NOTARY` in the
 script's head are what a notarized one takes.
 
+## Speaking through cesium
+
+taco's line can go to a cesium server instead of MOSS-Live: Realtime-Venus
+on `/v1/realtime`, a model that talks with you and hands off what takes
+long, as a function call. Serve it on a machine with a GPU, and give taco
+the server's address where it asks for a key:
+
+```bash
+cesium serve inclusionAI/Realtime-Venus/Realtime-Venus-Omni --port 8000
+```
+
+What the model hands off is the card, offered as MOSS-Live's offers are,
+with what you said since you began asking it; Tab sends it, and what came
+of it is told back to the call, which says it in the same voice. A task
+asked while one waits is one more line of the same card. The server says
+what the model says, not what you said: on cesium your words are made on
+the Mac (Speech Recognition, on the device alone) for the notch and the
+card. And the model is told nothing of taco: Realtime-Venus hands off only
+with the instructions it was trained with, so it does not know your
+projects by name, and a job names its project from what you said.
+
 ## From source
 
 ```bash
@@ -319,8 +342,9 @@ $B/taco --welcome   # with the first run gone through again
 ```
 
 Run from a terminal, the microphone is the terminal's to allow, and taco
-cannot open at login. `MOSS_API_KEY` and `DEEPSEEK_API_KEY` in the
-environment are used before the keys taco keeps.
+cannot open at login. `MOSS_API_KEY` (a key, or a cesium server's
+address) and `DEEPSEEK_API_KEY` in the environment are used before the
+keys taco keeps.
 
 ```bash
 $B/taco doctor                                     # what taco needs of this Mac, and how each stands
@@ -344,8 +368,8 @@ while Claude Code does not have it for all of them.
 | `Sources/Sessions` | A session as a row, the four things it can be doing, and the table an event at a time; what was said in one, read out of Claude Code's own file (`Transcript`); what one asks, all the tool was given, and a person's reply (`Ask`); a command it takes after a slash (`Command`) |
 | `Sources/Hooks` | The door: a hook in, an event out, and one that asks leave kept until it is answered, with a reply as Claude Code reads it (`Answer`). The plugin Claude Code is given |
 | `Sources/Hand` | A brief, the places a job can go (`Places`), and Claude Code's command line: the sessions there are, the folders it trusts, the commands a session takes (`Commands`), a job handed over, the plugin installed |
-| `Sources/Phone` | A call with MOSS-Live as a value: what it says goes in, what is to be done comes out |
-| `Sources/Ear` | The microphone and the speaker on one engine, so that taco does not hear itself; whether what it hears is a voice (`Speech`); words said into the window (`Dictation`); files in place of a microphone |
+| `Sources/Phone` | A call as a value: what the far end says goes in, what is to be done comes out (`Call`). The far end is a `Party`, dialled by what was kept (`Far`): MOSS-Live (`Moss`), or a cesium server's `/v1/realtime` (`Cesium`) |
+| `Sources/Ear` | The microphone and the speaker on one engine, so that taco does not hear itself; whether what it hears is a voice (`Speech`); words said into the window (`Dictation`); what is said made into words on the Mac, for a far end that does not say what it heard (`Listener`); files in place of a microphone |
 | `Sources/Face` | Everything drawn. The notch: what it shows of the sessions and the call (`Scene`), the voice as Triody's mark (`Hole`), the panel, the sounds. The window: what taco needs and how each stands (`Setup`), a page of the first run as a value (`Page`), and after it a page for each thing taco does (`Home`); words written ahead, drawn in the app's own type after its caret (`Ahead`). A session read in its own window (`Conversation`), its Markdown set as it was meant (`Markdown`). The icon |
 | `Sources/taco` | The command: the app's wiring (`App`), what it asks of the Mac (`Mac`), the log, the demo, the pictures |
 | `Sources/taco-hook` | What a hook runs: it carries the hook to taco and the answer back, and says nothing when taco is not there |

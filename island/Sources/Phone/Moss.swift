@@ -1,72 +1,145 @@
 import Foundation
 
-/// An id as MOSS-Live writes it, given back as it came: a string or a number.
-public enum ID: Hashable, Sendable {
-    case text(String), number(Int)
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
-    init?(_ any: Any?) {
-        if let text = any as? String { self = .text(text) } else if let number = any as? Int { self = .number(number) } else { return nil }
+/// The line to MOSS-Live: what it says comes out as it is said, and it ends when the line does.
+public final class Moss: Party {
+    public let heard: AsyncStream<Heard>
+    private let task: URLSessionWebSocketTask
+    /// Told everything that crosses the line, when someone wants to read it.
+    private let log: (@Sendable (String) -> Void)?
+
+    public static let url = URL(string: "wss://api.mosi.cn/v1/realtime?model=moss-live-1.0")!
+
+    public init(_ url: URL = Moss.url, key: String, log: (@Sendable (String) -> Void)? = nil) {
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let task = URLSession.shared.webSocketTask(with: request)
+        task.maximumMessageSize = 16 << 20
+        self.task = task
+        self.log = log
+        let (stream, put) = AsyncStream.makeStream(of: Heard.self)
+        heard = stream
+        task.resume()
+        Task {
+            while let message = try? await task.receive() {
+                switch message {
+                case .data(let sound): put.yield(.sound(sound))
+                case .string(let text):
+                    let event = Heard(moss: text)
+                    if case .piece = event {} else { log?("<< " + text.prefix(400)) }
+                    if let event { put.yield(event) }
+                @unknown default: break
+                }
+            }
+            log?("<< the line closed: \(task.closeCode.rawValue) \(task.error?.localizedDescription ?? "")")
+            put.finish()
+        }
     }
 
-    var any: Any {
-        switch self {
-        case .text(let text): text
-        case .number(let number): number
+    public func say(_ say: Say) {
+        if case .played = say {} else { log?(">> " + say.moss.prefix(300)) }
+        task.post(.string(say.moss))
+    }
+
+    /// What the microphone hears: PCM16, 16 kHz, a frame of 20 ms at a time.
+    public func send(_ sound: Data) {
+        task.post(.data(sound))
+    }
+
+    public func close() {
+        task.cancel(with: .normalClosure, reason: nil)
+    }
+
+    /// Why MOSS-Live would not open the line, where it said: it answers before there is a line
+    /// at all, to a key it does not know, and to an account with nothing left to spend.
+    public var refused: Refusal? {
+        switch (task.response as? HTTPURLResponse)?.statusCode {
+        case 401?, 403?: .key
+        case 402?: .credit
+        default: nil
         }
+    }
+
+    /// How long a message takes to cross the line and come back, in seconds; nil where it did
+    /// not come back within `seconds`.
+    public func ping(within seconds: Double = 4) async -> Double? {
+        let start = ContinuousClock.now
+        let answered: Bool = await withCheckedContinuation { done in
+            let once = Once(done)
+            task.sendPing { error in once.resume(error == nil) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { once.resume(false) }
+        }
+        guard answered else { return nil }
+        let took = ContinuousClock.now - start
+        return Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
+    }
+
+    /// What MOSS-Live says to `key`: it takes it, it refuses it and why, or (nil) it could not be
+    /// asked.
+    public static func takes(_ key: String, within seconds: Double = 8) async -> Result<Void, Refusal>? {
+        let socket = Moss(key: key)
+        let patience = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            socket.close()
+        }
+        defer {
+            patience.cancel()
+            socket.close()
+        }
+        socket.say(.attach)
+        for await heard in socket.heard {
+            if case .attached = heard { return .success(()) }
+            if case .refused = heard { return .failure(.key) }
+        }
+        return socket.refused.map { .failure($0) }
     }
 }
 
-/// One reply of the model's.
-public struct Reply: Hashable, Sendable {
-    public let run: ID
-    public let turn: ID
+/// A continuation resumed by whichever of two answers comes first.
+final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done: CheckedContinuation<Bool, Never>?
 
-    public init(run: ID, turn: ID) {
-        self.run = run
-        self.turn = turn
+    init(_ done: CheckedContinuation<Bool, Never>) { self.done = done }
+
+    func resume(_ value: Bool) {
+        let done = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            defer { self.done = nil }
+            return self.done
+        }
+        done?.resume(returning: value)
     }
+}
 
-    init?(_ data: [String: Any]) {
+extension URLSessionWebSocketTask {
+    /// Sent in the order it is given, and not waited for.
+    func post(_ message: Message) {
+        #if canImport(FoundationNetworking)
+            Task { try? await send(message) }
+        #else
+            send(message) { _ in }
+        #endif
+    }
+}
+
+extension Reply {
+    init?(moss data: [String: Any]) {
         guard let run = ID(data["run_id"]), let turn = ID(data["turn_id"]) else { return nil }
         self.init(run: run, turn: turn)
     }
 }
 
-/// What MOSS-Live says of a call, of what taco reads.  Anything else it says is not an event.
-public enum Heard: Equatable, Sendable {
-    case attached
-    /// The persona and the tools were taken.
-    case updated
-    /// You began to make a sound.
-    case speech
-    /// What you are saying, so far.
-    case hearing(String)
-    /// What you said, once you stopped.
-    case transcript(String)
-    case began(Reply)
-    /// The sound that comes next is this piece of this reply.
-    case piece(Reply, ID)
-    case sound(Data)
-    /// What the reply says so far, all of it.
-    case saying(Reply, String)
-    /// The reply's last sound was sent.
-    case spoken(Reply)
-    /// You spoke over the reply.
-    case cut(Reply)
-    case ended(Reply)
-    /// The model has something it cannot do itself and gives it away: a job, by the name it
-    /// gave it, as the model words it, with what was said before it.
-    case offered(job: String, objective: String, said: [String])
-    /// The model took a job back.
-    case withdrawn(job: String)
-    case refused(String)
-
-    public init?(text: String) {
+/// What MOSS-Live says, as `Heard`.  Anything else it says is not an event.
+extension Heard {
+    init?(moss text: String) {
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
             let action = object["action"] as? String
         else { return nil }
         let data = object["data"] as? [String: Any] ?? [:]
-        let reply = Reply(data)
+        let reply = Reply(moss: data)
         switch (action, reply) {
         case ("session_attached", _): self = .attached
         case ("session.updated", _):
@@ -98,30 +171,9 @@ public enum Heard: Equatable, Sendable {
     }
 }
 
-/// What taco says to MOSS-Live.
-public enum Say: Equatable, Sendable {
-    case attach
-    /// Who taco is, and what it knows of the sessions.
-    case session(prompt: String, names: [String], knows: String)
-    /// Something more it is to know.
-    case know(String)
-    /// Something that happened to a job, for it to go by and not to speak of.  A job of an earlier
-    /// line is none of this line's model's: what is said of it is said of the session (`nil`).
-    case note(job: String?, String)
-    /// What came of a job, for it to say: that Claude Code did it, or that it could not be given.
-    case result(job: String?, String, done: Bool)
-    /// A job it offered is not wanted.
-    case cancel(job: String)
-    case media
-    case microphone(Bool)
-    /// A piece of a reply came out of the speaker.
-    case played(Reply, ID)
-    /// All of a reply did.
-    case finished(Reply)
-    /// A reply was stopped, this much of it out.
-    case stopped(Reply, milliseconds: Int)
-
-    public var text: String {
+/// What taco says, as MOSS-Live is told it.
+extension Say {
+    var moss: String {
         let object: [String: Any]
         switch self {
         case .attach:

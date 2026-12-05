@@ -136,11 +136,12 @@ enum Taco {
         }
         let key: String
         if let kept = Mac.key() {
-            switch await Socket.takes(kept) {
-            case .success?: key = "kept, and MOSS-Live takes it"
-            case .failure(.key)?: key = "kept, and MOSS-Live does not take it"
-            case .failure(.credit)?: key = "kept, and MOSS-Live takes it; its account is out of credit"
-            case nil: key = "kept; MOSS-Live could not be asked"
+            let far = Far(kept)
+            switch await far.takes() {
+            case .success?: key = "kept, and \(far.name) takes it"
+            case .failure(.key)?: key = "kept, and \(far.name) does not take it"
+            case .failure(.credit)?: key = "kept, and \(far.name) takes it; its account is out of credit"
+            case nil: key = "kept; \(far.name) could not be asked"
             }
         } else {
             key = "none"

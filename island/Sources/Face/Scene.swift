@@ -33,8 +33,9 @@ public struct Line: Equatable, Sendable {
     public var turned: Bool?
     /// A project a job could go to, for the notch to give as an example of what to say.
     public var place: String?
-    /// How the line to the model is, while there is one.
+    /// How the line to the model is, while there is one, and what the far end of it is called.
     public var health = Health()
+    public var through = "MOSS-Live"
     /// The app taco is writing ahead in, while it works out what comes next there.
     public var predicting: String?
     /// Writing ahead is on: the notch has its switch beside the voice's.
@@ -50,7 +51,7 @@ public struct Line: Equatable, Sendable {
 public enum Silence: Equatable, Sendable {
     /// A person turned taco off, or nobody is at the Mac.
     case off
-    /// There is no key to MOSS-Live yet.
+    /// There is nothing yet to dial: no key to MOSS-Live, no cesium server's address.
     case unset
     /// taco may not use the microphone.
     case deaf
@@ -59,9 +60,9 @@ public enum Silence: Equatable, Sendable {
     /// Nothing was said to taco for a while, and it hung up: it listens on this Mac for its name
     /// alone, and wakes to it.
     case asleep
-    /// MOSS-Live does not take the key.
+    /// The far end does not take the key.
     case barred
-    /// MOSS-Live takes the key, and the account it is of has nothing left to spend.
+    /// The far end takes the key, and the account it is of has nothing left to spend.
     case unpaid
 }
 

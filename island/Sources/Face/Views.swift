@@ -169,7 +169,7 @@ struct IslandBody: View {
                             .contentTransition(.numericText())
                     }
                 }
-                .help("MOSS-Live, the model taco speaks through: how long a word takes to reach it and come back")
+                .help("\(line.through), where the model taco speaks through runs: how long a word takes to reach it and come back")
                 .padding(.trailing, 14)
                 .transition(.opacity)
             }
@@ -195,13 +195,13 @@ struct IslandBody: View {
     private var hearing: (String, Color) {
         switch line.silence {
         case nil: ("SAY WHAT YOU WANT DONE", Ink.ink3)
-        case .dialling: line.health.redialling ? ("THE LINE DROPPED  \u{00B7}  CALLING AGAIN", Ink.seal) : ("CALLING MOSS-LIVE", Ink.ink3)
+        case .dialling: line.health.redialling ? ("THE LINE DROPPED  \u{00B7}  CALLING AGAIN", Ink.seal) : ("CALLING \(line.through.uppercased())", Ink.ink3)
         case .asleep: ("SAY \u{201C}TACO TACO\u{201D} TO WAKE IT", Ink.ink3)
         case .off: ("THE MICROPHONE IS CLOSED", Ink.ink3)
         case .unset: ("NO VOICE YET  \u{00B7}  ADD A KEY", Ink.ink3)
         case .deaf: ("NO MICROPHONE  \u{00B7}  ALLOW IT", Ink.seal)
-        case .barred: ("MOSS-LIVE DOES NOT TAKE THE KEY", Ink.seal)
-        case .unpaid: ("MOSS-LIVE IS OUT OF CREDIT  \u{00B7}  TOP UP", Ink.seal)
+        case .barred: ("\(line.through.uppercased()) DOES NOT TAKE THE KEY", Ink.seal)
+        case .unpaid: ("\(line.through.uppercased()) IS OUT OF CREDIT  \u{00B7}  TOP UP", Ink.seal)
         }
     }
 }

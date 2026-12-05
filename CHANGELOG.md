@@ -98,6 +98,11 @@ MiniCPM-o says when a stretch of its speech is all sent
 an error that answers an event with an `event_id` carries it back, as
 OpenAI's Realtime API does.
 
+taco speaks through cesium as well as MOSS-Live: given a server's address
+where it asks for a key, its line is Realtime-Venus, the task the model
+hands off is the card, and what came of it is told back to the call and
+said in the same voice. What you say is made into words on the Mac.
+
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.

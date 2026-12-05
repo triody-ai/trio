@@ -5,7 +5,7 @@ import SwiftUI
 public enum Need: Hashable, Sendable, CaseIterable {
     /// Leave to use the microphone.
     case microphone
-    /// A key MOSS-Live takes.
+    /// A far end for taco's voice: a key MOSS-Live takes, or a cesium server that answers.
     case voice
     /// A place in Claude Code: every session it runs tells taco what it does.
     case claude
@@ -174,6 +174,9 @@ public final class Setup: ObservableObject {
     /// Why taco does not hear; nil while it does.  And how the line to the model is.
     @Published public var silence: Silence? = .off
     @Published public var health = Health()
+    /// What the far end of the line is called, and whether it is paid for by the minute.
+    @Published public var through = "MOSS-Live"
+    @Published public var metered = true
     /// A project a job could go to, for an example of what to say.
     @Published public var place: String?
     /// Whether taco opens at login; nil where it cannot, because it is not run as an app.
@@ -227,7 +230,7 @@ struct Page: Equatable {
     enum Deed: Equatable {
         case next
         case wish(Wish)
-        /// The key that was typed is offered to MOSS-Live.
+        /// What was typed is dialled: a MOSS-Live key, or a cesium server's address.
         case key
         /// The first run ends, with what was chosen on its last page.
         case done
@@ -283,12 +286,12 @@ struct Page: Equatable {
 
         case (.voice, let standing):
             title = "Give it a voice"
-            words = "taco speaks through MOSS-Live. Paste your API key: it is kept on this Mac for you alone to read, and goes to MOSS-Live and nowhere else."
-            small = "While taco is on, what your microphone hears is sent to MOSS-Live, which bills by the minute. Turn taco off in the notch, and the microphone closes."
+            words = "taco speaks through MOSS-Live, or a cesium server of your own. Paste a MOSS-Live API key, or the server\u{2019}s address: it is kept on this Mac for you alone to read, and goes nowhere but there."
+            small = "While taco is on, what your microphone hears is sent there; MOSS-Live bills by the minute. Turn taco off in the notch, and the microphone closes."
             field = true
             if case .refused(let why) = standing { trouble = why }
             main = standing == .asking ? nil : Act(label: "Continue", deed: .key)
-            waiting = "Asking MOSS-Live\u{2026}"
+            waiting = "Trying it\u{2026}"
             other = [Act(label: "Get a Key", deed: .wish(.site(.moss)))]
 
         case (.claude, .absent):

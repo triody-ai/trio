@@ -191,8 +191,10 @@ private struct VoicePage: View, Settings {
             }
             .padding(.bottom, 36)
 
-            Heading("Cost")
-            Cost(site: .moss, spend: setup.spend[.moss]).padding(.bottom, 32)
+            if setup.metered {
+                Heading("Cost")
+                Cost(site: .moss, spend: setup.spend[.moss]).padding(.bottom, 32)
+            }
 
             Heading("Setup")
             VStack(spacing: 0) {
@@ -220,11 +222,12 @@ private struct VoicePage: View, Settings {
     }
 
     private var health: (String, Color) {
+        let through = setup.through.uppercased()
         switch setup.health.bars(setup.silence) {
-        case .lit(0): ("MOSS-LIVE  \u{00B7}  \(Hearing.word(setup.silence))", Ink.seal)
-        case .lit(let n): ("MOSS-LIVE  \u{00B7}  \(setup.health.ping ?? 0) MS  \u{00B7}  \(n == 3 ? "QUICK" : n == 2 ? "SLOW" : "VERY SLOW")", n == 3 ? Ink.ink3 : Ink.ink2)
-        case .sweep(true): ("MOSS-LIVE  \u{00B7}  RECONNECTING", Ink.seal)
-        case .sweep(false): ("MOSS-LIVE  \u{00B7}  CONNECTING", Ink.ink3)
+        case .lit(0): ("\(through)  \u{00B7}  \(Hearing.word(setup.silence))", Ink.seal)
+        case .lit(let n): ("\(through)  \u{00B7}  \(setup.health.ping ?? 0) MS  \u{00B7}  \(n == 3 ? "QUICK" : n == 2 ? "SLOW" : "VERY SLOW")", n == 3 ? Ink.ink3 : Ink.ink2)
+        case .sweep(true): ("\(through)  \u{00B7}  RECONNECTING", Ink.seal)
+        case .sweep(false): ("\(through)  \u{00B7}  CONNECTING", Ink.ink3)
         case .none: ("", Ink.ink3)
         }
     }
@@ -246,10 +249,10 @@ private struct VoicePage: View, Settings {
     private var hint: String? {
         switch setup.silence {
         case .asleep: "Say \u{201C}taco taco\u{201D} to wake it."
-        case .unset: "Add a MOSS-Live key below."
+        case .unset: "Add a MOSS-Live key, or a cesium server\u{2019}s address, below."
         case .deaf: "Allow the microphone below."
         case .barred: "Try another key below."
-        case .unpaid: "Top up your MOSS account, then turn it on."
+        case .unpaid: "Top up your \(setup.through) account, then turn it on."
         default: nil
         }
     }
@@ -624,7 +627,7 @@ private struct KeyRow: View, Settings {
                 }
             }
             if standing != .asking, standing != .met || changing {
-                KeyField(prompt: "\(name) API key", key: $key) { setup.wish(site == .moss ? .key($0) : .pen($0)) }
+                KeyField(prompt: site == .moss ? "MOSS-Live API key, or cesium address" : "\(name) API key", key: $key) { setup.wish(site == .moss ? .key($0) : .pen($0)) }
             }
         }
         .animation(.easeOut(duration: 0.18), value: changing)
@@ -634,7 +637,7 @@ private struct KeyRow: View, Settings {
         }
     }
 
-    private var name: String { site == .moss ? "MOSS-Live" : "DeepSeek" }
+    private var name: String { site == .moss ? setup.through : "DeepSeek" }
     private var standing: Standing { site == .moss ? setup.standing[.voice] ?? .unmet : setup.pen }
 
     private var said: (String?, Color) {
@@ -642,7 +645,7 @@ private struct KeyRow: View, Settings {
         case .asking: return ("Trying the key\u{2026}", Ink.ink3)
         case .refused(let why): return (why, Ink.seal)
         case .met:
-            let tail = setup.keys[site].map { "\u{2022}\u{2022}\u{2022}\u{2022}\($0)" } ?? "Saved"
+            let tail = setup.keys[site] ?? "Saved"
             switch setup.checks[site] {
             case .trying?: return ("\(tail)  \u{00B7}  Testing\u{2026}", Ink.ink3)
             case .answered(let ms)?: return ("\(tail)  \u{00B7}  Works, \(ms) ms", Ink.ink3)

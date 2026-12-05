@@ -1,8 +1,9 @@
 import Foundation
 
 /// Whoever is at the far end of a call: what it says comes out as it is said, and it is told what
-/// taco says and what the microphone hears.  MOSS-Live is one (`Socket`); cesium serving a
-/// full-duplex model will be another, and `Call` will read it the same way.
+/// taco says and what the microphone hears.  MOSS-Live is one (`Moss`), a cesium server another
+/// (`Cesium`), and `Call` reads them the same way: each says what it does in `Heard`, and is told
+/// in `Say`, and what one has no word for it leaves unsaid.
 public protocol Party: AnyObject, Sendable {
     var heard: AsyncStream<Heard> { get }
     func say(_ say: Say)
@@ -23,4 +24,157 @@ public enum Refusal: Error, Sendable {
     case credit
 }
 
-extension Socket: Party {}
+/// The far end of taco's line, as it is kept: a MOSS-Live key, or the address of a cesium server
+/// (`http://host:8000`, `ws://…`), whichever was typed.
+public enum Far: Equatable, Sendable {
+    case moss(key: String)
+    case cesium(URL)
+
+    public init(_ kept: String) {
+        let kept = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: kept), let scheme = url.scheme?.lowercased(), ["http", "https", "ws", "wss"].contains(scheme), url.host != nil {
+            self = .cesium(url)
+        } else {
+            self = .moss(key: kept)
+        }
+    }
+
+    /// What it is called where taco says where its voice comes from.
+    public var name: String {
+        switch self {
+        case .moss: "MOSS-Live"
+        case .cesium: "cesium"
+        }
+    }
+
+    /// What of it the window shows: a key's last four characters, a server's place in full.
+    public var shown: String {
+        switch self {
+        case .moss(let key): "\u{2022}\u{2022}\u{2022}\u{2022}" + String(key.suffix(4))
+        case .cesium(let url): url.host.map { $0 + (url.port.map { ":\($0)" } ?? "") } ?? url.absoluteString
+        }
+    }
+
+    /// What is said where it could not be asked whether it takes the line.
+    public var unreached: String {
+        switch self {
+        case .moss: "MOSS-Live can\u{2019}t be reached. Check your connection, then try again."
+        case .cesium(let url): "Nothing answers at \(Far.cesium(url).shown). Check the server is running, then try again."
+        }
+    }
+
+    /// Whether the line is paid for by the minute.
+    public var paid: Bool {
+        if case .moss = self { return true }
+        return false
+    }
+
+    /// The line dialled; `words` makes words of the microphone where the far end does not.
+    public func dial(words: (any Words)? = nil, log: (@Sendable (String) -> Void)? = nil) -> any Party {
+        switch self {
+        case .moss(let key): Moss(key: key, log: log)
+        case .cesium(let url): Cesium(url, words: words, log: log)
+        }
+    }
+
+    /// What the far end says to being dialled: it takes the line, it refuses it and why, or (nil)
+    /// it could not be asked.
+    public func takes(within seconds: Double = 8) async -> Result<Void, Refusal>? {
+        switch self {
+        case .moss(let key): await Moss.takes(key, within: seconds)
+        case .cesium(let url): await Cesium.takes(url, within: seconds)
+        }
+    }
+}
+
+/// What makes words of what the microphone hears, on this Mac, for a far end that does not say
+/// what it heard.
+public protocol Words: AnyObject, Sendable {
+    /// Words are made from now on: `heard` is told the whole of what is being said so far, and
+    /// whether it is said (a pause ended it).
+    func start(_ heard: @escaping @Sendable (String, Bool) -> Void)
+    /// What the microphone hears: PCM16, 16 kHz.
+    func send(_ sound: Data)
+    func stop()
+}
+
+/// An id as the far end writes it, given back as it came: a string or a number.
+public enum ID: Hashable, Sendable {
+    case text(String), number(Int)
+
+    init?(_ any: Any?) {
+        if let text = any as? String { self = .text(text) } else if let number = any as? Int { self = .number(number) } else { return nil }
+    }
+
+    var any: Any {
+        switch self {
+        case .text(let text): text
+        case .number(let number): number
+        }
+    }
+}
+
+/// One reply of the model's.
+public struct Reply: Hashable, Sendable {
+    public let run: ID
+    public let turn: ID
+
+    public init(run: ID, turn: ID) {
+        self.run = run
+        self.turn = turn
+    }
+}
+
+/// What the far end says of a call, of what taco reads.
+public enum Heard: Equatable, Sendable {
+    case attached
+    /// Who taco is was taken.
+    case updated
+    /// You began to make a sound.
+    case speech
+    /// What you are saying, so far.
+    case hearing(String)
+    /// What you said, once you stopped.
+    case transcript(String)
+    case began(Reply)
+    /// The sound that comes next is this piece of this reply.
+    case piece(Reply, ID)
+    case sound(Data)
+    /// What the reply says so far, all of it.
+    case saying(Reply, String)
+    /// The reply's last sound was sent.
+    case spoken(Reply)
+    /// You spoke over the reply.
+    case cut(Reply)
+    case ended(Reply)
+    /// The model has something it cannot do itself and gives it away: a job, by the name it
+    /// gave it, as the model words it, with what was said before it.
+    case offered(job: String, objective: String, said: [String])
+    /// The model took a job back.
+    case withdrawn(job: String)
+    case refused(String)
+}
+
+/// What taco says to the far end.
+public enum Say: Equatable, Sendable {
+    case attach
+    /// Who taco is, and what it knows of the sessions.
+    case session(prompt: String, names: [String], knows: String)
+    /// Something more it is to know.
+    case know(String)
+    /// Something that happened to a job, for it to go by and not to speak of.  A job of an earlier
+    /// line is none of this line's model's: what is said of it is said of the session (`nil`).
+    case note(job: String?, String)
+    /// What came of a job, for it to say: that Claude Code did it, or that it could not be given.
+    case result(job: String?, String, done: Bool)
+    /// A job it offered is not wanted.
+    case cancel(job: String)
+    case media
+    case microphone(Bool)
+    /// A piece of a reply came out of the speaker.
+    case played(Reply, ID)
+    /// All of a reply did.
+    case finished(Reply)
+    /// A reply was stopped, this much of it out.
+    case stopped(Reply, milliseconds: Int)
+}
