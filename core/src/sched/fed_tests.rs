@@ -1023,6 +1023,22 @@ fn paced_call(s: &mut Scheduler, p: Pipeline, period_ns: u64) -> (usize, usize) 
 }
 
 #[test]
+fn silence_given_before_a_calls_first_frame_dates_the_call_by_its_frame() {
+    let (mut s, _, p) = duplex_sched();
+    let period = 80_000_000;
+    let (mic, _) = paced_call(&mut s, p, period);
+    // A server puts two frames of silence before a call's first, that its frames make a step of the model
+    // on the server's beat.  Given together at one second, they date the call by its frame, the last: what
+    // is made of it is due a period later, and the silence was due before.
+    let frame = (Payload::Bytes(vec![0, 0]), 1);
+    let given = [frame.clone(), frame.clone(), frame];
+    s.append(1, mic, &given, 1_000_000_000).unwrap().unwrap();
+    let clock = s.sessions[&1].streams[mic].clock.unwrap();
+    assert_eq!(clock.time_ns(2), 1_000_000_000 + period);
+    assert_eq!(clock.time_ns(0), 1_000_000_000 - period);
+}
+
+#[test]
 fn a_call_is_dated_by_when_its_first_frame_is_given() {
     let (mut s, _, p) = duplex_sched();
     let period = 80_000_000;

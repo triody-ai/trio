@@ -336,8 +336,9 @@ impl Scheduler {
     /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
     ///
     /// On a stream that keeps the world's pace (`pace`), when it is given is what the session is dated by: its
-    /// clock is set by the first position given, and moved when the world falls a beat behind it.  The answer
-    /// says so, if this did.
+    /// clock is set by the first positions given, and moved when the world falls a beat behind it.  The answer
+    /// says so, if this did.  Elements given together are dated by the last of them, where the world is now:
+    /// those before it were the world's sooner (silence a server put before a call's first frame).
     pub fn append(
         &mut self,
         id: SessionId,
@@ -358,7 +359,7 @@ impl Scheduler {
                 stream.credit()
             ));
         }
-        let at = stream.head();
+        let at = stream.head() + total - elements.last().map_or(0, |(_, len)| *len);
         for (payload, len) in elements {
             stream
                 .push(payload.clone(), *len)
