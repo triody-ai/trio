@@ -311,6 +311,7 @@ pub(crate) struct Batch {
     pub stepper: usize,
     pub steps: Vec<Py<Step>>,
     pub tokens: u64,
+    pub due_ns: u64,
 }
 
 fn elements_to_py(py: Python<'_>, elements: &[Element]) -> PyResult<Vec<(u64, u64, Py<PyAny>)>> {
@@ -855,6 +856,7 @@ impl PyScheduler {
                         stepper: l.stepper,
                         steps,
                         tokens: l.resource.tokens,
+                        due_ns: l.due_ns,
                     },
                 )
             })

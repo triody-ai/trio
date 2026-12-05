@@ -229,8 +229,10 @@ is refused there and not failed at the step that finds no slot.
 
 ## Process model
 
-One scheduler, whatever the devices. Each device's steppers run in order
-on a worker, so a page is never reused under a step in flight; a stepper
+One scheduler, whatever the devices. Each device's steppers take turns
+on a worker, the batch due first first, so a page is never reused under a
+step in flight and a later stage is not made to wait behind an earlier
+one's work for later output; a stepper
 whose steps hold no pages may have a worker of its own. A worker that finishes
 a step ticks the scheduler itself, so the devices keep each other busy
 without a thread in between. Python runs the math (model code, kernels)

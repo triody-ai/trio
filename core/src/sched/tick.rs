@@ -46,6 +46,11 @@ impl Scheduler {
                 batches.push(l);
             }
         }
+        // Steppers of one worker take turns, in the order their batches are handed over: in the order of the
+        // steppers, a video's next block was made before the frames of the block before it, which were due
+        // first and came a block late (0.64 s to a fresh server's first frame, where 0.39 once a block was
+        // held for its prompt).
+        batches.sort_by_key(|b| b.due_ns);
         batches
     }
 
@@ -332,6 +337,7 @@ impl Scheduler {
             steps,
             resource: total,
             made_ns: now_ns,
+            due_ns: earliest,
         };
         self.next_batch += 1;
         self.steppers[stepper].busy = true;

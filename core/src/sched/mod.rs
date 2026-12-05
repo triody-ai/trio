@@ -317,6 +317,9 @@ pub struct Batch {
     pub resource: Resource,
     /// When it was made (the tick's clock): what it waited after that to start is the engine's, not the batch's.
     pub made_ns: u64,
+    /// The earliest deadline of its steps (`u64::MAX`: none).  Of the batches waiting for one worker, the one
+    /// due first runs first.
+    pub due_ns: u64,
 }
 
 /// What a step made, whatever way its node advances: the positions it sampled, and the elements it made.
