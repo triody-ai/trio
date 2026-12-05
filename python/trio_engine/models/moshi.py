@@ -758,6 +758,7 @@ class Moshi(Stepper):
                     tokens=[0],
                     start=each * tpp - 1,
                     base=0,
+                    forgot=(0, 0),
                     pages=pages[i * each : (i + 1) * each] if pages and each > 1 else [scratch],
                 )
                 for i, s in enumerate(sessions[:n])
