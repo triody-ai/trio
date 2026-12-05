@@ -10,7 +10,7 @@ block is due when it plays, 0.75 s apart at 16 fps.
 
 What that gives a server:
 
-- **A video's first frames come 0.6 s after it is asked for**, and it
+- **A video's first frames come 0.40 s after it is asked for**, and it
   never stalls: the scheduler runs the block due soonest first, across every
   video.
 - **Videos are batched** where the card has room: the blocks of several
@@ -25,9 +25,10 @@ What that gives a server:
 
 ## What you need
 
-- **A GPU.** One H200 keeps one video at 16 fps, 832×480: its blocks
-  reach the viewer 758 ms apart at p99, for the 750 ms each plays, and over
-  thirty seconds every frame came at least 1.4 s before it played (`cesium bench self-forcing`, three runs). A second video is
+- **A GPU.** One H200 keeps one video at 16 fps, 832×480: its first
+  frames come 0.40 s after it is asked for, and over thirty seconds no
+  frame came after a player that started at the first would have shown
+  it (`cesium bench self-forcing`, three runs). A second video is
   refused; the recipe (`cesium/cookbook/self-forcing/h200.toml`) sets
   one. Smaller cards were not measured.
 - **The `self-forcing` extra:**
@@ -113,22 +114,23 @@ own past does.
 
 ## Limits
 
-- **One video an H200.** A block at a full window is 0.46 s of the
-  generator and 0.17 s of the decoder, one after the other on the card:
-  0.63 s a block for 0.75 s of video. Two videos are 0.81 s of the
-  generator and 0.36 s of the decoder a block, 1.17 s: the generator's
-  attention and the decoder's convolutions are bound by the card's
-  arithmetic, so a batch saves little over the videos one after the other,
-  and the decoder run beside the generator on a worker of its own takes
-  from it what it gives (0.64 s and 0.21 s a block, no sooner in all). The
-  vendor's own loop on the same card makes a block at a full window in
-  0.52 s and decodes it in 0.25 s: 0.77 s a block, slower than it plays.
+- **One video an H200.** A block at a full window is 0.44 s of the
+  generator and 0.16 s of the decoder, one after the other on the card:
+  0.60 s a block for 0.75 s of video. Two videos are 0.76 s of the
+  generator and 0.33 s of the decoder a block, 1.09 s: the generator's
+  attention and GEMMs and the decoder's convolutions are bound by the
+  card's arithmetic (a block is 243 TFLOP, 0.25 s at the H200's peak), so
+  a batch saves little over the videos one after the other, and the
+  decoder run beside the generator on a worker of its own takes from it
+  what it gives. The vendor's own loop on the same card makes a block at
+  a full window in 0.52 s and decodes it in 0.25 s: 0.77 s a block,
+  slower than it plays.
 - **A prompt plays within about a second and a half of being given.** A
   block after the first is made as late as it can be and still play on
   time: the scheduler holds it while the prompt can still change, so it is
   made of the newest prompt there is when it has to start, and its frames
   reach the player 0.36 s before they play at the median (0.87 s at
-  most) on an H200. A block already started is made of the prompt before. Until the
+  most). A block already started is made of the prompt before. Until the
   scheduler has measured what it misses a block by (sixteen blocks of a
   server's first video), it holds none, and the blocks run ahead.
 - **Prompts given faster than blocks are made are each encoded**, in
