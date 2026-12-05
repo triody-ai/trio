@@ -26,9 +26,13 @@ def _attention(
     CU,
     LENS,
     TABLES,
+    HOLES,
+    QB,
     scale,
     stride_qt,
     stride_qh,
+    stride_bt,
+    stride_bh,
     stride_kc,
     stride_kp,
     stride_kt,
@@ -46,6 +50,7 @@ def _attention(
     TPP: tl.constexpr,
     G: tl.constexpr,
     D: tl.constexpr,
+    HOLE: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
@@ -69,6 +74,15 @@ def _attention(
     q = tl.load(
         Q + q_rows[:, None] * stride_qt + head[:, None] * stride_qh + d[None, :], mask=row_ok[:, None], other=0.0
     )
+    if HOLE:  # the keys [lo, hi) are not seen, and those before lo are scored with the queries before
+        lo = tl.load(HOLES + 2 * b)
+        hi = tl.load(HOLES + 2 * b + 1)
+        qb = tl.load(
+            QB + q_rows[:, None] * stride_bt + head[:, None] * stride_bh + d[None, :], mask=row_ok[:, None], other=0.0
+        )
+    else:
+        lo = 0
+        hi = 0
 
     m_i = tl.full([BLOCK_M], float("-inf"), tl.float32)
     l_i = tl.zeros([BLOCK_M], tl.float32)
@@ -85,7 +99,11 @@ def _attention(
         base = (page // PPC).to(tl.int64) * stride_kc + (page % PPC) * stride_kp + (kpos % TPP) * stride_kt
         k = tl.load(K + base[:, None] + kvh * stride_kh + d[None, :], mask=k_ok[:, None], other=0.0)
         s = tl.dot(q, tl.trans(k)) * scale
+        if HOLE:
+            if j * BLOCK_N < lo:
+                s = tl.where(kpos[None, :] < lo, tl.dot(qb, tl.trans(k)) * scale, s)
         seen = (kpos[None, :] <= qpos[:, None]) & ((WINDOW == 0) | (kpos[None, :] > qpos[:, None] - WINDOW))
+        seen = seen & ((kpos[None, :] < lo) | (kpos[None, :] >= hi))
         s = tl.where(seen & k_ok[None, :] & row_ok[:, None], s, float("-inf"))
         m_new = tl.maximum(m_i, tl.max(s, 1))
         # A row with no key seen yet (a block wholly before its window) adds nothing, not exp(-inf + inf).
@@ -117,9 +135,13 @@ def _decode_split(
     CU,
     LENS,
     TABLES,
+    HOLES,
+    QB,
     scale,
     stride_qt,
     stride_qh,
+    stride_bt,
+    stride_bh,
     stride_kc,
     stride_kp,
     stride_kt,
@@ -136,6 +158,7 @@ def _decode_split(
     GP: tl.constexpr,
     D: tl.constexpr,
     S: tl.constexpr,
+    HOLE: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
     """One query a row (decode): split `sp` of S over the row's keys, for the G heads of a KV head.  Writes
@@ -150,6 +173,15 @@ def _decode_split(
     g_ok = g < G
     d = tl.arange(0, D)
     q = tl.load(Q + tok * stride_qt + (kvh * G + g)[:, None] * stride_qh + d[None, :], mask=g_ok[:, None], other=0.0)
+    if HOLE:
+        h_lo = tl.load(HOLES + 2 * b)
+        h_hi = tl.load(HOLES + 2 * b + 1)
+        qb = tl.load(
+            QB + tok * stride_bt + (kvh * G + g)[:, None] * stride_bh + d[None, :], mask=g_ok[:, None], other=0.0
+        )
+    else:
+        h_lo = 0
+        h_hi = 0
     per = tl.cdiv(tl.cdiv(L, S), BLOCK_N) * BLOCK_N
     lo = sp * per
     hi = tl.minimum(L, lo + per)
@@ -164,7 +196,11 @@ def _decode_split(
         kbase = (page // PPC).to(tl.int64) * stride_kc + (page % PPC) * stride_kp + (kpos % TPP) * stride_kt
         k = tl.load(K + kbase[:, None] + kvh * stride_kh + d[None, :], mask=k_ok[:, None], other=0.0)
         s = tl.dot(q, tl.trans(k)) * scale
-        s = tl.where(k_ok[None, :] & ((WINDOW == 0) | (kpos[None, :] >= L - WINDOW)), s, float("-inf"))
+        if HOLE:
+            if start < h_lo:
+                s = tl.where(kpos[None, :] < h_lo, tl.dot(qb, tl.trans(k)) * scale, s)
+        seen = k_ok & ((WINDOW == 0) | (kpos >= L - WINDOW)) & ((kpos < h_lo) | (kpos >= h_hi))
+        s = tl.where(seen[None, :], s, float("-inf"))
         m_new = tl.maximum(m_i, tl.max(s, 1))
         # A row with no key seen yet (a block wholly before its window) adds nothing, not exp(-inf + inf).
         m_ref = tl.where(m_new == float("-inf"), 0.0, m_new)
@@ -217,7 +253,7 @@ def _decode_merge(
 DECODE_SPLITS = 16
 
 
-def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, window):
+def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, window, hole, q_before):
     T, H, D = q.shape
     kvh = k_cache.shape[3]
     G = H // kvh
@@ -236,9 +272,13 @@ def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_pe
         cu_seqlens_q,
         seq_lens,
         block_tables,
+        seq_lens if hole is None else hole,
+        q_before,
         scale,
         q.stride(0),
         q.stride(1),
+        q_before.stride(0),
+        q_before.stride(1),
         k_cache.stride(0),
         k_cache.stride(1),
         k_cache.stride(2),
@@ -255,6 +295,7 @@ def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_pe
         GP=GP,
         D=D,
         S=S,
+        HOLE=hole is not None,
         BLOCK_N=64 if D <= 128 else 32,
         num_warps=4,
     )
@@ -266,15 +307,31 @@ def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_pe
 
 @register("attention", cuda)
 def attention(
-    q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, max_seqlen_q, window=0
+    q,
+    k_cache,
+    v_cache,
+    cu_seqlens_q,
+    seq_lens,
+    block_tables,
+    tokens_per_page,
+    scale,
+    max_seqlen_q,
+    window=0,
+    hole=None,
+    q_before=None,
 ):
     T, H, D = q.shape
+    # With no queries before given, the keys before a hole are scored with the queries.
+    q_before = q if q_before is None else q_before
+    assert q_before.stride(2) == 1 and (hole is None or hole.is_contiguous())
     kvh = k_cache.shape[3]
     G = H // kvh
     B = seq_lens.shape[0]
     max_q = max_seqlen_q
     if max_q == 1 and T == B:  # decode: a query a row
-        return _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, window)
+        return _decode(
+            q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, window, hole, q_before
+        )
     # Query rows per program (tokens x the group's heads): more for long prompts, so each block of keys
     # read is used by more queries; 128 rows of a large head would not fit the registers.
     block_m = 16 if max_q * G <= 16 else 64 if max_q * G <= 512 or D > 128 else 128
@@ -288,9 +345,13 @@ def attention(
         cu_seqlens_q,
         seq_lens,
         block_tables,
+        seq_lens if hole is None else hole,
+        q_before,
         scale,
         q.stride(0),
         q.stride(1),
+        q_before.stride(0),
+        q_before.stride(1),
         k_cache.stride(0),
         k_cache.stride(1),
         k_cache.stride(2),
@@ -308,6 +369,7 @@ def attention(
         TPP=tokens_per_page,
         G=G,
         D=D,
+        HOLE=hole is not None,
         BLOCK_M=block_m,
         BLOCK_N=64 if D <= 128 else 32,
         num_warps=4 if block_m == 16 else 8,

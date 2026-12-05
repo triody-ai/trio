@@ -106,6 +106,33 @@ def test_attention_keeps_to_a_window(rows, window):
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.parametrize(
+    "rows, holes",
+    [
+        # decode: a hole inside a page, one across pages, none, and one in a context of many splits
+        ([(1, 40), (1, 70), (1, 9), (1, 3000)], [(5, 13), (17, 50), (0, 0), (300, 330)]),
+        # prompts: a hole across blocks of keys, one ending where a page does, and a row with none
+        ([(20, 90), (7, 40), (64, 140)], [(33, 101), (3, 16), (0, 0)]),
+        ([(1, 200), (129, 400)], [(1, 2), (100, 131)]),
+    ],
+)
+def test_attention_hides_a_hole_and_reads_the_keys_before_it_with_the_queries_before(rows, holes):
+    """Keys [lo, hi) of a row's table are not seen, and those before lo are scored with `q_before`."""
+    q, kc, vc, cu, lens, tables = paged_case(13, rows, kvh=2, G=4, D=128, chunks=128, ppc=4)
+    before = torch.randn_like(q)
+    hole = torch.tensor(holes, device="cuda", dtype=torch.int32)
+    max_q = max(nq for nq, _ in rows)
+    args = (q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q)
+    got = paged.attention(*args, hole=hole, q_before=before)
+    want = reference.attention(*args, hole=hole, q_before=before)
+    assert not got.isnan().any()
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+    # And a hole of nothing is no hole.
+    torch.testing.assert_close(
+        paged.attention(*args, hole=torch.zeros_like(hole), q_before=before), paged.attention(*args)
+    )
+
+
 @pytest.mark.parametrize("D", [256, 32])
 def test_attention_other_head_dims(D):
     q, kc, vc, cu, lens, tables = paged_case(5, [(1, 40), (9, 9), (1, 130)], kvh=4, G=4, D=D)
