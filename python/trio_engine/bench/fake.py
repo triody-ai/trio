@@ -4,7 +4,9 @@
 
 Every frame (a paced wire) or unit (one that answers units) is answered exactly `--delay-ms` after the packet
 that completes it arrived, so a caller that reads anything but that delay is measuring itself.  `--most` calls
-at once are picked up and the rest refused, as a door does.  It speaks only what the caller says.
+at once are picked up and the rest refused, as a door does.  With `--asks`, a server that answers units asks
+each call a task as it answers the first, takes a result given back in `--delay-ms` later, and answers it with
+sound `--delay-ms` after that: the loop round the caller times.  It speaks only what the caller says.
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ import websockets
 from .caller import WIRES
 
 
-async def serve(wire_name: str, port: int, delay: float, most: int, stop: asyncio.Event | None = None) -> None:
+async def serve(
+    wire_name: str, port: int, delay: float, most: int, stop: asyncio.Event | None = None, asks: bool = False
+) -> None:
     wire = WIRES[wire_name]
     open_calls = [0]
 
@@ -102,7 +106,17 @@ async def serve(wire_name: str, port: int, delay: float, most: int, stop: asynci
                                 later({"type": "sglang.unit.done", "sglang": {"media_time": media}})
                             else:
                                 later({"type": "trio.unit.done", "unit": k})
+                            if asks and k == 0:
+                                item = {"type": "function_call", "call_id": "task-0", "name": "delegate"}
+                                later({"type": "response.output_item.done", "item": item})
                         heard += n
+                elif kind == "conversation.item.create":
+                    item = {"type": "function_call_output", "call_id": ev["item"]["call_id"]}
+                    later({"type": "conversation.item.created", "item": item})
+                    pcm = base64.b64encode(bytes(2 * unit)).decode()
+                    loop.call_later(
+                        2 * delay, out.put_nowait, json.dumps({"type": "response.output_audio.delta", "delta": pcm})
+                    )
                 elif kind in ("session.close", "input_audio_buffer.commit"):
                     await asyncio.sleep(delay)
                     await ws.send(
@@ -125,10 +139,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--delay-ms", type=float, default=20.0)
     p.add_argument("--most", type=int, default=10**6)
+    p.add_argument("--asks", action="store_true", help="ask each call a task, and answer its result")
     a = p.parse_args(argv)
     import uvloop
 
-    uvloop.run(serve(a.wire, a.port, a.delay_ms / 1000, a.most))
+    uvloop.run(serve(a.wire, a.port, a.delay_ms / 1000, a.most, asks=a.asks))
 
 
 if __name__ == "__main__":

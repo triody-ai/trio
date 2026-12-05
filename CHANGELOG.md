@@ -113,6 +113,9 @@ microphone a packet, and `python -m trio_engine.bench.goodcall` reads its runs:
 how many Erlangs a card carries with 99 % of calls good within a latency
 budget, and each call's latency against the calls on the line
 (`bench/results/goodcall`).
+A call asked a task (a function call) is given its result back `--task`
+seconds later, and `goodcall` reads how long the result took to go in and
+then to be heard.
 
 A call is answered a frame for every frame it sent. The silence the
 server makes a call's first frame up with, and a late one, moved its

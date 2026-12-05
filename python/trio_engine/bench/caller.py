@@ -17,7 +17,9 @@ arithmetic.  Three rules, each a bug an earlier driver had:
 A call is dialled at its time, says hello, and its clock starts when the server picks it up: packet k of its
 microphone is sent when it is whole, at pick-up + (k + 1) packets.  A packet is 20 ms, as a browser's
 microphone gives it (WebRTC's Opus), whatever the model's frame: what a server does with packets that are not
-its frames is its own business.  When the microphone ends, the call hangs up as soon as it is whole by the
+its frames is its own business.  A model that hands tasks off (`response.output_item.done`, a function call) is
+given each result back `--task` seconds after it asked, as a client that does the task would
+(`conversation.item.create`), and the server says when the result went in (`conversation.item.created`).  When the microphone ends, the call hangs up as soon as it is whole by the
 reader's rule (every unit answered; every frame back but the last DEFICIT, or the last packet's worth), or
 after `--drain` seconds, whichever comes first: every server is held exactly as long as it needs, and none
 longer because it never sends what the reader does not ask of it.  At the table's `until` the calls still on
@@ -71,8 +73,9 @@ def units_owed(packets: int, packet: int, per: int, ms: float, rate: int) -> int
 @dataclass(frozen=True)
 class Wire:
     """How one server is spoken to.  `heard` maps an event to ("audio", samples), ("unit", index), ("shift",
-    ms: the silence the server put before the call's audio, which moves its units) or ("error", text); anything
-    else is ignored."""
+    ms: the silence the server put before the call's audio, which moves its units), ("task", call id: a task
+    the model handed off), ("told", call id: its result went in) or ("error", text); anything else is
+    ignored."""
 
     name: str
     query: str  # after the URL's path
@@ -113,6 +116,10 @@ class Wire:
     def bye(self) -> list[bytes]:
         return []
 
+    def result(self, call_id: str, output: str) -> bytes:
+        return dumps({"type": "conversation.item.create",
+                      "item": {"type": "function_call_output", "call_id": call_id, "output": output}})  # fmt: skip
+
     def heard(self, ev: dict) -> tuple[str, object] | None:
         kind = ev.get("type")
         if kind in ("response.output_audio.delta", "response.audio.delta"):
@@ -147,6 +154,11 @@ class Trio(Wire):
             return "unit", ev["unit"]
         if kind == "session.updated" and "audio_start_ms" in (ev.get("session") or {}):
             return "shift", ev["session"]["audio_start_ms"]
+        item = ev.get("item") or {}
+        if kind == "response.output_item.done" and item.get("type") == "function_call":
+            return "task", item["call_id"]
+        if kind == "conversation.item.created" and item.get("type") == "function_call_output":
+            return "told", item["call_id"]
         return super().heard(ev)
 
 
@@ -276,6 +288,8 @@ class Kyutai(Wire):
         return None
 
 
+#: What a task's result says, given back (`--task`): a sentence, as the vendor's harness gives one.
+RESULT = "The weather in Singapore is sunny and 31 degrees."
 PERSONAPLEX = dict(rate=24_000, packet=round(24_000 * PACKET_S), paced=True, frame=1920, unit=0.0)
 MINICPM_O = dict(rate=16_000, packet=round(16_000 * PACKET_S), paced=False, frame=0, unit=1.0)
 WIRES: dict[str, Wire] = {
@@ -308,6 +322,7 @@ class Plan:
     calls: list  # [(index, arrivals.Call)]
     out: str
     until: float  # seconds after the start: who is still on the line is hung up on
+    task: float | None = None  # seconds a task takes before its result is given back; None: never given
 
 
 def r4(x: float) -> float:
@@ -318,6 +333,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
     t = lambda: time.monotonic() - plan.start  # noqa: E731
     rec: dict = {"call": i, "at": c.at, "seconds": c.seconds, "measured": c.measured}
     sends, audio, units, shifts, errors, hearings = [], [], [], [], [], []
+    tasks, given, told = [], [], []  # (call id, when): a task asked, its result given back, gone in
     owed = int(c.seconds * wire.rate) // wire.packet  # packets of microphone
     await asyncio.sleep(max(0.0, plan.start + c.at - time.monotonic()))
     rec["dialled"] = r4(t())
@@ -344,6 +360,11 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
             per = round(wire.unit * wire.rate)
             done = asyncio.Event()
             got, big, said = [0], [0], [0.0]  # samples heard; the most a message brought; the server's shift
+
+            async def give(call_id: str) -> None:  # the task is done: its result goes back
+                await asyncio.sleep(plan.task)
+                await ws.send(wire.result(call_id, RESULT), text=True)
+                given.append((call_id, r4(t())))
 
             def answered() -> None:  # every unit owed, where the server says its units begin
                 if wire.unit and len(units) >= units_owed(owed, wire.packet, per, said[0], wire.rate):
@@ -372,6 +393,12 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                         shifts.append((now, h[1]))
                         said[0] = h[1]
                         answered()
+                    elif h[0] == "task":
+                        tasks.append((h[1], now))
+                        if plan.task is not None:
+                            hearings.append(asyncio.ensure_future(give(h[1])))
+                    elif h[0] == "told":
+                        told.append((h[1], now))
                     elif h[0] == "error":
                         errors.append((now, h[1]))
 
@@ -405,11 +432,13 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
     except (OSError, TimeoutError, websockets.WebSocketException) as e:
         rec["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
-        for h in hearings:  # what ended the call's listening, if not its hanging up, is the call's error
+        for h in hearings:  # what ended the call's listening or giving, if not its hanging up, is its error
             if h.done() and not h.cancelled() and h.exception() is not None:
                 rec.setdefault("error", f"listening: {type(h.exception()).__name__}: {h.exception()}"[:300])
             h.cancel()
         rec.update(sends=sends, audio=audio, units=units, shifts=shifts, errors=errors, ended=r4(t()))
+        if tasks:
+            rec.update(tasks=tasks, given=given, told=told)
         out.write(dumps(rec) + b"\n")
         out.flush()
 
@@ -470,7 +499,7 @@ def run(a: argparse.Namespace) -> int:
     plans = [
         Plan(a.wire, a.url, a.clip, a.voice, a.persona, a.drain, start,
              [(i, c) for i, c in enumerate(calls) if i % k == j], str(out / f"calls-{j}.jsonl"),
-             about.get("until", math.inf))
+             about.get("until", math.inf), a.task)
         for j in range(k)
     ]  # fmt: skip
     meta = {
@@ -482,6 +511,7 @@ def run(a: argparse.Namespace) -> int:
         "voice": a.voice,
         "persona": a.persona,
         "drain": a.drain,
+        "task": a.task,
         "peak": peak,
         "workers": k,
         "note": dict(kv.split("=", 1) for kv in a.note),
@@ -510,6 +540,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--voice", default="NATF2")
     p.add_argument("--persona", default="You are a concise and helpful assistant.")
     p.add_argument("--drain", type=float, default=5.0, help="seconds a call waits for what it is owed")
+    p.add_argument("--task", type=float, help="seconds a task the model hands off takes, its result then given back")
     p.add_argument("--out", required=True)
     p.add_argument("--workers", type=int, default=0, help="processes; 0: one for every --per-worker calls at the peak")
     p.add_argument("--per-worker", type=int, default=24)

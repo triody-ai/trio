@@ -203,6 +203,42 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
     assert math.isclose(goodcall.attainment(run, 0.020), 0.0)
 
 
+def test_a_result_given_back_is_timed_from_going_in_to_the_first_sound_of_its_answer(tmp_path):
+    pytest.importorskip("websockets")
+    pytest.importorskip("uvloop")
+    from trio_engine.bench.caller import WIRES
+
+    w = WIRES["trio-minicpm-o"]
+    clip = tmp_path / "mic.wav"
+    with wave.open(str(clip), "wb") as f:
+        f.setparams((1, 2, w.rate, 0, "NONE", "NONE"))
+        f.writeframes(np.random.default_rng(0).normal(0, 800, 4 * w.rate).astype("<i2").tobytes())
+    table = tmp_path / "t.json"
+    calls = arrivals.poisson(3, arrivals.Durations(4, 0.3, 3, 6), warm=1, window=4, seed=1)
+    table.write_text(json.dumps(arrivals.table(calls, kind="poisson", load=3)))
+    env = {"PYTHONPATH": str(ROOT / "python")}
+    port = a_port()
+    server = subprocess.Popen([sys.executable, "-m", "trio_engine.bench.fake", "--wire", "trio-minicpm-o", "--port",
+                               str(port), "--delay-ms", "30", "--asks"], env=env)  # fmt: skip
+    try:
+        time.sleep(1.0)
+        out = tmp_path / "run"
+        subprocess.run([sys.executable, "-m", "trio_engine.bench.caller", "--wire", "trio-minicpm-o", "--table",
+                        str(table), "--url", f"ws://127.0.0.1:{port}/v1/realtime", "--clip", str(clip), "--out",
+                        str(out), "--drain", "1", "--lead", "1", "--task", "0.5"], env=env, check=True, timeout=120)  # fmt: skip
+    finally:
+        server.kill()
+    run = goodcall.read_run(out)
+    inn = [c for c in run["calls"] if c["in"]]
+    assert inn and all(c["told"]["tasks"] == c["told"]["given"] == len(c["told"]["reply"]) == 1 for c in inn)
+    # The server lets the result in 30 ms after it was given, and answers 30 ms later: the client may hear the two
+    # nearly at once on a loaded machine, but never the answer sooner than 60 ms after it gave the result, nor
+    # either timed from the task's asking (0.5 s before).
+    for c in inn:
+        wait, reply = c["told"]["wait"][0], c["told"]["reply"][0]
+        assert 0.029 <= wait <= 0.25 and 0 <= reply and 0.059 <= wait + reply <= 0.3
+
+
 def test_the_floor_is_the_fastest_systems_serial_calls_and_no_curve_reads_them():
     def run(system, kind, p99s, load=None):
         calls = [{"measured": True, "in": True, "whole": True, "error": None, "rang": 0.1, "p99": p} for p in p99s]

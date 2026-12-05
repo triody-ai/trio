@@ -26,6 +26,12 @@
 #   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
 #   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
 #                     (realtime-venus96: at 96 slots); its calls are asked tasks and tell it no results
+
+#   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
+#   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
+#   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
+#                     (realtime-venus96: at 96 slots); with TASK=s, each task a call is asked is done in s seconds
+#                     and its result given back, and the reader times the loop round
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
@@ -48,7 +54,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap" && git -C "$here" archive HEAD | tar -x -C "$snap" || exit 1
     plan=$2
     shift 2
-    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-12},JOURNAL=${JOURNAL:-}" "$snap/scripts/hpc_goodcall.sh"
+    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-12},JOURNAL=${JOURNAL:-},TASK=${TASK:-}" "$snap/scripts/hpc_goodcall.sh"
     echo "snapshot $snap ($rev)"
     exit
 fi
@@ -151,7 +157,7 @@ start() {
 
     trio@minicpm-o*|trio@realtime-venus*)
         local slots=${2#minicpm-o} model=$MINICPM
-        [[ $2 = realtime-venus* ]] && slots=${2#realtime-venus} model=$VENUS
+        [[ $2 = realtime-venus* ]] && slots=${2#realtime-venus} model=$VENUS/Realtime-Venus-Omni
         slots=${slots:-160}
         build_box && use_core box || return 1
         WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
@@ -239,6 +245,9 @@ drive() {  # system config load seed: one run
     [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
         ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+
+    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
+        ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} ${TASK:+--task "$TASK"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
     [ -n "$journal" ] && { curl -sf "$HTTP/journal?save=$d/journal" > "$d/journal.json" || say "  no journal"; }
@@ -294,6 +303,10 @@ for server in "${servers[@]}"; do
         > "$RAW/warm-$JOB.json"
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
         --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+
+    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
+        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        ${TASK:+--task "$TASK"} \
         > "$RAW/logs/warm-$JOB-$system-$config.log" 2>&1 || say "$system@$config: the warm-up's caller failed (logs/warm-*)"
     for load in ${loads//-/ }; do
         for seed in ${SEEDS//-/ }; do
