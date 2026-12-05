@@ -27,7 +27,9 @@ class Manifest:
     - a window: every step takes up to `stride` new positions of the node's
       input with `lookback` before them.  With `first`, the steps start at
       `first` and grow with what came before (first, first, 2 first, ...) up
-      to `stride`: a short first step for a reader that wants output soon.
+      to `stride`: a short first step for a reader that wants output soon.  A
+      node may read a second stream beside its window: an element of it is
+      the next step's (`step.beside`), whole, and waits for no stride.
     - `num_inference_steps` steps of denoising over resident state, then one output.
     """
 

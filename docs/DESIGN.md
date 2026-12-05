@@ -154,6 +154,11 @@ has to start, as long as the world may still change what conditions it:
 the blocks of a video are made as late as they can be, so what plays is
 what was asked last, and not what was asked when the block was made
 ahead. The pipeline names steppers,
+
+another (a prompt's hidden states, then its conditions), and a window one
+more beside the stream it advances over, whose elements wait for no
+stride: each is the next step's, whole (what a call is told, read
+between two of its seconds). The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a session is opened.
 

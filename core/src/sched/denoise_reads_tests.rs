@@ -314,10 +314,7 @@ fn only_a_denoiser_reads_more_than_one_stream() {
         )
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("only a denoising node reads more than one"),
-        "{err}"
-    );
+    assert!(err.contains("advances by a token reads one"), "{err}");
 }
 
 #[test]

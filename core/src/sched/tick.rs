@@ -279,7 +279,8 @@ impl Scheduler {
         if !(spec.chunks.is_some() && steps[0].kind.chunk()) {
             let round = steps.iter().any(|step| {
                 let session = &self.sessions[&step.session];
-                fed_by_world(session, step.node) && dated_by_world(session, step.node)
+                fed_by_world(session, step.node)
+                    && dated_by_world(&self.steppers, session, step.node)
             });
             let k = self.cut(stepper, &made, round, now_ns);
             for step in steps.drain(k..).rev() {
@@ -391,7 +392,7 @@ impl Scheduler {
             && !session.nodes[n].done()
             && !self.runnable(session, n)
             && fed_by_world(session, n)
-            && dated_by_world(session, n)
+            && dated_by_world(&self.steppers, session, n)
     }
 
     /// Whether node `n` of `session` makes what the world may still steer: it is conditioned on the newest of its

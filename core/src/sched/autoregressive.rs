@@ -152,6 +152,7 @@ impl Autoregressive {
         self.release(spec, arena);
         Ok(Applied {
             consumed_input,
+            consumed_beside: None,
             finished,
             cut: told,
         })

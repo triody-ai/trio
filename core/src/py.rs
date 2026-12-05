@@ -290,6 +290,8 @@ pub(crate) struct Step {
     pub context: Vec<i32>,
     /// A window's elements, or the whole stream a denoising node reads: (pos, len, payload).
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
+    /// A window's element of the stream beside it, taken whole when it comes: (pos, len, payload).
+    pub beside: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
     pub to_pos: u64,
     pub fresh: u64,
@@ -339,6 +341,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         emit: Vec::new(),
         context: Vec::new(),
         elements: Vec::new(),
+        beside: Vec::new(),
         from_pos: 0,
         to_pos: 0,
         fresh: 0,
@@ -393,6 +396,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             fresh,
             last,
             emit,
+            beside,
             cond,
             state,
         } => {
@@ -402,6 +406,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             step.emit = emit.clone();
             step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
             step.elements = elements_to_py(py, elements)?;
+            step.beside = elements_to_py(py, beside)?;
             step.from_pos = *from;
             step.to_pos = *to;
             step.last = *last;

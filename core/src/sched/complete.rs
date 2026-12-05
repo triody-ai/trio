@@ -79,6 +79,7 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         let Applied {
             consumed_input,
+            consumed_beside,
             finished,
             cut,
         } = {
@@ -89,6 +90,11 @@ impl Scheduler {
         if let Some(to) = consumed_input {
             let (reader, input) = input_reader(&session.pipeline, n);
             dropped = session.streams[input].advance(reader, to, spec.advance.lookback());
+        }
+        if let Some(to) = consumed_beside {
+            let s = session.pipeline.nodes[n].inputs[1];
+            let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
+            dropped.extend(session.streams[s].advance(reader, to, 0));
         }
         if finished {
             // A done node reads no more: its cursors must not hold their writers back.

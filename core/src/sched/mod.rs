@@ -71,7 +71,9 @@ pub enum Advance {
     /// Every step takes up to `stride` new positions of the node's input with
     /// `lookback` before them.  With `first`, the steps start at `first` and
     /// grow with what came before (first, first, 2 first, ...) up to `stride`:
-    /// a short first step for a reader that wants its first output soon.
+    /// a short first step for a reader that wants its first output soon.  A
+    /// node may read a second stream beside its window, which waits for no
+    /// stride: an element of it comes, and the next step takes it.
     Window {
         stride: u64,
         lookback: u64,
@@ -123,9 +125,23 @@ impl Advance {
         }
     }
 
-    /// Whether a node that advances this way may read more than one stream: a denoiser does, each whole.
-    pub(super) fn reads_several(&self) -> bool {
-        matches!(self, Advance::Denoise { .. })
+    /// The most streams a node that advances this way reads: a denoiser any number, each whole; a window its
+    /// window and one beside it.
+    pub(super) fn reads(&self) -> usize {
+        match self {
+            Advance::Autoregressive => 1,
+            Advance::Window { .. } => 2,
+            Advance::Denoise { .. } => usize::MAX,
+        }
+    }
+
+    /// Of a node's `inputs`, those its steps wait for: a window's, its window alone, since what comes beside
+    /// it comes when it comes and is taken then.
+    pub(super) fn waits_on<'a>(&self, inputs: &'a [usize]) -> &'a [usize] {
+        match self {
+            Advance::Window { .. } => &inputs[..inputs.len().min(1)],
+            _ => inputs,
+        }
     }
 }
 
@@ -285,6 +301,9 @@ pub enum StepKind {
         /// Pages for what this step emits: one per fresh position, when the stepper emits pages.
         emit: Vec<PageId>,
         last: bool,
+        /// What came beside the window since the node's last step: the next element of its second input,
+        /// whole, if there is one.
+        beside: Vec<Element>,
         cond: Option<Payload>,
         /// The node's resident state, where its stepper keeps one: the same pages every step.
         state: Vec<PageId>,
@@ -516,6 +535,8 @@ impl Reading {
 /// reads one as it goes, and whether it is done.
 struct Applied {
     consumed_input: Option<u64>,
+    /// How far a window's step read the stream beside it, if it took anything of it.
+    consumed_beside: Option<u64>,
     finished: bool,
     /// The step told its node of a cut (`Event::Cut`): the position of its first output it said first.
     cut: Option<u64>,
@@ -557,6 +578,8 @@ struct Window {
     /// back no further, and its first steps are short again.
     stretch: u32,
     start: u64,
+    /// How far it has read the stream beside its window.
+    beside: u64,
     cond: Option<Payload>,
     done: bool,
     /// Its resident state, where its stepper keeps one (`Manifest.state_pages`): taken at its first step, held
@@ -1155,13 +1178,14 @@ fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
 /// Whether what the world still feeds node `n` comes on a clock: every open stream the client gives, behind it,
 /// is dated.  A batch is held for steps the world is still to feed; a stream without a clock promises nothing
 /// (a caller who has not spoken yet, a prompt typed whenever), and nobody waits on it.
-fn dated_by_world(session: &Session, n: usize) -> bool {
-    session.pipeline.nodes[n]
-        .inputs
+fn dated_by_world(steppers: &[StepperState], session: &Session, n: usize) -> bool {
+    let advance = steppers[session.steppers[n]].spec.advance;
+    advance
+        .waits_on(&session.pipeline.nodes[n].inputs)
         .iter()
         .all(|&s| match session.pipeline.writer(s) {
             None => session.streams[s].closed().is_some() || session.streams[s].clock.is_some(),
-            Some(w) => dated_by_world(session, w),
+            Some(w) => dated_by_world(steppers, session, w),
         })
 }
 
@@ -1252,6 +1276,8 @@ fn block_hashes(
     out
 }
 
+#[cfg(test)]
+mod beside_tests;
 #[cfg(test)]
 mod denoise_reads_tests;
 #[cfg(test)]

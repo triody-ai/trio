@@ -242,9 +242,10 @@ impl Scheduler {
                 .stepper(&node.stepper)
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[stepper].spec;
-            if node.inputs.len() > 1 && !spec.advance.reads_several() {
+            if node.inputs.len() > spec.advance.reads() {
                 return Err(format!(
-                    "node {} reads {} streams: only a denoising node reads more than one",
+                    "node {} reads {} streams: a node that advances by a token reads one, and by a window \
+                     two (its window, and a stream beside it)",
                     node.name,
                     node.inputs.len()
                 ));
