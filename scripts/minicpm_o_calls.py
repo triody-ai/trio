@@ -27,6 +27,12 @@ What is read of a call, as there:
             for the beat is the engine's
   late      a unit whose lag is over a second, or that was never answered
   response  end of a question to the first code of speech after it (SGLang-Omni's is to the first audio)
+
+With `--remember` each call keeps its seconds on the host (`Omni(remember=...)`), and with `--ask` asks what it
+remembers in words every so many seconds: a branch of the call is opened on what the question recalls
+(`Omni.recall`, `Omni.branch`), its ear begun as the call's is, told the question and given the call's
+microphone, and closed `--answer` seconds on.  What is read of each question: how long recalling took on the
+host, the branch's prompt, and from the question to the branch's first token and its first code of speech.
 """
 
 from __future__ import annotations
@@ -56,6 +62,8 @@ from trio_engine.models.minicpm_o.see import HEADER
 from trio_engine.models.minicpm_o.call import Answers
 
 UNIT = 1.0
+#: What a call asks of what it remembers (`--ask`).
+QUESTION = "What did you see a few minutes ago, and what was being said then?"
 SLICES = 10  # positions of the microphone to a unit: a tenth of a second each
 BEAT = UNIT / SLICES
 
@@ -214,9 +222,9 @@ MEMORY: dict = {}
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     from trio_engine.assembly import TOLD
 
-    omni = Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
+    omni = Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context, remember=a.remember)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
-    most = TOLD if call.get("told") else 0
+    most = TOLD if call.get("told") or a.ask else 0
     if a.camera is not None or (most and a.mic):
         ear = Senses(a.model, dtype=dtype, slots=sessions, told=most)
     else:
@@ -527,6 +535,9 @@ class Call:
         self.next = 0  # the tenth of a second to give next
         self.events: list = []
         self.over = threading.Event()
+        self.asks: list[Call] = []  # the branches its questions were answered on, the last maybe still open
+        self.read: dict = {}  # of a branch: what asking took
+        self.asked, self.until, self.closed = 0.0, 0, False  # of a branch: when, the tenth it closes at, and if
 
     def on_event(self, e) -> None:
         self.events.append((time.monotonic(), e))
@@ -534,7 +545,48 @@ class Call:
             self.over.set()
 
 
-def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list[bytes], questions: list) -> dict:
+def ask(a, engine, p, omni, speech, ear, prompt, c: Call, at: float, clock: Clock) -> Call:
+    """Call `c` asks what it remembers, at `at`: a branch of it, opened on what the question recalls and told the
+    question, whose microphone is the call's from its next second (`clock`)."""
+    b = Call(at)
+    began = time.perf_counter()
+    pieces = omni.recall(c.session, a.question)
+    tokens, cond = omni.branch(prompt[0], "voice", pieces)
+    recalled = time.perf_counter()
+    memory = omni.memories.get(c.session)
+    kept = [] if memory is None else {id(s): s for s in (*memory.archive, *memory.hot, *memory.audio)}.values()
+    b.read = {
+        "recall_ms": round(1e3 * (recalled - began), 2),
+        "pieces": len(pieces),
+        "positions": len(tokens),
+        "remembered_s": len(kept),
+        "remembered_mib": round(sum(s.vectors.nbytes for s in kept) / 2**20, 2),
+    }
+    try:
+        b.session = open_call(engine, p, omni, speech, (tokens, cond), b.on_event, clock=clock)
+    except Refused as e:
+        b.refused = str(e.args[0])
+        return b
+    ear.fork(b.session, c.session)
+    engine.append(b.session, "told", [(("bytes", a.asked), 1)])
+    b.asked = time.monotonic()
+    return b
+
+
+def answered(b: Call) -> dict:
+    """What asking took on a branch: from the question to its first token, and to its first code of speech."""
+    out = {**b.read, "at": b.start, "refused": b.refused}
+    if b.session is not None:
+        for stream, key in (("omni.text", "first_token_ms"), ("speech.s3", "first_code_ms")):
+            first = next((at for at, x in tokens_of(b.events, stream)), None)
+            out[key] = None if first is None else round(1e3 * (first - b.asked), 1)
+        out["ended"] = b.events[-1][1].kind if b.events else None
+    return out
+
+
+def level(
+    a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list[bytes], questions: list, ear=None
+) -> dict:
     """`n` calls of `seconds`, in real time."""
     calls = [Call(s) for s in starts(n, a.period)]
     busy: dict[str, list] = {}
@@ -568,26 +620,46 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
                 except Refused as e:
                     c.refused = str(e.args[0])
                     continue
+            branch = c.asks[-1] if c.asks and c.asks[-1].session is not None and not c.asks[-1].closed else None
+            if branch is not None and c.next >= branch.until:
+                branch.closed = True
+                closing.append(branch.session)
+                branch = None
+            due = a.ask and c.next % SLICES == 0 and c.next + a.answer * SLICES < total
+            if due and at >= c.start + (len(c.asks) + 1) * a.ask and (not c.asks or c.asks[-1].closed):
+                first = c.start + (c.next + 1) * BEAT
+                clock = Clock(start=t0 + first + UNIT, rate=SLICES / UNIT, lead=a.lead)
+                b = ask(a, engine, p, omni, speech, ear, prompt, c, at, clock)
+                b.until, b.closed = c.next + a.answer * SLICES, b.session is None
+                c.asks.append(b)
+                branch = b if b.session is not None else None
             while c.next < total and c.start + (c.next + 1) * BEAT <= at + 1e-9:
                 given.append((c.session, "mic", [(("bytes", slices[c.next]), 1)]))
+                if branch is not None:
+                    given.append((branch.session, "mic", [(("bytes", slices[c.next]), 1)]))
                 c.next += 1
             if c.next == total:
                 closing.append(c.session)
+                if branch is not None:
+                    branch.closed = True
+                    closing.append(branch.session)
         engine.append_all(given)
         for session in closing:
             for stream in p.inputs:
                 engine.close(session, stream.name)
     deadline = time.monotonic() + 60
     for c in calls:
-        if c.session is not None:
-            c.over.wait(max(0.0, deadline - time.monotonic()))
+        for b in [c, *c.asks]:
+            if b.session is not None:
+                b.over.wait(max(0.0, deadline - time.monotonic()))
     watched.set()
     engine.core.stop()
     engine.on_batch.remove(count)
     after = engine.counts()
     for c in calls:  # a call that would not end is no part of the next level
-        if c.session is not None and not c.over.is_set():
-            engine.abort(c.session)
+        for b in [c, *c.asks]:
+            if b.session is not None and not b.over.is_set():
+                engine.abort(b.session)
 
     t = omni.tokens
     read, lags, steady, delays, spoke, codes_total, stops_total = [], [], [], [], 0, 0, 0
@@ -648,6 +720,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
                 "decoder_stops": len(stops),
                 # [minute of the call, the most positions, the most pages of KV] it held in it.
                 "held": [[k, *m] for k, (_, m) in enumerate(sorted(omni.held.get(c.session, {}).items()))],
+                "asks": [answered(b) for b in c.asks],
             }
         )
     accepted = [c for c in calls if c.session is not None]
@@ -687,6 +760,18 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             "units": len(steady),
             "late": sum(x > UNIT for x in steady),
             "lag_ms": quantiles(steady),
+        },
+        "asks": {
+            "remember_s": a.remember,
+            "every_s": a.ask,
+            "answer_s": a.answer,
+            "question": len(a.question),
+            "asked": sum(len(c.asks) for c in calls),
+            "refused": sum(b.refused is not None for c in calls for b in c.asks),
+            **{
+                key: quantiles([x[key] for c in calls for b in c.asks if (x := answered(b)).get(key) is not None], 1)
+                for key in ("recall_ms", "positions", "pieces", "remembered_mib", "first_token_ms", "first_code_ms")
+            },
         },
         "response_delay_ms": quantiles([d for d in delays if d is not None])
         | {
@@ -751,7 +836,27 @@ def run(a) -> None:
     notes = dict(n.split("=", 1) for n in a.note)
     print(f"up after {startup:.0f}s", flush=True)
     # A fresh engine pays for its first calls: one unscored level at its widest first, as the baseline's has.
-    warm = level(a, max(levels), min(30, seconds), engine, p, omni, speech, prompt, slices, questions[:2])
+    a.question, a.asked = [], b""
+    if a.remember and torch.cuda.is_available():
+        # What reading kept KV back from the host would cost a question, beside computing it again: the card's
+        # copy from pinned host memory, a GiB of it.
+        host = torch.empty(1 << 30, dtype=torch.uint8, pin_memory=True)
+        card = torch.empty_like(host, device=a.device)
+        card.copy_(host)
+        torch.cuda.synchronize()
+        began = time.perf_counter()
+        for _ in range(4):
+            card.copy_(host, non_blocking=True)
+        torch.cuda.synchronize()
+        MEMORY["host_to_card_gib_s"] = round(4 / (time.perf_counter() - began), 1)
+        del host, card
+        torch.cuda.empty_cache()
+    if a.ask:
+        from trio_engine.models import loader
+
+        a.question = Tokenizer(Path(a.model)).encode(QUESTION)
+        a.asked = raw(loader.rows(loader.resolve(a.model), "llm.model.embed_tokens.weight", a.question).to(dtype))
+    warm = level(a, max(levels), min(30, seconds), engine, p, omni, speech, prompt, slices, questions[:2], ear)
     print(json.dumps({"warm": max(levels), "units": warm["units"], "lag_ms": warm["lag_ms"]}), flush=True)
     for n in levels:
         while len(engine):
@@ -759,7 +864,7 @@ def run(a) -> None:
         seen, sampled = {}, threading.Event()
         if a.profile:
             threading.Thread(target=stacks, args=(seen, sampled), daemon=True).start()
-        out = level(a, n, seconds, engine, p, omni, speech, prompt, slices, questions)
+        out = level(a, n, seconds, engine, p, omni, speech, prompt, slices, questions, ear)
         sampled.set()
         if a.profile:
             lines = [f"{thread};{stack} {count}" for (thread, stack), count in sorted(seen.items())]
@@ -789,6 +894,7 @@ def run(a) -> None:
         brief |= {
             "waits": out["waits"],
             "speaking": round(out["speaking_units_fraction"], 3),
+            **({"asks": out["asks"]} if a.ask else {}),
             "stops": [out["spoken_units"], out["decoder_stops"]],
         }
         print(json.dumps({"sessions": n, **brief, "pacing_ms_max": out["pacing_ms_max"]}), flush=True)
@@ -846,6 +952,11 @@ def main() -> None:
         default=BEAT,
         help="seconds before its time an answer should be ready; a beat: it is due when its second is whole",
     )
+    s.add_argument(
+        "--remember", type=float, default=0.0, help="seconds of a call it keeps on the host for questions (Omni)"
+    )
+    s.add_argument("--ask", type=float, default=0.0, help="with --remember: seconds from a call's question to its next")
+    s.add_argument("--answer", type=int, default=8, help="seconds a question's branch is given the microphone")
     s.add_argument("--profile", action="store_true", help="every thread's stacks, sampled, beside a level's result")
     s.add_argument(
         "--policy",
