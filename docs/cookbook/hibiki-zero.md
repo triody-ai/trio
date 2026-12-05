@@ -33,7 +33,8 @@ serves two wires for one call: `ws://localhost:8000/v1/realtime` for a
 program and `http://localhost:8000/v1/realtime/calls` for a browser.
 
 `--sessions` is how many calls the server takes at once; one more is
-refused. A slot for each is set aside at startup. The default is 64:
+refused. A slot for each is set aside at startup. Unless said, it is
+what the card's recipe measured (141 on an H200), else 64:
 
 ```bash
 cesium serve kyutai/hibiki-zero-3b-pytorch-bf16 --sessions 32
@@ -76,6 +77,30 @@ hangs up (`input_audio_buffer.commit`), the call is not over: the model
 is told the speech has ended, hears silence, and finishes what it was
 saying. When it says its text is over the call ends with
 `response.done`. This is how kyutai's own `run_inference` ends a file.
+
+## How many calls a card holds
+
+On one H200, calls of French arriving at random (Poisson, a call's
+length log-normal around 45 s, 20 ms of microphone a packet), driven and
+read by cesium's good-call bench (`python -m cesium.bench.caller`, then
+`python -m cesium.bench.goodcall`). Latency is from the packet that
+completes a frame to the frame of translation it makes, on one machine.
+
+| Calls on the line (average) | 1 | 64 | 96 | 128 |
+|---|---|---|---|---|
+| p99 of a call, median over calls | 36 ms | 59 ms | 67 ms | 75 ms |
+| calls let in | all | all | all | 94 % |
+
+Every call let in was whole: every frame it was owed, in real time. The
+card carries 101 calls on average with 99 % of them good and their p99
+within 103 ms. Past that the door refuses the calls it could not keep
+on time, and those it lets in stay on time. At the most, 141 calls were on
+the line at once; the H200 recipe
+(`cesium/cookbook/hibiki-zero/h200.toml`) sets 141 slots.
+
+kyutai's own server (`hibiki-zero serve`, bf16, the same card and the
+same twelve calls one at a time) answers a call alone in 28 ms. It
+serves one call at a time: a second waits for the first to hang up.
 
 ## Limits
 

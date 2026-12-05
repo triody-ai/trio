@@ -5,8 +5,10 @@
 cesium serves Hibiki-Zero, kyutai's simultaneous translator from French,
 Spanish, Portuguese and German into English (`kyutai/hibiki-zero-3b-pytorch-bf16`),
 as calls on `/v1/realtime`: every call's frame of a beat is one batch
-through Mimi, the model and Mimi again. `docs/cookbook/hibiki-zero.md` says
-how.
+through Mimi, the model and Mimi again. On one H200 it carries 101 calls
+under random arrivals with 99 % of them answered within 103 ms, where
+kyutai's own server serves one call at a time. `docs/cookbook/hibiki-zero.md`
+says how.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
