@@ -126,6 +126,11 @@ call's position after it for as many positions as the stepper was seen to
 say of one. It booked a beat as one batch of a position a call, and let in
 calls whose seconds took longer than a second.
 
+A prompt read in one batch with the positions of calls that are talking
+(MiniCPM-o's backbone) takes the time their steps leave it, and the rest
+of it goes in later batches: a question asked of a Realtime-Venus call,
+read on the seconds it recalls, made every call's second late with it.
+
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.

@@ -216,7 +216,13 @@ then never makes one batch of chunks and positions, writes down what each
 program was seen to take, and gives a prompt that has to give way the
 largest program that will be over in time, filled to its tokens. A call
 that picks up while others are talking has its prompt read between their
-frames.
+frames. A stepper that runs a prompt in one batch with positions gives
+its chunk the time the batch's other steps and those about to come leave,
+as the fit foresees it with the stepper's guard over that, and no more;
+the rest goes in what later batches leave. That bound is only as good as
+the fit, which has seen batches with chunks in them as they ran: a
+question asked of a call, answered on thousands of positions of what it
+recalls, is read over a few beats and makes no call late.
 
 Steps of a token a row are programs too, a captured graph for each of a
 few sizes of batch, and a batch runs as the smallest that holds it. Its

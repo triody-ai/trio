@@ -2665,3 +2665,102 @@ fn a_stall_is_no_part_of_the_jitter() {
     }
     assert_eq!(st.jitter(), spread);
 }
+
+#[test]
+fn a_prompt_rides_with_the_calls_in_the_time_they_leave_it_and_the_rest_goes_later() {
+    let (mut s, page_class, call) = calls();
+    // The model, which runs prompts and positions as one batch, takes 1 ms a batch and 1 ms a position.
+    for rows in 1..=4u64 {
+        for tokens in [rows, rows + 8, rows + 30] {
+            for ctx in [0, 600] {
+                let r = Resource {
+                    rows,
+                    tokens,
+                    tokens_ctx: ctx * tokens,
+                    state_bytes: 0,
+                };
+                s.steppers[1].cost.update(r, 0.001 + 0.001 * tokens as f64);
+            }
+        }
+    }
+    // Call 1 is talking, ten frames a second; a session comes with forty positions of prompt.
+    call(&mut s, 1).unwrap();
+    let clock = Clock {
+        start_ns: 1_000_000_000,
+        rate: 10.0,
+        lead_ns: 0,
+    };
+    s.clock(1, 0, clock).unwrap();
+    frame(&mut s, page_class, &[1]);
+    let mut whole = Pipeline::default();
+    whole.outputs = whole.add("lm", "lm", None, &["text"], 64);
+    let sampling = SamplingParams {
+        max_new: 0,
+        ..Default::default()
+    };
+    s.open(
+        2,
+        whole,
+        HashMap::from([(0, Payload::Tokens(vec![2; 40]))]),
+        HashMap::from([(0, sampling)]),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let guard = s.guard_ns(1);
+    // 12 ms before the next frame's step has to start: a batch of the prompt alone, over by then.
+    let (_, go) = s.ahead(1, 0).unwrap();
+    let l = s.schedule(go - 12_000_000 - guard);
+    let first = rows(&l);
+    assert_eq!(first.len(), 1);
+    assert!(
+        (1..=11).contains(&first[0].1),
+        "a chunk over by the frame's step: {first:?}"
+    );
+    let predicted = s.predict(1, l[0].resource).unwrap();
+    assert!(predicted <= 0.012 + 1e-9, "{predicted}");
+    s.complete(l[0].id, vec![StepOutput::nothing()], predicted)
+        .unwrap();
+    // The frame comes, the call's position due at 1.1 s, 10 ms ahead.  While the encoder reads it, a chunk
+    // of the prompt that is foreseen to be over by when the position has to start; then the position, and
+    // of the prompt what fits beside it before its deadline.
+    s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)], 0).unwrap();
+    let due = 1_100_000_000;
+    let mut now = due - 10_000_000 - guard;
+    let (_, go) = s.ahead(1, now).unwrap();
+    let l = s.schedule(now);
+    let ear = l.iter().find(|b| b.stepper == 0).unwrap();
+    s.complete(ear.id, vec![encode(page_class, &ear.steps[0].kind)], 0.0)
+        .unwrap();
+    let second = rows(&l);
+    assert!(second.len() == 1 && second[0].0 == 2, "{second:?}");
+    let model = l.iter().find(|b| b.stepper == 1).unwrap();
+    let predicted = s.predict(1, model.resource).unwrap();
+    assert!(now + (predicted * 1e9) as u64 <= go + 1, "{second:?}");
+    // It is over in a millisecond, sooner than foreseen, which leaves time beside the position.
+    s.complete(model.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
+    now += 1_000_000;
+    let l = s.schedule(now);
+    let both = rows(&l);
+    assert!(
+        both.len() == 2 && both[0] == (1, 1) && both[1].0 == 2,
+        "{both:?}"
+    );
+    let predicted = s.predict(1, l[0].resource).unwrap();
+    assert!(
+        now + (predicted * 1e9) as u64 <= due - guard + 1,
+        "{both:?}"
+    );
+    s.complete(
+        l[0].id,
+        vec![StepOutput::token(7), StepOutput::nothing()],
+        predicted,
+    )
+    .unwrap();
+    // With nothing coming that can still be on time, the rest goes as far as the stepper takes.
+    let read = first[0].1 + second[0].1 + both[1].1;
+    assert_eq!(rows(&s.schedule(due + 100_000_000)), [(2, 40 - read)]);
+}
