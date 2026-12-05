@@ -174,8 +174,9 @@ def test_blocks_are_what_the_transformer_makes_of_the_whole_video(tmp_path, bloc
 
 
 def test_a_prompt_given_as_it_plays_steers_the_blocks_after_it(tmp_path):
-    """The prompt changes after the second block: the blocks after it are made on the new one, over the KV the
-    first two left, as the vendor's demo switches prompts."""
+    """The prompt changes once two blocks are made: the third is made in the round the new prompt is encoded in,
+    on the newest page there was, and the blocks after it on the new one, over the KV the first three left, as the
+    vendor's demo switches prompts."""
     model, _, _ = make(tmp_path)
     e, gen = engine(tmp_path, Latents())
     events = []
@@ -196,7 +197,7 @@ def test_a_prompt_given_as_it_plays_steers_the_blocks_after_it(tmp_path):
         for ev in events
         if ev.kind == "output" and ev.stream == "latents.frames"
     ]
-    want = whole(model, [[5, 9], [5, 9], [6], [6]], 3, gen.window)
+    want = whole(model, [[5, 9], [5, 9], [5, 9], [6]], 3, gen.window)
     for k, (g, w) in enumerate(zip(got, want, strict=True)):
         torch.testing.assert_close(g, w, atol=1e-4, rtol=1e-4, msg=f"block {k}")
 

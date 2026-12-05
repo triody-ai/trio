@@ -230,13 +230,15 @@ def self_forcing(encoder: str = "umt5", generator: str = "generator", decoder: s
     of latents a step conditioned on the newest page, and the decoder a block of frames of each.  `generator.blocks`
     says a block is made (its token is nothing); `decoder.frames` is the video, a block of RGB frames a position.
 
-    The generator runs at most a block ahead of the decoder: what it has made and the decoder has not is what a
-    prompt changed now no longer steers."""
+    The generator runs at most two blocks ahead of the decoder: what it has made and the decoder has not is what
+    a prompt changed now no longer steers."""
     p = Pipeline()
     # The page the generator is conditioned on stays in the stream until a newer one is there: room for it and
     # the next prompt's.
     text = p.add(encoder, p.input("prompt"), outputs=("text",), buffer=2)
-    blocks, latents = p.add(generator, text, outputs=("blocks", "latents"), buffer=1)
+    # Room for the block being decoded and the next: the decoder's worker is its own, and a block stays in the
+    # stream until it is decoded, so with room for one the generator would wait out every decode.
+    blocks, latents = p.add(generator, text, outputs=("blocks", "latents"), buffer=2)
     p.output(blocks, p.add(decoder, latents, outputs=("frames",)))
     return p
 
