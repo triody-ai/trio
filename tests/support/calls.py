@@ -1,4 +1,4 @@
-"""A tiny PersonaPlex server for calls: the model is real and tiny, the codec does no math."""
+"""A tiny PersonaPlex (or Moshi) server for calls: the model is real and tiny, the codec does no math."""
 
 import time
 from contextlib import contextmanager
@@ -56,13 +56,11 @@ class Said(Stepper):
 
 
 @contextmanager
-def server_of(path: str, **limits):
+def server_of(path: str, pipeline: str = "personaplex", **limits):
     """A server of the checkpoint at `path` that holds two calls, and a client of it, while the codec that does no
     math stands in for Mimi's (`calls`).  `limits`: how long a call of its may be silent or may last, as
     `cesium serve` is told them."""
-    server = Server(
-        path, device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2, **limits
-    )
+    server = Server(path, device="cpu", memory=64 * MB, dtype=torch.float32, pipeline=pipeline, sessions=2, **limits)
     server.served.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
     server.start()
     try:

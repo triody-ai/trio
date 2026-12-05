@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+`cesium serve kyutai/moshiko-pytorch-bf16` (or `moshika`) serves kyutai's
+Moshi as a call on `/v1/realtime`, on the model code that serves
+PersonaPlex: what differs between the two checkpoints is read from the
+checkpoint. A Moshi call says nothing of who it is; one that does is
+refused, and a line says which a model takes (`instructions`). On an
+H200 under random arrivals a call's p99 is 35 ms alone and 56 ms at 64
+calls; kyutai's own server answers one call in 20 ms and takes no other.
+
+Mimi's encoder, as a server runs it on a GPU, heard a call as kyutai's
+Mimi does only until another stepper was bound after it: from a call's
+second frame on, PersonaPlex and Moshi were given codes that half the
+time differed from what was said. Mimi's graphs read freed memory where
+the package set a state anew; its state is now always written in place.
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats
