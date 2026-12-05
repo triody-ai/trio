@@ -955,12 +955,36 @@ class Moshi(Stepper):
 # a run fell behind where one with 224 did not (a/nodoor-s224 against a/nodoor-cut).
 
 
+#: Each class of the package's streaming state, as `_in_place` makes it.
+_IN_PLACE: dict[type, type] = {}
+
+
+def _in_place(state) -> None:
+    """`state`, a module's streaming state, made to write a tensor it is given anew into the one it holds.  The
+    package mostly writes its state in place, but not always (a convolution padded by replicating its first sample
+    sets `first` to a new tensor): a graph captured over the state reads the tensor it was captured with, and an
+    assignment would leave it reading one that is freed, whose bytes the next allocation takes."""
+    cls = type(state)
+    if cls not in _IN_PLACE:
+
+        def __setattr__(self, name, value, _set=cls.__setattr__):
+            held = self.__dict__.get(name)
+            if isinstance(held, torch.Tensor) and isinstance(value, torch.Tensor) and held.shape == value.shape:
+                held.copy_(value)
+            else:
+                _set(self, name, value)
+
+        _IN_PLACE[cls] = type(cls.__name__, (cls,), {"__setattr__": __setattr__})
+    state.__class__ = _IN_PLACE[cls]
+
+
 class _Slots:
     """A batch of kyutai's streaming Mimi, a slot a session: one call runs the live sessions, and the package's
     execution mask keeps a slot's state its own.  On CUDA a pass of `encode` or `decode` is a graph, captured at
     bind for each rung of the ladder up to the slots there are, over the first that many slots: each graph's state is
     a view of the whole one's, so a pass over a few is a pass over all of them that leaves the rest as they were.
-    The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
+    The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place
+    (`_in_place`)."""
 
     def __init__(self, path: Path, slots: int, device: torch.device, side: str):
         import os
@@ -972,6 +996,8 @@ class _Slots:
         os.environ["NO_CUDA_GRAPH"] = "1"
         self.mimi = loaders.get_mimi(str(path), device=device)
         self.mimi.streaming_forever(slots)
+        for state in self.mimi.get_streaming_state().values():
+            _in_place(state)
         self.slots = slots
         self.device = device
         self.side = side
@@ -1012,7 +1038,7 @@ class _Slots:
         for name, s in state.items():
             v = copy.copy(s)
             for k, x in vars(s).items():
-                setattr(v, k, view(x))
+                vars(v)[k] = view(x)  # the view itself, not written into the whole state's tensor
             v.batch_size = size
             first[name] = v
         return first

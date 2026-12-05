@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -407,6 +408,39 @@ def test_mimi_steppers_stream_as_kyutai_does():
         for g, p in zip(got, pcm):
             a, b = np.frombuffer(g, dtype=np.int16).astype(np.int32), np.frombuffer(p, dtype=np.int16).astype(np.int32)
             assert np.abs(a - b).max() <= 2, f"session {i}: pcm differs by {np.abs(a - b).max()}"
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not MIMI or not torch.cuda.is_available(), reason="Mimi's weights, on a GPU")
+def test_mimi_graphs_hear_as_kyutai_does_whatever_is_allocated_after_them(monkeypatch):
+    """Mimi's encoder as its graphs, with memory taken after their capture as the steppers bound after it take
+    it, against kyutai's own Mimi frame for frame.  A graph reads the tensors it was captured with: a state the
+    package set anew (the resampler's `first`) left it reading freed bytes, and a call was heard, from its second
+    frame on, as whatever had taken them.  TF32 is off on both sides, where two orders of summation part a code."""
+    from moshi.models import loaders
+
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    frames = 25
+    g = torch.Generator().manual_seed(0)
+    t = torch.arange(frames * pp.FRAME, dtype=torch.float32) / pp.SAMPLE_RATE
+    wave = (0.3 * torch.sin(2 * np.pi * 220 * t) + 0.05 * torch.randn(t.numel(), generator=g)).clamp(-1, 1)
+    chunks = [wave[i * pp.FRAME : (i + 1) * pp.FRAME] for i in range(frames)]
+
+    mimi = loaders.get_mimi(MIMI, device="cuda")
+    with torch.no_grad(), mimi.streaming(1):
+        want = [mimi.encode(c.cuda().view(1, 1, -1))[0, :, 0].tolist() for c in chunks]
+    del mimi
+
+    slots = pp._Slots(Path(MIMI), 4, torch.device("cuda"), "encode")
+    taken = [torch.full((n,), 255, dtype=torch.uint8, device="cuda") for n in range(1, 4097)]
+    x = torch.zeros(4, 1, pp.FRAME)
+    heard = []
+    for c in chunks:
+        x[0, 0] = c
+        heard.append(slots.run(x, [0])[0, :, 0].tolist())
+    del taken
+    assert heard == want
 
 
 @pytest.mark.gpu
