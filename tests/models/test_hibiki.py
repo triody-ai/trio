@@ -103,11 +103,11 @@ class CodesEncoder(Stepper):
 
 
 def test_hibiki_follows_lmgen_frame_for_frame(tmp_path, monkeypatch):
-    """Every call's translation ends on the model's end of text, after an end said early in two of them (fed back
-    as padding, as kyutai's loader has it); and each call is within its window, so what cesium keeps of it in
-    pages of four is all the reference attends to."""
-    want = follow_lmgen(tmp_path, monkeypatch, "rope_concat")
+    """Every call's translation ends on the model's end of text, within its window, after ends said early (fed back
+    as padding, as kyutai's loader has it)."""
+    want = follow_lmgen(tmp_path, monkeypatch, "rope_concat", seed=10)
     assert all(len(w) < 40 for w in want)
+    assert all(any(s and s[0] == hb.TEXT_EOS for s in w[:-1]) for w in want)
 
 
 def test_hibiki_reads_a_rope_that_pairs_neighbours(tmp_path, monkeypatch):
@@ -123,9 +123,9 @@ def test_hibiki_slides_its_window_as_lmgen_does(tmp_path, monkeypatch):
     follow_lmgen(tmp_path, monkeypatch, "rope_concat", context=24, n_frames=30, tokens_per_page=5)
 
 
-def follow_lmgen(tmp_path, monkeypatch, positional, context=40, n_frames=12, tokens_per_page=4) -> list:
+def follow_lmgen(tmp_path, monkeypatch, positional, context=40, n_frames=12, tokens_per_page=4, seed=0) -> list:
     monkeypatch.setattr(hb, "SILENCE", tuple(c % CARD for c in hb.SILENCE))  # the tiny model's codebooks are smaller
-    m = tiny_lm(positional, context)
+    m = tiny_lm(positional, context, seed)
     checkpoint(m, tmp_path, positional, context)
     g = torch.Generator().manual_seed(9)
     # Three calls, the third joining while the others talk, each with its own speaker.

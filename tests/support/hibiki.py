@@ -69,12 +69,14 @@ def config(positional: str, context: int) -> dict:
 
 def tiny_lm(positional: str = "rope_concat", context: int = 64, seed: int = 0) -> kyutai.LMModel:
     """kyutai's model as its loader makes it of the config, random, with its loader's end-of-text fix."""
-    torch.manual_seed(seed)
     c = config(positional, context)
     kw = {k: v for k, v in c.items() if k not in ("conditioners", "fuser", "model_type", "lm_gen_config", "moshi_name")}
     kw["demux_second_text_stream"] = kw.pop("demux_second_stream")
     kw.pop("cross_attention")
     m = kyutai.LMModel(**kw, device="cpu", dtype=torch.float32).eval()
+    # Seeded after the model is made: how much of the generator its layers' own initialization draws is torch's
+    # to change, and every weight is drawn again below, so the model is the same on every torch.
+    torch.manual_seed(seed)
     with torch.no_grad():
         for name, w in m.named_parameters():
             if "alpha" in name or name.startswith("depformer_norms.") and name.endswith(".weight"):
