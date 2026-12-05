@@ -326,6 +326,7 @@ impl Scheduler {
         };
         self.next_batch += 1;
         self.steppers[stepper].busy = true;
+        self.hold_state(&batch, true);
         self.batches.insert(batch.id, batch.clone());
         Some(batch)
     }

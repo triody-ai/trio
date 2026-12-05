@@ -64,7 +64,7 @@ impl NodeState {
         match &mut self.0 {
             Way::Autoregressive(node) => node.free(spec, arena),
             Way::Denoise(node) => node.free(spec, arena),
-            Way::Window(_) => {}
+            Way::Window(node) => node.free(spec, arena),
         }
     }
 
@@ -189,7 +189,7 @@ impl NodeState {
         match &self.0 {
             Way::Autoregressive(node) => node.holds(spec, outputs),
             Way::Denoise(node) => (None, node.pages.len(), None),
-            Way::Window(_) => (None, 0, outputs.first()),
+            Way::Window(node) => (None, node.state.len(), outputs.first()),
         }
     }
 
@@ -267,6 +267,10 @@ impl NodeState {
                 Err("cannot truncate a node that reads pages".into())
             }
             Way::Denoise(_) => Err("cannot truncate a denoising node".into()),
+            // What it keeps between steps is of everything it read: it cannot be had again as it was earlier.
+            Way::Window(node) if !node.state.is_empty() => {
+                Err("cannot truncate a node that keeps state between its steps".into())
+            }
             _ => Ok(()),
         }
     }

@@ -286,6 +286,8 @@ pub enum StepKind {
         emit: Vec<PageId>,
         last: bool,
         cond: Option<Payload>,
+        /// The node's resident state, where its stepper keeps one: the same pages every step.
+        state: Vec<PageId>,
     },
     Denoise {
         denoise_step: u32,
@@ -544,6 +546,9 @@ struct Window {
     start: u64,
     cond: Option<Payload>,
     done: bool,
+    /// Its resident state, where its stepper keeps one (`Manifest.state_pages`): taken at its first step, held
+    /// to its end.
+    state: Vec<PageId>,
 }
 
 /// A node that denoises its state a fixed number of times: which step it is at, and the state's pages.

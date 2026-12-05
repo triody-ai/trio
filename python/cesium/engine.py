@@ -104,7 +104,8 @@ class Worker:
     """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
 
     The steppers of a device share its worker, so a page freed under a step in flight is not reused before
-    the step is done; a stepper whose steps hold no pages may have a worker of its own (`Manifest.own_worker`).
+    the step is done; a stepper whose steps hold what pages they read may have a worker of its own
+    (`Manifest.own_worker`).
     """
 
     def __init__(self, engine: Engine, name: str):
@@ -275,7 +276,7 @@ class Engine:
                 log.info("%s timed: %s", m.name, ", ".join(f"{r}x{c // r}: {s * 1e3:.1f} ms" for (r, _, c), s in timed))
         if self.overlap:
             if m.own_worker:
-                if m.kv_page_bytes or m.state_pages or m.emit:
+                if m.kv_page_bytes or m.emit or (m.state_pages and (m.autoregressive or m.num_inference_steps)):
                     raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
                 self.workers[sid] = Worker(self, name)
             else:

@@ -393,8 +393,10 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             last,
             emit,
             cond,
+            state,
         } => {
             step.kind = "window".into();
+            step.state = state.clone();
             step.fresh = *fresh;
             step.emit = emit.clone();
             step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;

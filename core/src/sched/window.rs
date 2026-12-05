@@ -136,6 +136,14 @@ impl Window {
             .max(input.oldest());
         let to = consumed + n_pos;
         let last = end == Some(to);
+        if let Some((class, n)) = spec.state_pages {
+            if self.state.is_empty() {
+                match arena.alloc_or_evict(class, n as usize) {
+                    Ok(p) => self.state = p,
+                    Err(OutOfMemory) => return None,
+                }
+            }
+        }
         let elements: Vec<Element> = input.range(from, to).cloned().collect();
         // A stepper that emits pages gets one per fresh position, and those it may fill beside them: what it
         // does not put in what it makes goes back.
@@ -162,6 +170,7 @@ impl Window {
                 last,
                 emit,
                 cond: self.cond.clone(),
+                state: self.state.clone(),
             },
             res,
         ))
@@ -178,7 +187,17 @@ impl Window {
             start: 0,
             cond,
             done: false,
+            state: Vec::new(),
         })
+    }
+
+    /// Its resident state goes back to the arena.
+    pub(super) fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
+        if let Some((class, _)) = spec.state_pages {
+            for p in self.state.drain(..) {
+                arena.free(class, p);
+            }
+        }
     }
 
     /// The stretch of its input the node is in was closed by whoever reads what it makes of it, at `head`:

@@ -47,7 +47,8 @@ class Manifest:
     tokens_per_page: int = 16
     #: Bytes of state read per token of context, for the cost model.
     state_bytes_per_token: int = 0
-    #: (bytes per page, pages per session) of resident state (latents).
+    #: (bytes per page, pages per session) of resident state: a denoiser's latents, a window's state between
+    #: its steps (a causal decoder's caches), taken at the session's first step and kept to its end.
     state_pages: tuple[int, int] | None = None
     #: Seconds between the steps it is promised: a real-time reservation.
     #: Deadlines inherit through it in place of the measured step time.
@@ -104,8 +105,8 @@ class Manifest:
     #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose steps hold no arena
-    #: pages: a page can be freed under a step in flight (an abort), and the
-    #: device's other worker could have it.
+    #: pages a session frees under a step in flight (an abort), which the
+    #: device's other worker could have; a window's state pages its steps hold.
     own_worker: bool = False
     #: Sessions it has room for at once, where it keeps a session's state in a slot of its own and not in pages
     #: (a codec's streaming state, a table a row a call): the door holds no more than the fewest of an engine's
