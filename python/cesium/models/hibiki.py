@@ -219,6 +219,8 @@ class Temporal(Llama):
 
     def __init__(self, path: Path, cfg: HibikiConfig, dtype, tokens_per_page, max_num_batched_tokens, max_batch_size):
         self.kyutai = cfg
+        # kyutai's ring: the context's last positions to the position, where the table keeps whole pages.
+        self.window = cfg.context
         hf = {
             "model_type": "llama",
             "hidden_size": cfg.dim,

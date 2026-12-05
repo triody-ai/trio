@@ -118,9 +118,9 @@ def test_hibiki_reads_a_rope_that_pairs_neighbours(tmp_path, monkeypatch):
 
 def test_hibiki_slides_its_window_as_lmgen_does(tmp_path, monkeypatch):
     """A context shorter than the call: the model attends to the last `context` frames, the pages before them go
-    back, and what it says is still the reference's.  A page a token, so the window cesium keeps is exactly the
-    reference's ring."""
-    follow_lmgen(tmp_path, monkeypatch, "rope_concat", context=24, n_frames=30, tokens_per_page=1)
+    back, and what it says is still the reference's.  Pages of five: the oldest page a call keeps holds frames
+    the window has left, which the model does not attend to, as the reference's ring no longer has them."""
+    follow_lmgen(tmp_path, monkeypatch, "rope_concat", context=24, n_frames=30, tokens_per_page=5)
 
 
 def follow_lmgen(tmp_path, monkeypatch, positional, context=40, n_frames=12, tokens_per_page=4) -> list:
