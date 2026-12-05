@@ -569,8 +569,8 @@ impl Reading {
 /// reads one as it goes, and whether it is done.
 struct Applied {
     consumed_input: Option<u64>,
-    /// Of a node that takes an element whole and says a piece of it: the positions of the step, where it read
-    /// one, and the positions it has said of the element it read last (`Seen`).
+    /// Of a node that takes an element whole and says a piece of it, where the step read one: the step's
+    /// positions, and those it said of the element before it (`Seen`).
     read: Option<u64>,
     said: Option<u64>,
     /// How far a window's step read the stream beside it, if it took anything of it.
@@ -705,13 +705,13 @@ struct StepperState {
 }
 
 /// What the nodes of a stepper that take an element whole and say a piece of it (`per_element` other than 1)
-/// were seen to do with one, the most of each since the stepper came: the positions of the step that read it,
-/// and the positions said of it.  What the door books a beat of such a node at (`Scheduler::foresee`): the
-/// model's to say, as it runs, and no manifest's.
-#[derive(Clone, Copy, Debug, Default)]
+/// were seen to do with one: the most positions of a step that read one since the stepper came, and the
+/// positions said of each of the last `Knobs::samples` elements.  What the door books a beat of such a node
+/// at (`Scheduler::foresee`): the model's to say, as it runs, and no manifest's.
+#[derive(Clone, Debug, Default)]
 struct Seen {
     read: u64,
-    said: u64,
+    said: VecDeque<u64>,
 }
 
 impl StepperState {
@@ -791,7 +791,7 @@ impl StepperState {
 }
 
 /// `sample` kept among the last `window`.
-fn keep(samples: &mut VecDeque<f64>, sample: f64, window: usize) {
+fn keep<T>(samples: &mut VecDeque<T>, sample: T, window: usize) {
     samples.push_back(sample);
     while samples.len() > window {
         samples.pop_front();

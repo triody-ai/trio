@@ -132,11 +132,10 @@ impl Scheduler {
     /// Of each stepper `session` runs through, a beat with it (`round`).  A node's step that comes once a beat
     /// (a window's stride, a position of a conversation, a denoising step) is a row of one batch.  So is the
     /// step of a node that takes an element whole, an element a beat, which reads it and says the first
-    /// position of its piece: as many positions as its stepper's nodes have read an element in.  The rest of
-    /// the piece is a row of each of as many batches after, `decode_steps` positions a batch, as its
-    /// stepper's nodes have said positions of an element (`Seen`): what the model does, as it was seen to.
-    /// The sessions are in step (a server puts them so), and every batch has a row of each.  None where a
-    /// stepper has no prediction yet.
+    /// position of its piece: as many positions as its stepper's nodes have read an element in.  The sessions
+    /// are in step (a server puts them so), and the rest of their pieces are batches after it, `decode_steps`
+    /// positions a batch, each with a row of every node still saying its piece: as many as the stepper's
+    /// nodes were seen to say of an element (`said`).  None where a stepper has no prediction yet.
     fn foresee(&self, session: &Session) -> Option<Vec<Beat>> {
         let mut once = vec![Resource::default(); self.steppers.len()];
         let mut each = once.clone();
@@ -165,15 +164,12 @@ impl Scheduler {
             .into_iter()
             .map(|stepper| {
                 let state = &self.steppers[stepper];
-                let steps = u64::from(state.spec.decode_steps.max(1));
-                let then = match each[stepper].rows {
-                    0 => 0,
-                    _ => state.seen.said.saturating_sub(1).div_ceil(steps),
-                };
-                let after = match then {
-                    0 => 0.0,
-                    _ => then as f64 * state.predict(each[stepper])?,
-                };
+                let rows = said(state, each[stepper].rows);
+                let then = rows.len() as u64;
+                let mut after = 0.0;
+                for r in rows {
+                    after += state.predict(each[stepper].scaled(r, each[stepper].rows))?;
+                }
                 Some(Beat {
                     stepper,
                     once: once[stepper],
@@ -634,4 +630,49 @@ fn dates(pipeline: &Pipeline, s: usize) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Rows of each batch of positions after the one that reads an element, of `n` nodes of `state`'s that say a
+/// piece of what they read.  A node that says `p` positions of an element is in the first `(p - 1) /
+/// decode_steps` of them (`Seen::said`, the last pieces said).  Batch `j` has as many rows as the nodes still
+/// saying theirs at it: of `n`, each still saying with the share of pieces seen that long, the most there are
+/// in all but `1 - Knobs::quantile` of beats; and it is booked while that is a row or more.  Before
+/// `Knobs::least` pieces are seen, every node in each batch the longest piece seen made.
+pub(super) fn said(state: &StepperState, n: u64) -> Vec<u64> {
+    let steps = u64::from(state.spec.decode_steps.max(1));
+    let batches: Vec<u64> = state
+        .seen
+        .said
+        .iter()
+        .map(|&p| p.saturating_sub(1).div_ceil(steps))
+        .collect();
+    let longest = batches.iter().copied().max().unwrap_or(0);
+    if n == 0 || batches.len() < state.knobs.least {
+        return vec![n; longest as usize];
+    }
+    let q = state.knobs.quantile;
+    (1..=longest)
+        .map(|j| {
+            let p = batches.iter().filter(|&&b| b >= j).count() as f64 / batches.len() as f64;
+            at_most(n, p, q)
+        })
+        .take_while(|&rows| rows > 0)
+        .collect()
+}
+
+/// The least `k` that `k` or fewer of `n`, each with chance `p`, are in a share `q` of draws or more: the
+/// binomial's `q` quantile.
+pub(super) fn at_most(n: u64, p: f64, q: f64) -> u64 {
+    if p >= 1.0 {
+        return n;
+    }
+    let mut term = (1.0 - p).powf(n as f64);
+    let mut below = term;
+    let mut k = 0;
+    while below < q && k < n {
+        term *= (n - k) as f64 / (k + 1) as f64 * p / (1.0 - p);
+        k += 1;
+        below += term;
+    }
+    k
 }

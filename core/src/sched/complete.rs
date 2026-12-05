@@ -88,9 +88,11 @@ impl Scheduler {
             let (node, streams) = (&session.pipeline.nodes[n], &mut session.streams[..]);
             session.nodes[n].apply(&step.kind, out, &spec, &mut self.arena, node, streams)?
         };
-        let seen = &mut self.steppers[session.steppers[n]].seen;
-        seen.read = seen.read.max(read.unwrap_or(0));
-        seen.said = seen.said.max(said.unwrap_or(0));
+        let state = &mut self.steppers[session.steppers[n]];
+        state.seen.read = state.seen.read.max(read.unwrap_or(0));
+        if let Some(said) = said {
+            keep(&mut state.seen.said, said, state.knobs.samples);
+        }
         let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
             let (reader, input) = input_reader(&session.pipeline, n);

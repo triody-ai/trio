@@ -121,10 +121,11 @@ since nothing is turned again.
 
 The door books a beat of a node that reads an element whole and says a
 piece of it (MiniCPM-o's backbone, its speech decoder) as the batches it
-runs: one of every call's step that reads an element, then one of every
-call's position after it for as many positions as the stepper was seen to
-say of one. It booked a beat as one batch of a position a call, and let in
-calls whose seconds took longer than a second.
+runs: one of every call's step that reads an element, then a batch of each
+position after it, of the calls still saying their piece there in all but
+the knobs' share of beats, as the stepper was seen to say pieces. It booked
+a beat as one batch of a position a call, and let in calls whose seconds
+took longer than a second.
 
 A prompt read in one batch with the positions of calls that are talking
 (MiniCPM-o's backbone) takes the time their steps leave it, and the rest

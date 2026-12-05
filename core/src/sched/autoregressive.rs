@@ -106,9 +106,11 @@ impl Autoregressive {
         }
 
         let told = cut.then(|| streams[main].head());
+        let mut piece = None;
         if let Some(f) = self.reading.as_mut() {
             // Every page the step took is an input position consumed, and a new piece to say.
             if !embeds.is_empty() {
+                piece = Some(f.said).filter(|&said| said > 0);
                 f.consumed += embeds.len() as u64;
                 f.said = 0;
                 f.stopped = false;
@@ -137,7 +139,7 @@ impl Autoregressive {
             true => None,
             false => Some(chunk.len() as u64),
         });
-        let said = pieces.map(|r| u64::from(r.said));
+        let said = pieces.and(piece).map(u64::from);
         // A node asked for no tokens is over once its whole prompt has run.
         let over = (through && ended)
             || (self.sampling.max_new > 0 && self.generated >= self.sampling.max_new)

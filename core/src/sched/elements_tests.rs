@@ -1,5 +1,6 @@
 //! A node that keeps a window of the elements it reads: the oldest stretch is forgotten where it is.
 
+use super::door::{at_most, said};
 use super::*;
 use crate::page::Arena;
 
@@ -314,4 +315,45 @@ fn the_door_books_an_element_read_as_a_batch_and_each_position_said_after_it_as_
         .find(|b| b.stepper == HEAR)
         .unwrap();
     assert_eq!((hear.once.rows, hear.then), (1, 0));
+}
+
+#[test]
+fn the_door_books_a_batch_after_a_read_at_the_nodes_still_saying_their_piece_in_all_but_a_few_beats(
+) {
+    // Of the binomial: of ten, each with a tenth, four or fewer in 99 draws of a hundred and more, three in
+    // fewer; none of any, all of all.
+    assert_eq!(at_most(10, 0.1, 0.99), 4);
+    assert_eq!(at_most(10, 0.1, 0.98), 3);
+    assert_eq!((at_most(10, 0.0, 0.99), at_most(10, 1.0, 0.99)), (0, 10));
+    let (mut s, pages, mic, _) = call(2);
+    s.clock(
+        1,
+        mic,
+        Clock {
+            start_ns: 0,
+            rate: 1.0,
+            lead_ns: 0,
+        },
+    )
+    .unwrap();
+    let mut script = Script::default();
+    s.append(1, mic, &[(Payload::Bytes(vec![1; 4]), 4)], 0)
+        .unwrap();
+    script.run(&mut s, pages);
+    // Fewer pieces than the knobs read from: every node, in as many batches as the longest made.
+    let state = &mut s.steppers[LM];
+    state.seen.said = VecDeque::from(vec![1, 4, 2]);
+    assert_eq!(said(state, 10), [10, 10, 10]);
+    // Of a hundred pieces, ninety said in the step that read their element and ten of four positions: of ten
+    // nodes, as many as are still saying in 99 beats of a hundred, three batches after, of four rows each.
+    let pieces = std::iter::repeat_n(1, 90).chain(std::iter::repeat_n(4, 10));
+    state.seen.said = pieces.collect();
+    assert_eq!(said(state, 10), [4, 4, 4]);
+    // One node alone says on in a tenth of beats, more than one in a hundred: a row each.
+    assert_eq!(said(state, 1), [1, 1, 1]);
+    // A piece of two hundred long: one node says on in fewer beats than one in a hundred, and is booked in
+    // none after; of ten, one or none is still saying in all but one beat of a hundred.
+    state.seen.said = std::iter::repeat_n(1, 199).chain([4]).collect();
+    assert_eq!(said(state, 1), Vec::<u64>::new());
+    assert_eq!(said(state, 10), [1, 1, 1]);
 }
