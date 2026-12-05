@@ -45,6 +45,7 @@
 # CONTEXT: positions of a call the backbone keeps (8192 unless said); CONTEXT= keeps its last 120 seconds.
 # REMEMBER: seconds of a call kept on the host for questions; ASK: seconds from a call's question to its next,
 # each answered on a branch of what it recalls (scripts/minicpm_o_calls.py, --remember, --ask).
+# JOURNAL=1: each level's journal beside its result, to replay on a CPU (bench/replay.py).
 # POLICY: how the scheduler sends batches (`Engine.policy`'s release: greedy, fifo); hold unless said.
 # EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most
 # serves them all, and holds for the most what a server keeps a call (the ear's state) whatever the level.
@@ -76,7 +77,7 @@ if [ "${1:-}" != _inside ]; then
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
         --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm/$(basename "$REPO"),CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
         --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,SLOTS=${SLOTS:-},OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},CAMERA=${CAMERA:-},REMEMBER=${REMEMBER:-},ASK=${ASK:-},CALL_SECONDS=${CALL_SECONDS:-},POLICY=${POLICY:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},CAMERA=${CAMERA:-},REMEMBER=${REMEMBER:-},ASK=${ASK:-},JOURNAL=${JOURNAL:-},CALL_SECONDS=${CALL_SECONDS:-},POLICY=${POLICY:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
@@ -139,6 +140,9 @@ case $WHAT in *calls*)
             ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
 
         python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera $PICTURES} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} ${REMEMBER:+--remember $REMEMBER} ${ASK:+--ask $ASK} \
+            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
+
+        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera $PICTURES} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} ${REMEMBER:+--remember $REMEMBER} ${ASK:+--ask $ASK} ${JOURNAL:+--journal} \
             ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
             | grep --line-buffered -v "Warning\|warn("
     done ;;

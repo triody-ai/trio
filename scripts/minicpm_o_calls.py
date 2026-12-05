@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import statistics
 import subprocess
 import sys
 import threading
@@ -189,6 +190,36 @@ class Omni(mo.Omni):
         self.whole: dict[int, int] = {}
         self.given: dict[int, list[int]] = {}
         self.held: dict[int, dict[int, tuple[int, int]]] = {}
+        #: What moving a call's KV down took when a second of it was forgotten (`Llama.forget`), a batch at a
+        #: time: (rows that forgot, positions they had, the time it took, as a pair of CUDA events or seconds).
+        self.forgot: list[tuple] = []
+        forget = self.lm.forget
+
+        def timed(steps) -> None:
+            rows = [r for r in steps if r.forget]
+            if not rows:
+                return forget(steps)
+            positions = sum(r.start for r in rows)
+            if not torch.cuda.is_available():
+                t = time.perf_counter()
+                forget(steps)
+                return self.forgot.append((len(rows), positions, time.perf_counter() - t))
+            began, ended = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            began.record()
+            forget(steps)
+            ended.record()
+            self.forgot.append((len(rows), positions, (began, ended)))
+
+        self.lm.forget = timed
+
+    def forgetting(self) -> dict:
+        """What moving the KV down took, of the batches since asked last: in ms a batch, and in all."""
+        took = [t if isinstance(t, float) else t[0].elapsed_time(t[1]) / 1e3 for _, _, t in self.forgot]
+        rows = sum(n for n, _, _ in self.forgot)
+        out = {"batches": len(took), "rows": rows, "seconds": round(sum(took), 3), "ms": quantiles(took)}
+        out["positions_a_row"] = round(sum(p for _, p, _ in self.forgot) / max(1, rows))
+        self.forgot.clear()
+        return out
 
     def step(self, steps):
         # What each call holds of the backbone's KV, minute by minute: the most positions and pages a step had.
@@ -608,6 +639,10 @@ def level(
 
     engine.on_batch.append(count)
     speech.stops.clear()
+    omni.forgetting()
+    # What the door foresees of a beat while every call is in, every ten seconds: a call's round, as a session's
+    # (`Scheduler::foreseen`), to set beside what the beat took.
+    foreseen: list = []
     engine.core.start()
     samples, watched = [], threading.Event()
     threading.Thread(target=gpu, args=(samples, watched), daemon=True).start()
@@ -655,6 +690,10 @@ def level(
                     branch.closed = True
                     closing.append(branch.session)
         engine.append_all(given)
+        if beat % round(10 / BEAT) == 0 and calls[-1].start <= at <= calls[0].start + seconds:
+            open_ = next((c.session for c in calls if c.session is not None and not c.over.is_set()), None)
+            if open_ is not None and (f := engine.core.foreseen(open_)) is not None:
+                foreseen.append(f)
         for session in closing:
             for stream in p.inputs:
                 engine.close(session, stream.name)
@@ -758,6 +797,30 @@ def level(
     )
     if agree is False:
         print(f"{late} units read as late, where the scheduler handed every position on time", flush=True)
+    # The door's round set beside the beat as it ran: what it foresaw each stepper's step of all the calls in
+    # would take (the median of its samples) and how much of each second the stepper ran.
+    names = engine.core.names()
+    span = max(1e-9, hi - lo)
+    ran = waits(engine.core)
+    door = {
+        "beat_s": foreseen[-1][0] if foreseen else None,
+        "samples": len(foreseen),
+        "steppers": {
+            names[s]: {
+                "rows": rows,
+                "tokens": tokens,
+                "tokens_ctx": ctx,
+                "foreseen_ms": round(1e3 * statistics.median(f[1][k][4] for f in foreseen), 2),
+                "jitter_ms": round(1e3 * statistics.median(f[1][k][5] for f in foreseen), 2),
+                "ran_ms_a_second": round(1e3 * ran.get(names[s], {}).get("running", 0.0), 1),
+            }
+            for k, (s, rows, tokens, ctx, _, _) in enumerate(foreseen[-1][1])
+        }
+        if foreseen
+        else {},
+        "forget": omni.forgetting(),
+        "window_s": span,
+    }
     return {
         "engine": "trio",
         "scope": ("the ear, " if a.mic else "the audio encoder's vectors given, ")
@@ -789,6 +852,7 @@ def level(
             "scheduler_late": sum(v["late"] for v in streams.values()),
             "agree": agree,
         },
+        "door": door,
         "lag_ms": quantiles(lags),
         "steady": {
             "window_s": [lo, hi],
@@ -903,6 +967,9 @@ def run(a) -> None:
             threading.Thread(target=stacks, args=(seen, sampled), daemon=True).start()
         out = level(a, n, seconds, engine, p, omni, speech, prompt, slices, questions, ear)
         sampled.set()
+        if a.journal:
+            # The level as the scheduler was told it: replayed (bench/replay.py), it is the run again, on a CPU.
+            engine.core.save(str(a.out / f"n{n}.journal"))
         if a.profile:
             lines = [f"{thread};{stack} {count}" for (thread, stack), count in sorted(seen.items())]
             (a.out / f"n{n}.stacks.txt").write_text("\n".join(lines) + "\n")
@@ -994,6 +1061,7 @@ def main() -> None:
     )
     s.add_argument("--ask", type=float, default=0.0, help="with --remember: seconds from a call's question to its next")
     s.add_argument("--answer", type=int, default=8, help="seconds a question's branch is given the microphone")
+    s.add_argument("--journal", action="store_true", help="each level's journal beside its result")
     s.add_argument("--profile", action="store_true", help="every thread's stacks, sampled, beside a level's result")
     s.add_argument(
         "--policy",
