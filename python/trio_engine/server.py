@@ -261,8 +261,6 @@ class Server:
                     # What the camera shows goes with the microphone of the moment, the latest of it once a
                     # second: the model sees a second by the frame that came in it.
                     pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
-                # What the call told the model goes with the next frame of its microphone, whenever it came.
-                pcm, mic.results = pcm + mic.results, b""
                 given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
                 # A call whose clocks this set (its first beat) or moved (a beat went without it) is read

@@ -25,8 +25,8 @@ has MiniCPM-o's layout, eye included. Either is served by its folder.
   backbone in bf16
   ([bench/results/realtime-venus](https://github.com/justkyriecai/trio/tree/main/bench/results/realtime-venus)).
   What a call sets aside is MiniCPM-o's, about 1.7 GB on the backbone's
-  8192 positions, and 4 MB more: the room a second has to carry a result
-  in. Smaller cards were not measured.
+  8192 positions, and 4 MB more: the room the ear sets aside to read a
+  result. Smaller cards were not measured.
 - **The `minicpm-o` extra**, as for MiniCPM-o:
 
     ```bash
@@ -79,14 +79,24 @@ async def delegate(ws, item):
     )
 ```
 
-The model reads it with the next second of the microphone, after that
-second's audio, as it was trained to, and speaks of it then or later, as
-it judges. No `response.create` is needed (`session.capabilities` says
+The model reads it as soon as it may be told one, as the vendor's demo
+server lets one in: at once if it is listening and has answered every
+second it heard, as a unit of text of its own between two seconds, and
+otherwise when the turn it is saying is over, or its answer to the
+result before. It speaks of it then or later, as it judges. No
+`response.create` is needed (`session.capabilities` says
 `auto_tool_reply_generation`). A result is at most 254 tokens: the
 vendor's own harness keeps one to three sentences. One with nothing to
 say, or longer, is refused with `invalid_event`, and the call goes on.
 The markers that frame a task or a result are taken out of a result
 before it is read, as the vendor's harness takes them out.
+
+When it goes in, the line says so, and whatever the model says from
+then on is its answer:
+
+```json
+{"type": "conversation.item.created", "item": {"type": "function_call_output", "call_id": "call_1_1"}}
+```
 
 What the model says of a task is not in the transcript and is not
 spoken. A turn that ends inside a task hands nothing off.

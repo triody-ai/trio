@@ -415,7 +415,7 @@ loud while the call goes on.
 | `input_audio_buffer.append` | `audio`: the microphone, as it is heard. Pieces of any size; the server cuts frames of `input_audio.frame` samples from them on its own beat. |
 | `input_image_buffer.append` | To a model that sees: `image`, a JPEG or a PNG in base64, what the call's camera shows now. A camera may send as often as it likes; the model is shown the latest. |
 | `response.cancel` | To a model that can be asked to stop: the caller has heard enough of what the model is saying. Nothing more of the turn is made, and the server answers `response.cancelled`. What was sent already and not yet played is the client's to drop. |
-| `conversation.item.create` | To a model with `tools`: `item`, a `function_call_output` whose `output` is the result of a task it handed off, in words. The model reads it with the next second of the microphone and speaks of it when it will; no `response.create` is needed. A result with nothing to say, or longer than a second carries (254 tokens), is refused with `invalid_event`. |
+| `conversation.item.create` | To a model with `tools`: `item`, a `function_call_output` whose `output` is the result of a task it handed off, in words. The model reads it as soon as it may be told one, as the vendor's demo server lets one in: at once when it is listening and has answered all it heard, and otherwise when its turn, or its answer to the result before, is over. It speaks of it when it will; no `response.create` is needed. A result with nothing to say, or longer than 254 tokens, is refused with `invalid_event`. |
 | `input_audio_buffer.commit` | Hangs up: what was given goes in, and the call ends when the model has answered it. Closing the socket also ends the call, at once. |
 
 Anything else is answered with an `error` whose `code` is
@@ -436,6 +436,7 @@ the same line may open another with another `session.update`.
 | `response.output_audio.delta` | `delta`: the model's speech. PersonaPlex: a frame for every frame of microphone, whether or not the model is talking. MiniCPM-o: what it says when it speaks, and nothing while it listens. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
 | `trio.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
+| `conversation.item.created` | A result the client gave (`item`, its `function_call_output` and `call_id`) has gone in: the model reads it now, and what it says next is its answer. |
 | `response.output_item.done` | A model with `tools` hands a task off: `item` is a `function_call`, its `name` the tool's and its `arguments` the task, with a `call_id` of its own. What it says of the task is no part of the transcript or the speech. The call goes on while the task is done; its result is a `conversation.item.create`. |
 | `response.cancelled` | The answer to `response.cancel`: the turn was cut. The call goes on. |
 | `error` | Below. |

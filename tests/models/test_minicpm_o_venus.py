@@ -10,9 +10,8 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import minicpm_o as mo
-from cesium.models.minicpm_o.call import Duplex
+from trio_engine.models.minicpm_o.call import Answers, Duplex
 from cesium.models.minicpm_o.layout import Tasks, Unit
-from cesium.models.minicpm_o.see import HEADER
 from cesium.recipe import START
 from support.minicpm_o import (
     BACKEND,
@@ -62,14 +61,14 @@ def served(path, told: int):
 
 
 def told(modules, tokens: list[int]) -> bytes:
-    """A result as a second carries it: the backbone's vectors of its tokens (`Delegating.told`)."""
-    vectors = modules["llm"].model.embed_tokens.weight[tokens].detach().float().contiguous()
-    return HEADER.pack(0, len(tokens)) + vectors.numpy().tobytes()
+    """A result as the ear reads it: the backbone's vectors of its tokens (`Delegating.told`)."""
+    return modules["llm"].model.embed_tokens.weight[tokens].detach().float().contiguous().numpy().tobytes()
 
 
 def run(path, modules, pcm: torch.Tensor, results: dict, told_most: int = mo.UNIT_TOKENS * 4):
-    """A call of `pcm` through the engine, a tenth at a time; `results` {(second, tenth): [tokens, ...]} is what
-    the call tells it with that tenth.  Its events, and the senses."""
+    """A call of `pcm` through the engine, a tenth at a time; `results` {(second, tenth): tokens} is what the
+    call tells it after that tenth, and the engine runs until it can do no more before the next.  Its events,
+    and of each result how much of the backbone's text had come by the tenth after it."""
     engine, p, omni, speech, senses = served(path, told_most)
     events = []
     tokens, cond = omni.prompt(BEFORE, "TEST", AFTER)
@@ -80,18 +79,24 @@ def run(path, modules, pcm: torch.Tensor, results: dict, told_most: int = mo.UNI
         conds={"omni": cond},
         on_event=events.append,
     )
+    by = []
     for k in range(len(pcm) // 16000):
         for tenth, samples in enumerate(pcm[k * 16000 : (k + 1) * 16000].view(10, 1600)):
-            given = samples.numpy().tobytes() + b"".join(told(modules, r) for r in results.get((k, tenth), []))
-            engine.append(session, "mic", [(("bytes", given), 1)])
+            engine.append(session, "mic", [(("bytes", samples.numpy().tobytes()), 1)])
+            if (k, tenth) in results:
+                engine.append(session, "told", [(("bytes", told(modules, results[k, tenth])), 1)])
+                while engine.step():
+                    pass
+                by.append(len(said(events, "omni.text")))
         while engine.step():
             pass
-    engine.close(session, "mic")
+    for stream in ("mic", "told"):
+        engine.close(session, stream)
     while engine.step():
         pass
     assert events[-1] == ("finished", session), events[-3:]
-    assert len(engine) == 0 and not senses.calls and not senses.telling
-    return events
+    assert len(engine) == 0 and not senses.calls
+    return events, by
 
 
 def said(events: list, stream: str) -> list[int]:
@@ -110,7 +115,7 @@ def test_a_call_that_hands_tasks_off_is_the_vendors_token_for_token(tmp_path, ea
     reference.prepare(BEFORE, reference_voice(), AFTER)
     units = [reference.unit(ear.second(pcm[k * 16000 : (k + 1) * 16000] / 32768)) for k in range(16)]
 
-    events = run(tmp_path, modules, pcm, {})
+    events, _ = run(tmp_path, modules, pcm, {})
     assert said(events, "omni.text") == [token for ids, _, _ in units for token in ids]
     assert said(events, "speech.s3") == [code for _, codes, _ in units for code in codes or []]
     assert [e.stream for e in events if e.kind == "paused"] == ["speech.s3"] * reference.closed
@@ -128,33 +133,43 @@ def test_a_call_that_hands_tasks_off_is_the_vendors_token_for_token(tmp_path, ea
     answered, heard = {}, 0
     spoken = [k for k, (_, codes, _) in enumerate(units) if codes is not None]
     for k, (ids, _, _) in enumerate(units + [([], None, False)] * 2):
-        answered.update({j: "text" for j in read("text", ids)})
+        answered.update({j: "text" for j in read.text(ids)})
         while heard < len(spoken) and spoken[heard] <= k - 2:
-            answered.update({j: "audio" for j in read("audio", b"")})
+            answered.update({j: "audio" for j in read.audio()})
             heard += 1
     assert answered == {k: "text" if codes is None else "audio" for k, (_, codes, _) in enumerate(units)}
 
 
-def test_a_result_is_read_after_the_second_it_comes_with(tmp_path):
-    """The call tells the model the results of tasks: each is read after the audio of the second it came in, and
-    the backbone draws after it.  Two in one second that do not fit what a second carries go one a second, in
-    the order they came.  What the backbone says and its speech decoder says are the vendor's."""
+def test_a_result_is_read_at_once_as_the_vendors_demo_reads_it(tmp_path):
+    """The call tells the model the results of tasks as they come, in the middle of a second: each is read at
+    once, a unit of its own (the demo's `streaming_prefill(None, None, [text])`), and the backbone draws after
+    it, before the second it came in is whole.  What the backbone says and its speech decoder says are the
+    vendor's, the units of the results between the seconds they came in."""
     modules = make(tmp_path, eager=2.5, delegating=2.0)
     pcm = a_voice(10, seed=5)
     first, second, third = [BACKEND, 20, 21, 22, BACKEND_END], [BACKEND, 30, BACKEND_END], [BACKEND, 40, BACKEND_END]
-    results = {(2, 4): [first], (5, 0): [second], (5, 9): [third]}
-    most = len(first)  # the second and the third do not fit one second together
+    results = {(2, 4): first, (5, 0): second, (5, 9): third}
     ear = Ear(tmp_path)
     reference = Reference(**modules, venus=True)
     reference.prepare(BEFORE, reference_voice(), AFTER)
-    by_second = {2: first, 5: second, 6: third}
-    units = [
-        reference.unit(ear.second(pcm[k * 16000 : (k + 1) * 16000] / 32768), told=by_second.get(k)) for k in range(10)
-    ]
+    units, read_by = [], []
+    said_by = lambda: sum(len(ids) for ids, _, _ in units)  # noqa: E731
+    for k in range(10):
+        # A result told in second k is read after the unit of second k - 1, and before second k's; told with
+        # the second's last tenth, it comes with the second, and the two are read together, the result first.
+        told = [tenth for tenth in range(10) if (k, tenth) in results]
+        for tenth in told:
+            units.append(reference.unit(None, told=results[k, tenth]))
+            read_by.append(said_by())
+        units.append(reference.unit(ear.second(pcm[k * 16000 : (k + 1) * 16000] / 32768)))
+        if told and told[-1] == 9:
+            read_by[-1] = said_by()
 
-    events = run(tmp_path, modules, pcm, results, told_most=most)
+    events, by = run(tmp_path, modules, pcm, results, told_most=len(first))
     assert said(events, "omni.text") == [token for ids, _, _ in units for token in ids]
     assert said(events, "speech.s3") == [code for _, codes, _ in units for code in codes or []]
+    # Each was read, and drawn after, by the time the tenth it came after was all the call had given.
+    assert by == read_by
 
 
 def test_a_task_is_what_is_said_between_its_marks_in_its_turn():
@@ -184,3 +199,36 @@ def test_what_is_spoken_of_a_unit_leaves_out_its_tasks():
     plain = mo.Tokens(*range(100, 110))
     unit.text = [DELEGATE, 5]
     assert unit.spoken(plain) == ([0, 1], False)
+
+
+def test_a_result_goes_in_when_the_vendors_server_would_let_it_in():
+    """The line tells the model a result when the vendor's model server would let one in (`append_prefill`):
+    not while the model says a turn, nor before it has answered every whole second it was given and all it
+    said is out; and once it is read, the model's answer to it holds the next back until a unit ends the turn,
+    which a unit that ends it and then listens does not (`streaming_generate` says that one listened).  The
+    unit that reads a result answers no second of the call, though its sound comes as any other's."""
+    t = mo.Tokens(*range(1, 11))
+    unit, unit_end, listen, speak, chunk_eos, turn_eos = t.unit, t.unit_end, t.listen, t.speak, t.chunk_eos, t.turn_eos
+    read = Answers(t)
+    assert read.quiet(0) and not read.quiet(10)  # a second given and not yet answered
+    assert read.text([listen, unit_end, unit]) == [0]
+    assert read.quiet(10) and read.quiet(19) and not read.quiet(20)
+    assert read.text([speak, 42, chunk_eos, unit_end, unit]) == []  # second 1: a turn begins
+    assert not read.quiet(20)
+    assert read.text([42, turn_eos, chunk_eos, unit_end, unit]) == []  # second 2: it ends
+    assert read.audio() == [1] and not read.quiet(30)  # its last sound is not out
+    assert read.audio() == [2] and read.quiet(30)
+
+    read.told()
+    assert not read.quiet(30)  # one at a time
+    assert read.text([listen, unit_end, unit]) == []  # the result's unit listens: no second, and no answer yet
+    assert read.text([speak, 50, chunk_eos, unit_end, unit]) == []  # second 3: it answers
+    assert read.text([speak, 51, turn_eos, listen, unit_end, unit]) == []  # second 4: ends it, and listens
+    assert not read.quiet(50)  # to the vendor's server that unit listened: the answer is not over
+    assert read.text([speak, 52, turn_eos, chunk_eos, unit_end, unit]) == []  # second 5
+    assert [read.audio() for _ in range(3)] == [[3], [4], [5]]
+    assert read.quiet(60)
+
+    read.told()
+    assert read.text([speak, 60, turn_eos, chunk_eos, unit_end, unit]) == []  # answered at once, and over
+    assert read.audio() == [] and read.quiet(60)  # its sound is no second's

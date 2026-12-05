@@ -122,10 +122,10 @@ def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is
     duplex = object.__new__(Duplex)
     duplex.omni = types.SimpleNamespace(tokens=t)
     read = duplex.units()
-    assert read("text", [5, 1]) == [0]  # listened: answered with its `<unit>`
-    assert read("text", [6, 42, 43, 8, 1, 5, 1]) == [2]  # unit 1 spoken, waits for its sound; unit 2 listened
-    assert read("audio", b"") == [1]
-    assert read("audio", b"") == []
+    assert read.text([5, 1]) == [0]  # listened: answered with its `<unit>`
+    assert read.text([6, 42, 43, 8, 1, 5, 1]) == [2]  # unit 1 spoken, waits for its sound; unit 2 listened
+    assert read.audio() == [1]
+    assert read.audio() == []
 
 
 def test_a_unit_cut_short_is_answered_where_the_backbone_heard_the_cut():
@@ -141,20 +141,20 @@ def test_a_unit_cut_short_is_answered_where_the_backbone_heard_the_cut():
     duplex = object.__new__(Duplex)
     duplex.omni = types.SimpleNamespace(tokens=t)
     read = duplex.units()
-    assert read("text", [6, 42, 8, 2, 1], 0) == []  # unit 0 spoken
-    assert read("audio", b"") == [0]
-    assert read("text", [6, 44, 8], 5) == []  # unit 1 spoken, by the step that was out
-    assert read("cut", pos=8) == []
-    assert read("text", [2, 1], 8) == [1]  # its sound is not coming
-    assert read("text", [10, 5, 2, 1], 10) == [2]  # the unit it stops with: `<|turn_eos|>`, and it listens
-    assert read("audio", b"") == []
+    assert read.text([6, 42, 8, 2, 1], 0) == []  # unit 0 spoken
+    assert read.audio() == [0]
+    assert read.text([6, 44, 8], 5) == []  # unit 1 spoken, by the step that was out
+    read.cut(8)
+    assert read.text([2, 1], 8) == [1]  # its sound is not coming
+    assert read.text([10, 5, 2, 1], 10) == [2]  # the unit it stops with: `<|turn_eos|>`, and it listens
+    assert read.audio() == []
 
     read = duplex.units()
-    assert read("text", [6, 42, 43], 0) == []
-    assert read("cut", pos=3) == []
-    assert read("text", [44, 8, 2, 1], 3) == [0]  # what was left of unit 0 was said to no one
-    assert read("text", [10, 5, 2, 1], 7) == [1]
-    assert read("audio", b"") == []
+    assert read.text([6, 42, 43], 0) == []
+    read.cut(3)
+    assert read.text([44, 8, 2, 1], 3) == [0]  # what was left of unit 0 was said to no one
+    assert read.text([10, 5, 2, 1], 7) == [1]
+    assert read.audio() == []
 
 
 def a_port() -> int:

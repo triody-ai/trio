@@ -234,21 +234,19 @@ def test_a_task_the_model_hands_off_is_asked_of_the_call(venus):
     assert f"t{DELEGATE}" not in said and f"t{DELEGATE_END}" not in said
 
 
-def test_a_result_the_call_tells_is_read_with_a_second_of_its_microphone(venus, monkeypatch):
-    """The call tells the model a task's result, which the model reads with a second of the microphone:
-    `<backend>`, the result, `</backend>`.  A result with nothing to say, or more than a second carries, is
-    refused out loud and the call goes on."""
+def test_a_result_the_call_tells_is_read_at_once(venus, monkeypatch):
+    """The call tells the model a task's result, which the model reads as soon as it may: here at once, before
+    any of the microphone, `<backend>`, the result, `</backend>`.  A result with nothing to say, or more than
+    the ear reads, is refused out loud and the call goes on."""
     client, server = venus
     senses = server.served.duplex.hear
-    read, tell = [], senses._tell
+    read, step = [], senses.step
 
-    def told(session):
-        vectors = tell(session)
-        if vectors is not None:
-            read.append(len(vectors))
-        return vectors
+    def stepped(steps):
+        read.extend((r.fresh, len(r.beside[0][2][1]) // senses.hidden // 4) for r in steps if r.beside)
+        return step(steps)
 
-    monkeypatch.setattr(senses, "_tell", told)
+    monkeypatch.setattr(senses, "step", stepped)
     slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
     too_long = " ".join(["word"] * (server.served.duplex.most - 1))
     with client.websocket_connect("/v1/realtime") as ws:
@@ -270,4 +268,5 @@ def test_a_result_the_call_tells_is_read_with_a_second_of_its_microphone(venus, 
         ws.send_json({"type": "input_audio_buffer.commit"})
         while ws.receive_json()["type"] != "response.done":
             pass
-    assert read == [2 + 3]  # `<backend>`, a token a word of the result, `</backend>`
+    # In a step of no microphone: `<backend>`, a token a word of the result, `</backend>`, in float32.
+    assert read == [(0, 2 + 3)]

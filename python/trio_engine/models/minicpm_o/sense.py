@@ -8,13 +8,14 @@ sixty-six vectors more, the frame's before the second's ten, as the vendor's uni
 frame is of is where it came, and needs no clock of its own; a camera turned on or off is a frame that comes
 or does not, and needs no word for it.  A second given two frames is shown the later.
 
-Text a call is told (a task's result, to a model that hands tasks off) comes the same way, and is read after
-what was heard in the second: the vendor's unit of audio and then text, whose speak-or-listen is drawn after
-the text.  It comes as the backbone's vectors of its tokens (`told`), so that what is read here is a copy.  A
-second carries at most `told` of them; what does not fit in one, a result at a time, goes with the next.
+Text a call is told (a task's result, to a model that hands tasks off) is not of a second.  It is a stream of
+its own beside the microphone, an element a result, and is read as soon as it comes, between two seconds: the
+vendor's unit of text alone, whose speak-or-listen is drawn after it.  A result comes as the backbone's vectors
+of its tokens, at most `told` of them, so that what is read here is a copy; a step that takes one and a second
+of microphone together makes the result's unit first, since it came before that second was whole.
 
-After a tenth of microphone, an element holds what came with it, each part a header (`see.HEADER`) and its
-bytes: a frame's height and width and its pixels; or 0 and the number of vectors told, and the vectors.
+After a tenth of microphone, an element holds what came with it: a frame, if one did, a header (`see.HEADER`,
+its height and width) and its pixels.
 
 The two networks are the ear's (`hear.py`) and the eye's (`see.py`), each held to the vendor's there.
 """
@@ -27,15 +28,15 @@ import torch
 
 from ...stepper import Binding
 from .hear import RATE, SECOND, Hear
-from .see import HEADER, See
+from .see import See
 
 
 class Sense(Hear):
     def __init__(
         self, model: str, dtype: torch.dtype | None = None, name: str = "hear", slots: int = 64, told: int = 0
     ):
-        """`slots`: calls it hears at once (`Hear`); as many may be shown a frame in a second.  `told`: vectors
-        of text a second may carry beside, 0 for a model that is told nothing."""
+        """`slots`: calls it hears at once (`Hear`); as many may be shown a frame in a second.  `told`: the
+        most vectors of text a result is, 0 for a model that is told nothing."""
         super().__init__(model, dtype, name, slots)
         self.eye = See(model, self.dtype, frames=slots)
         #: The bytes of a tenth of a second of microphone: what a frame comes after.
@@ -44,12 +45,6 @@ class Sense(Hear):
         self.manifest = replace(self.manifest, emit_beside=self.eye.manifest.stride + told)
         #: The frame each call was shown in the second being read, by session.
         self.shown: dict[int, bytes] = {}
-        #: What each call was told and the backbone has not read, a result at a time.
-        self.telling: dict[int, list[bytes]] = {}
-
-    def end(self, session: int) -> None:
-        super().end(session)
-        self.telling.pop(session, None)
 
     def bind(self, b: Binding) -> None:
         super().bind(b)
@@ -61,31 +56,9 @@ class Sense(Hear):
             if pos >= r.to_pos - r.fresh:
                 given = bytes(v)
                 heard.append(given[: self.tenth])
-                at = self.tenth
-                while at < len(given):
-                    height, width = HEADER.unpack_from(given, at)
-                    size = HEADER.size + (height * width * 3 if height else width * self.told_bytes)
-                    if height:
-                        self.shown[r.session] = given[at : at + size]
-                    else:
-                        self.telling.setdefault(r.session, []).append(given[at + HEADER.size : at + size])
-                    at += size
+                if len(given) > self.tenth:
+                    self.shown[r.session] = given[self.tenth :]
         return b"".join(heard)
-
-    @property
-    def told_bytes(self) -> int:
-        """The bytes of a vector told."""
-        return self.hidden * torch.empty(0, dtype=self.dtype).element_size()
-
-    def _tell(self, session: int) -> torch.Tensor | None:
-        """What of what `session` was told its second carries [n, hidden]: whole results, as many as fit."""
-        waiting, took, n = self.telling.get(session, []), [], 0
-        while waiting and n + len(waiting[0]) // self.told_bytes <= self.told:
-            took.append(waiting.pop(0))
-            n += len(took[-1]) // self.told_bytes
-        if not took:
-            return None
-        return torch.frombuffer(bytearray(b"".join(took)), dtype=self.dtype).view(n, -1)
 
     @torch.inference_mode()
     def step(self, steps: list) -> list:
@@ -101,14 +74,14 @@ class Sense(Hear):
                 pages = self._put(steps[i].emit[len(heard) : len(heard) + n], vectors)
                 outs[i] = [((kind, cls, pages + list(heard)), n + len(heard))]
         for i, r in enumerate(steps):
-            if not outs[i] or (told := self._tell(r.session)) is None:
+            if not r.beside:
                 continue
-            (((kind, cls, read), _),) = outs[i]
-            # And beside those, a page for each vector a second may be told: what it was, after what was heard.
-            at = len(steps[i].emit) - self.told
-            outs[i] = [
-                ((kind, cls, list(read) + self._put(steps[i].emit[at : at + len(told)], told)), len(read) + len(told))
-            ]
+            ((_, _, (_, told)),) = r.beside
+            vectors = torch.frombuffer(bytearray(told), dtype=self.dtype).view(-1, self.hidden)
+            # A result is a unit of its own, read before the second the step also took: it came first.
+            at = len(r.emit) - self.told
+            pages = self._put(r.emit[at : at + len(vectors)], vectors)
+            outs[i] = [(("pages", self.emit_class, pages), len(pages)), *outs[i]]
         return outs
 
     def _put(self, pages, vectors: torch.Tensor) -> list[int]:

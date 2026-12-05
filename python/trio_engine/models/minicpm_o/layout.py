@@ -155,7 +155,8 @@ class Unit:
         self.asked_to_stop = self.hushed = True
 
     def begin(self) -> None:
-        """A new unit: the world's next second has been read.  A turn it was asked to stop ends with this
+        """A new unit: the next second the world gave has been read, or a result it was told.  A turn it was
+        asked to stop ends with this
         unit; asked while it was listening, there is nothing to stop."""
         self.said, self.text, self.closing, self.hushed = 0, [], False, False
         self.stopping, self.asked_to_stop = self.asked_to_stop and not self.ended, False

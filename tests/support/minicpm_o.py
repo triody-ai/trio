@@ -7,7 +7,7 @@ order it computes it, a position at a time.  Where it draws from a distribution 
 as the vendor's `decode_mode="greedy"` does for the backbone.
 
 `Reference(venus=True)` is Realtime-Venus's loop, which is MiniCPM-o's but in three places: text the call is told
-after a second's audio is read before the backbone draws (`streaming_prefill`), what the backbone hands off is
+is read before the backbone draws, after a second's audio or as a unit of its own (`streaming_prefill`), what the backbone hands off is
 never spoken, and a unit of nothing but that ends the speech decoder's turn (`streaming_generate`,
 `_convert_results_to_tts_input`).  `make(delegating=...)` writes a checkpoint with the tokens that frame them.
 
@@ -504,18 +504,20 @@ class Reference:
             self.feed(self.embed(token))
 
     def unit(
-        self, heard: torch.Tensor, seen: torch.Tensor | None = None, told: list[int] | None = None
+        self, heard: torch.Tensor | None, seen: torch.Tensor | None = None, told: list[int] | None = None
     ) -> tuple[list[int], list[int] | None, bool]:
         """A second of the call: what the backbone says of it (to `<unit>`, where it waits), the codes the speech
         decoder says (None of a unit that only listened), and whether the turn ended with it.  `told`: tokens of
-        text read after the second's audio (Realtime-Venus's: the backbone draws after them)."""
+        text read after the second's audio, or alone (`heard` None), as Realtime-Venus's demo reads a result
+        (`streaming_prefill(None, None, [text])`, its TEXT mode): the backbone draws after them."""
         # streaming_prefill
         self.feed(self.embed(UNIT))
         if seen is not None:
             self.feed(self.embed(IMAGE))
             self.feed(seen)
             self.feed(self.embed(IMAGE_END))
-        logits, _ = self.feed(heard)
+        if heard is not None:
+            logits, _ = self.feed(heard)
         if told:
             logits, _ = self.feed(self.embed(*told))
         # streaming_generate

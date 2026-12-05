@@ -280,9 +280,14 @@ def minicpm_o(
     last word, and opens them again when it next speaks.  `buffer`: tenths of a second the client may run ahead
     of the encoder.  `room`: positions the backbone's outputs hold, which a step of its prompt must fit in.
     `second`: the most positions a second is to the backbone, of which the encoder may run two ahead.  `told`:
-    the most a second carries beside of what the call told the model (Realtime-Venus: a task's result)."""
+    the most positions a result the call tells the model is (Realtime-Venus: a task's), 0 for a model told
+    nothing; what it is told is a stream of its own, `told`, a result an element, which the ear reads beside the
+    microphone as it comes.  One is told at a time, when the model has read the one before."""
     p = Pipeline()
-    heard = p.add(hear, p.input("mic", buffer), outputs=("heard",), buffer=max(buffer, 2 * (second + told)))
+    mic = p.input("mic", buffer)
+    heard = p.add(
+        hear, mic, p.input("told", 1) if told else None, outputs=("heard",), buffer=max(buffer, 2 * (second + told))
+    )
     # A step of the backbone's must have room on every output for all its positions, and its first is of its
     # prompt, hundreds of them.  But what its second output may hold is also what the door sets aside of a
     # call's memory (the world feeds a call, which cannot wait for pages): the default buffer, which no machine

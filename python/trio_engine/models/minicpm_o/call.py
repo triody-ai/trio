@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import wave
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ from ...tokenizer import Detokenizer, Tokenizer
 from .. import loader
 from . import see
 from . import voice as voices
-from .hear import Hear
+from .hear import SECOND, Hear
 from .layout import Tasks, Unit
 from .omni import Omni
 from .speech import Speech
@@ -140,51 +141,9 @@ class Duplex:
         eye = self.hear.eye
         return see.frame(pixels, eye.scale, eye.patch)
 
-    def units(self):
-        """A call's reader of which seconds it has answered: given each event of its text (its tokens from
-        position `pos`, or where the backbone heard it was cut, `cut`) or of its sound (a unit's, `audio`), the
-        units answered by it.  The reader says of each unit what the backbone said of it, by the backbone's own
-        rule (`Unit`): a unit the speech decoder was given nothing of is answered with its `<unit>`, and one it
-        was given something of when the flow hands its second of sound over (`Wave.step`, one a unit, in
-        order).  A cut is told the backbone with its next step (`step.cut`), and the reader learns at which of
-        its tokens (`Cut`): from there on it says what the backbone says knowing it, and what it gave the speech
-        decoder before it knew is dropped with the stretch that was cut, its sound not to come."""
-        from collections import deque
-
-        t = self.omni.tokens
-        unit = Unit()
-        spoken: deque[int] = deque()
-        now = {"unit": 0, "gave": False, "fresh": True, "cut": None}
-
-        def read(kind: str, data=None, pos: int = 0) -> list[int]:
-            if kind == "audio":
-                return [spoken.popleft()] if spoken else []
-            if kind == "cut":
-                now["cut"] = pos
-                return []
-            done: list[int] = []
-            for i, token in enumerate(data):
-                if now["cut"] is not None and pos + i >= now["cut"]:
-                    done += spoken
-                    spoken.clear()
-                    unit.stop()
-                    now["cut"] = None
-                if token == t.unit:
-                    if not now["gave"]:
-                        done.append(now["unit"])
-                    now["unit"] += 1
-                    now["gave"], now["fresh"] = False, True
-                    continue
-                if now["fresh"]:  # the step that reads the next second begins its unit, after any cut it is told
-                    unit.begin()
-                    now["fresh"] = False
-                over, turn_over = unit.say(token, t)
-                if over and unit.gives(token, turn_over, t)[0] is not None:
-                    now["gave"] = True
-                    spoken.append(now["unit"])
-            return done
-
-        return read
+    def units(self) -> Answers:
+        """A call's reader of which seconds the backbone has answered (`Answers`)."""
+        return Answers(self.omni.tokens)
 
     def words(self):
         """A call's text as it is read out: what takes its tokens one at a time and gives the text each
@@ -192,13 +151,99 @@ class Duplex:
         return Detokenizer(self.tokenizer).push
 
 
+class Answers:
+    """A call's reader of what its backbone answered, a unit at a time: given each event of its text (`text`),
+    of its sound (`audio`, a unit's second of it) and where it heard it was cut (`cut`), the seconds of the
+    call answered by it.
+
+    The reader says of each unit what the backbone said of it, by the backbone's own rule (`Unit`): a second
+    the speech decoder was given nothing of is answered with its `<unit>`, and one it was given something of
+    when the flow hands its second of sound over (`Wave.step`, one a unit, in order).  A cut is told the
+    backbone with its next step (`step.cut`), and the reader learns at which of its tokens (`Cut`): from there
+    on it says what the backbone says knowing it, and what it gave the speech decoder before it knew is
+    dropped with the stretch that was cut, its sound not to come.
+
+    A unit may read no second: a result the call was told (`told`), read as soon as it came, between two
+    seconds.  It is answered too, and its sound comes like any other's, but it is no second of the call's.
+    When the model may be told one is the vendor's model server's rule (`quiet`)."""
+
+    def __init__(self, t):
+        self.t = t
+        self.unit = Unit()
+        #: The second the unit being said reads, None for a unit of what it was told; and of each unit the
+        #: speech decoder was given, the second, in order, until its sound comes.
+        self.second: int | None = 0
+        self.spoken: deque[int | None] = deque()
+        #: Seconds read to their end, and results told and not yet begun to be read.
+        self.seconds, self.telling = 0, 0
+        self.gave, self.fresh, self.at_cut = False, True, None
+        #: The vendor's two generations: a turn the model is saying of its own accord, which a unit that
+        #: listens or ends it finishes; and its answer to a result, which only the end of a turn finishes.
+        self.talking = self.answering = False
+
+    def text(self, tokens, pos: int = 0) -> list[int]:
+        t, unit, done = self.t, self.unit, []
+        for i, token in enumerate(tokens):
+            if self.at_cut is not None and pos + i >= self.at_cut:
+                done += [k for k in self.spoken if k is not None]
+                self.spoken.clear()
+                unit.stop()
+                self.at_cut = None
+            if token == t.unit:
+                if self.second is not None:
+                    if not self.gave:
+                        done.append(self.second)
+                    self.seconds += 1
+                self.gave, self.fresh = False, True
+                continue
+            if self.fresh:  # the step that reads the next unit begins it, after any cut it is told
+                unit.begin()
+                self.second = None if self.telling else self.seconds
+                self.answering |= bool(self.telling)
+                self.telling -= bool(self.telling)
+                self.fresh = False
+            over, turn_over = unit.say(token, t)
+            if not over:
+                continue
+            if unit.gives(token, turn_over, t)[0] is not None:
+                self.gave = True
+                self.spoken.append(self.second)
+            # What the vendor's model server reports of the unit (`streaming_generate`): it listened, or it
+            # ended the turn and did not; a turn the caller stopped is over either way.
+            listened, ended = token == t.listen, turn_over and token != t.listen
+            stopped = unit.stopping or unit.hushed
+            self.talking = not (listened or ended or stopped)
+            self.answering &= not (ended or stopped)
+        return done
+
+    def audio(self) -> list[int]:
+        k = self.spoken.popleft() if self.spoken else None
+        return [] if k is None else [k]
+
+    def cut(self, pos: int) -> None:
+        self.at_cut = pos
+
+    def told(self) -> None:
+        """A result goes in now: the next unit the backbone says reads it."""
+        self.telling += 1
+
+    def quiet(self, heard: int) -> bool:
+        """Whether a result may go in now, `heard` positions of the call's microphone given: as the vendor's
+        server lets one in (`append_prefill`), when the model is saying no turn and no answer, nothing told is
+        still to be read, and all it said is out ("drain pending model output before backend prefill"): it has
+        answered every whole second it was given, and every unit's sound has come.  It then reads the result
+        at once, between the second it answered last and the one it hears now."""
+        idle = not (self.talking or self.answering or self.telling or self.spoken)
+        return idle and self.seconds == heard // SECOND
+
+
 class Delegating(Duplex):
     """Realtime-Venus on the line: MiniCPM-o's call, with a model that hands off what takes long.  As it speaks
     it may say a task (`<delegate>` ... `</delegate>`), which is no word of what is heard: the call is asked to
     do it, as OpenAI's Realtime API asks a client to call a function (`delegate`, with the task in words).  The
     call goes on meanwhile.  When the client has the result it tells the call (`told`), and the model reads it
-    with the next second it hears, as the vendor's harness tells it (`<backend>` ... `</backend>`), and speaks
-    of it when it will."""
+    as a unit of its own as soon as it may be told (`Answers.quiet`), as the vendor's server reads one
+    (`<backend>` ... `</backend>`), and speaks of it when it will."""
 
     #: What a call may be asked to do, as a Realtime session says its tools.
     tools = [
@@ -215,7 +260,7 @@ class Delegating(Duplex):
         super().__init__(hear, omni, speech, speak)
         #: It answers a result of its own accord: the call tells it, and need not ask for a response.
         self.capabilities = {**self.capabilities, "auto_tool_reply_generation": True}
-        #: Tokens of a result a call may tell at once: what a second carries beside what was heard.
+        #: Tokens a result may be: what the ear sets aside to read one.
         self.most = hear.told
 
     def tasks(self):
@@ -236,10 +281,10 @@ class Delegating(Duplex):
         return read
 
     def told(self, output: str) -> bytes:
-        """A task's result as a second carries it to the ear: `<backend>` and `</backend>` around the result's
-        tokens, as the backbone's vectors of them, in the backbone's precision.  What marks a unit or a task is not
-        a result's to say, and is taken out of it, as the vendor's harness does.  A ValueError says why one is not
-        told: nothing to say, or more than a second carries."""
+        """A task's result as the ear reads it: `<backend>` and `</backend>` around the result's tokens, as the
+        backbone's vectors of them, in the backbone's precision.  What marks a unit or a task is not a result's to
+        say, and is taken out of it, as the vendor's harness does.  A ValueError says why one is not told: nothing
+        to say, or more than the ear reads."""
         t, text = self.omni.tokens, output
         marks = list(json.loads((self.path / "added_tokens.json").read_text()))
         while (bare := _without(text, marks)) != text:
@@ -251,8 +296,7 @@ class Delegating(Duplex):
         if len(ids) > self.most:
             raise ValueError(f"a result is at most {self.most - 2} tokens; this one is {len(ids) - 2}")
         vectors = loader.rows(self.path, f"{self.omni.lm.prefix}model.embed_tokens.weight", ids)
-        vectors = vectors.to(self.hear.dtype).contiguous().view(torch.uint8)
-        return see.HEADER.pack(0, len(ids)) + vectors.numpy().tobytes()
+        return vectors.to(self.hear.dtype).contiguous().view(torch.uint8).numpy().tobytes()
 
 
 def _without(text: str, marks: list[str]) -> str:

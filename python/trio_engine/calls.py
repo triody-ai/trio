@@ -14,6 +14,7 @@ import base64
 import json
 import math
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
@@ -64,8 +65,8 @@ class Delegates(Protocol):
         and the tasks completed by them, in words."""
 
     def told(self, output: str) -> bytes:
-        """A task's result, as the next frame of the call's microphone carries it.  A ValueError says why it is
-        not told."""
+        """A task's result, as the model reads it: an element of the call's stream `told`.  A ValueError says
+        why it is not told."""
 
 
 @runtime_checkable
@@ -136,6 +137,11 @@ class Line:
         self.up = False  # the call on it is picked up: the model has read its prompt (`Server.picked_up`)
         self.listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
         self.mic = self.microphone()  # a call's own: a line that makes another call has another
+        # What the model answered of the call, unit by unit, where it answers a unit at a time (`Duplex.units`);
+        # and the results of tasks the client gave and the model has not been told, in order, each with the
+        # function call it is the output of.
+        self.units = None
+        self.results: deque[tuple[str, bytes]] = deque()
         self.since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
         self.watching = asyncio.ensure_future(self.watch())
 
@@ -256,7 +262,10 @@ class Line:
             await _say(self.wire, _error("late"), close=1013)
             return False
         self.up = True
-        self.listener = asyncio.ensure_future(duplex_out(self.wire, call, duplex, self.speak))
+        self.units, self.results = (duplex.units() if hasattr(duplex, "units") else None), deque()
+        self.listener = asyncio.ensure_future(
+            duplex_out(self.wire, call, duplex, self.speak, self.units, self.tell_now)
+        )
         self.watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
         self.watching = asyncio.ensure_future(self.watch())
         await self.wire.send_text(
@@ -277,7 +286,8 @@ class Line:
 
     async def tell(self, msg: dict) -> None:
         """What a call tells the model: the result of a task it handed off, as an event says a function call's
-        output.  It is made what the model reads off the loop, and goes with the next frame of microphone."""
+        output.  It is made what the model reads off the loop, and the model is told it as soon as it may be
+        (`tell_now`)."""
         item = msg.get("item") or {}
         if item.get("type") != "function_call_output" or not isinstance(item.get("output"), str):
             why = "conversation.item.create carries a function_call_output: the result of a task, as output"
@@ -286,7 +296,22 @@ class Line:
             told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, item["output"])
         except ValueError as err:
             return await _say(self.wire, _error("invalid_event", str(err)))
-        self.mic.results += told
+        self.results.append((str(item.get("call_id", "")), told))
+        self.tell_now()
+
+    def tell_now(self) -> None:
+        """The next result the model was given goes in, if the model may be told one now: by its own server's
+        rule (`Answers.quiet`), at once if it is listening and has answered all it heard, and otherwise when
+        it next is.  It is read then, between two seconds, as the vendor's server reads one.  The client hears
+        that it went in (`conversation.item.created`): what the model says next is its answer."""
+        call, units = self.call, self.units
+        if call is None or not self.results or units is None or not units.quiet(self.mic.heard):
+            return
+        call_id, told = self.results.popleft()
+        units.told()
+        self.server.engine.append(call.id, "told", [(("bytes", told), 1)])
+        item = {"type": "function_call_output", "call_id": call_id}
+        asyncio.ensure_future(self.wire.send_text(json.dumps({"type": "conversation.item.created", "item": item})))
 
     async def hear(self, msg: dict) -> None:
         """A piece of the call's microphone, as an event says it."""
@@ -306,7 +331,6 @@ class Line:
         self.mic.push(pcm)
         if server.ingress == "arrival":
             if frames := self.mic.arrived():
-                frames[-1], self.mic.results = frames[-1] + self.mic.results, b""
                 given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
                 for session, (start, slipped) in server.engine.append_all(given, at=time.monotonic()):
                     if (held := server.held.get(session)) is not None:
@@ -334,7 +358,8 @@ class Line:
         rest = [(("bytes", pcm), 1) for pcm in self.mic.rest()]
         if rest:
             server.engine.append_all([(call.id, self.source, rest)])
-        server.engine.close(call.id, self.source)
+        for given in self.served.duplex_pipeline.inputs:
+            server.engine.close(call.id, given.name)
         self.call, self.up, self.since = None, False, time.monotonic()
 
     async def watch(self) -> None:
@@ -394,9 +419,6 @@ class Mic:
     #: What the call's camera last showed and no second has been shown yet, as the model reads a frame; and when
     #: one last was.  A model that sees is given it with a frame of microphone, once a second (`Server.beat`).
     shown, showed = b"", 0.0
-    #: The results of tasks the call told the model and no frame has carried yet (`Delegates.told`): the next
-    #: frame carries them.
-    results = b""
     #: Seconds between looks at what a call holds and has not needed, in beats of the model's own frame time.
     WINDOW_S = 5.0
 
@@ -535,8 +557,10 @@ def _asked(call: Session, n: int, task: str) -> dict:
     return {"type": "response.output_item.done", "item": item}
 
 
-async def duplex_out(wire, call: Session, duplex, speak) -> None:
-    """What the model says on a call, to the client as it comes: its audio (`speak`), and its words."""
+async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda: None) -> None:
+    """What the model says on a call, to the client as it comes: its audio (`speak`), and its words; and, where
+    the model answers a unit at a time, when each is answered (`units`).  `more` is told whenever the model has
+    said more, or more of what it said has sound."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
     tasks = duplex.tasks() if isinstance(duplex, Delegates) else None
@@ -544,7 +568,6 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
     # A model that answers the microphone a unit at a time (MiniCPM-o: a second) may say when each unit is
     # answered, as SGLang-Omni's `sglang.unit.done` does: what a client times the server by when the model
     # listens and says nothing.  The unit is the server's, counted from the silence `audio_start_ms` put first.
-    units = duplex.units() if hasattr(duplex, "units") else None
     try:
         async for e in call:
             if e.kind == "output":
@@ -568,8 +591,13 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
                         await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
                 if units is not None and e.stream in (audio, text):
                     for k in units("audio" if e.stream == audio else "text", e.data, e.pos):
+
+                    for k in units.audio() if e.stream == audio else units.text(e.data, e.pos):
+                        await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
+                if e.stream in (audio, text):
+                    more()
             elif e.kind == "cut" and units is not None and e.stream == text:
-                units("cut", pos=e.pos)
+                units.cut(e.pos)
             elif e.kind == "failed":
                 await wire.send_text(json.dumps(_error("failed", e.reason)))
                 await wire.send_text(json.dumps({"type": "response.done"}))

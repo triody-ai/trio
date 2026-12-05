@@ -257,7 +257,7 @@ def minicpm_o(
     from .models import minicpm_o as mo
     from .models.minicpm_o import call
 
-    # A model that hands tasks off is told their results, with a second of what it hears.
+    # A model that hands tasks off is told their results, beside what it hears.
     told = TOLD if mo.Tokens.of(loader.resolve(model)).delegate is not None else 0
     hear = mo.Sense(model, dtype=dtype, slots=sessions, told=told)
     omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions, **({"context": context} if context else {}))
