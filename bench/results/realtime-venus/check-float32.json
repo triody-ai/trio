@@ -1,0 +1,51 @@
+{
+ "dtype": "float32",
+ "vendor_dtype": "float32",
+ "seconds": 110,
+ "text": {
+  "vendor": 542,
+  "cesium": 542,
+  "agree": 542
+ },
+ "codes": {
+  "vendor": 985,
+  "cesium": 962,
+  "agree": 113,
+  "units_held": 110,
+  "first_difference": {
+   "at": 113,
+   "vendor": [
+    805,
+    35,
+    611,
+    2051,
+    1727,
+    1250,
+    2924,
+    2290
+   ],
+   "cesium": [
+    77,
+    359,
+    593,
+    2051,
+    512,
+    8,
+    2290,
+    1482
+   ]
+  }
+ },
+ "told": {
+  "30": 14,
+  "60": 15
+ },
+ "turns": {
+  "vendor": 11,
+  "cesium": 11
+ },
+ "token_for_token": false,
+ "took_s": 7.37,
+ "vendor_seconds_a_unit": 0.09997837478294969,
+ "said": "Got it. I will plan a three-day road trip with safe pacing and include stops for rest and food<delegate>Plan a three-day road trip with safe pacing, including stops for rest and food.For Day 1, drive four hours in the A woman is walking on a beach at sunsetThe weather in Singapore is sunny and 31 degreesThe weather in Singapore is sunny and 31 degreesThere are two cars in the pictureA woman is walking on a beach at sunsetYour meeting with Alice moved to Friday at three in the afternoonThere are two cars in the pictureA woman is walking on a beach at sunsetThere are two cars in the picture"
+}
