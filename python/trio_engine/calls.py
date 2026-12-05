@@ -73,6 +73,22 @@ class Delegates(Protocol):
         None when its client does them."""
 
 
+@runtime_checkable
+class Remembers(Protocol):
+    """What a line asks besides of a model that keeps what a call heard and saw, and may be asked of it in words.
+    A question is answered on a branch of the call: a session of its own, opened on what the question recalls,
+    that hears what the call hears until it has answered, while what the call says meanwhile is held back."""
+
+    def asked(self, call: int, opened: tuple[dict, dict, dict], text: str) -> tuple[dict, dict, dict, bytes]:
+        """A question of call `call`, opened with `opened` (`Duplex.open`): the prompts, sampling and conds of the
+        branch that answers it, and the question as the branch is told it.  A ValueError says why it is not
+        asked."""
+
+    def branched(self, branch: int | None, call: int, conds: dict) -> None:
+        """The branch `asked` made of `call` with `conds` was opened as session `branch`; or None, it was not,
+        and nothing is kept for it."""
+
+
 class Errands(Protocol):
     """What does a call's tasks beside it on the server: told what the call heard, saw and said and each task
     asked of it, it gives back each result as a client would, as a function call's output."""
@@ -174,6 +190,12 @@ class Line:
         #: its results into the call.
         self.errands: Errands | None = None
         self.doing: asyncio.Task | None = None
+        #: What the call was opened with (`Duplex.open`), and the branch answering a question of it, if one is
+        #: (`Remembers`), and what reads the branch out.
+        self.opened: tuple[dict, dict, dict] | None = None
+        self.branch: Session | None = None
+        self.answering: asyncio.Task | None = None
+        self.asking = False  # a question is being recalled, and has no branch yet
         self.since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
         self.event: str | None = None  # the `event_id` of the client's event being done, which an error answers
         self.watching = asyncio.ensure_future(self.watch())
@@ -219,12 +241,13 @@ class Line:
         self.event = msg.get("event_id")
         return await self.take(kind, msg)
 
-    async def refuse(self, code: str, why: str) -> None:
+    async def refuse(self, code: str, why: str, event: str | None = None) -> None:
         """What the client sent is not done, and it is told why while the call goes on: with the `event_id` it gave
-        the event, as OpenAI's Realtime API answers one, so that a client knows which of its events it was."""
+        the event (the one being done, unless said), as OpenAI's Realtime API answers one, so that a client knows
+        which of its events it was."""
         error = _error(code, why)
-        if self.event is not None:
-            error["error"]["event_id"] = self.event
+        if (event := event or self.event) is not None:
+            error["error"]["event_id"] = event
         await _say(self.wire, error)
 
     async def take(self, kind: str, msg: dict) -> bool:
@@ -243,6 +266,11 @@ class Line:
             await self.see(msg)
         elif kind == "response.cancel" and on_a_call and not self.duplex.paced:
             await self.cancel()
+        elif kind == "conversation.item.create" and on_a_call and (text := _question(msg)) is not None:
+            if isinstance(self.duplex, Remembers):
+                await self.ask(text)
+            else:
+                await self.refuse("not_supported", "this model is asked nothing in words: it hears its call")
         elif kind == "conversation.item.create" and on_a_call and isinstance(self.duplex, Delegates):
             await self.tell(msg)
         elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
@@ -295,7 +323,7 @@ class Line:
             # are open do not hear of it.  1013, try again later: here, or at another server.
             await _say(self.wire, _error(refused.args[0]), close=1013)
             return False
-        self.call = call
+        self.call, self.opened = call, told
         call.line, self.since, self.mic = self.wire, call.began, self.microphone()
         if not await server.picked_up(call):
             # Let in, and no time found to read its prompt: it is refused after all, as late as
@@ -310,7 +338,9 @@ class Line:
         if self.errands is not None:
             self.doing = asyncio.ensure_future(self.done(self.errands))
         self.listener = asyncio.ensure_future(
-            duplex_out(self.wire, call, duplex, self.speak, self.units, self.tell_now, self.errands)
+            duplex_out(
+                self.wire, call, duplex, self.speak, self.units, self.tell_now, self.errands, lambda: self.branch
+            )
         )
         self.watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
         self.watching = asyncio.ensure_future(self.watch())
@@ -331,6 +361,69 @@ class Line:
         except Exception:  # noqa: BLE001  (whatever an image decoder says of what is no image)
             why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
             await self.refuse("invalid_event", why)
+
+    async def ask(self, text: str) -> None:
+        """A question in words of what the call heard and saw (`Remembers`): it is answered on a branch of the
+        call, opened on what the question recalls, which hears the call from here until it has answered and is let
+        go of then; what the call says meanwhile is held back, as the vendor's server pauses its live output during
+        an answer.  One question at a time.  A branch is a session like a call, and the door may refuse it: the
+        question is refused then, and the call goes on as it was."""
+        if self.branch is not None or self.asking:
+            return await self.refuse("conversation_already_has_active_response", "a question is being answered")
+        # Recalled and read while the line goes on hearing the call.
+        self.asking = True
+        self.answering = asyncio.ensure_future(self.branch_for(text, self.event))
+
+    async def branch_for(self, text: str, event: str | None) -> None:
+        server, call, duplex = self.server, self.call, self.duplex
+        try:
+            asked = await asyncio.get_running_loop().run_in_executor(None, duplex.asked, call.id, self.opened, text)
+        except ValueError as err:
+            return await self.refuse("invalid_event", str(err), event)
+        finally:
+            self.asking = False
+        if self.call is not call:
+            return duplex.branched(None, call.id, asked[2])
+        nodes = self.served.duplex_pipeline.nodes
+        prompts, sampling, conds = ({n.name: by[n.stepper] for n in nodes if n.stepper in by} for by in asked[:3])
+        beat = Clock(None, 1 / self.period, lead=self.period / 8)
+        try:
+            branch = Session(
+                server,
+                self.served.duplex_pipeline,
+                prompts,
+                sampling,
+                {self.source: beat},
+                conds=conds,
+                lag=round(LAG_S / self.period) * len(self.served.duplex_pipeline.outputs),
+            )
+        except Refused as refused:
+            duplex.branched(None, call.id, asked[2])
+            return await self.refuse(refused.args[0], "no room to answer a question now; the call goes on", event)
+        duplex.branched(branch.id, call.id, asked[2])
+        server.engine.append(branch.id, "told", [(("bytes", asked[3]), 1)])
+        self.branch = branch
+        if not await server.picked_up(branch) or self.branch is not branch:
+            if self.branch is branch:
+                self.unbranch(call)
+            return await self.refuse("late", "the question was not read in time; the call goes on", event)
+        server.echoes[call.id] = branch.id
+        item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+        await self.wire.send_text(json.dumps({"type": "conversation.item.created", "item": item}))
+        # What the branch says, to the client as the call's would go, until it has said all of its turn; then it
+        # is let go of, and what the call says is heard again.
+        try:
+            await duplex_out(self.wire, branch, self.duplex, self.speak, answer=True)
+        finally:
+            if self.branch is branch:
+                self.unbranch(call)
+
+    def unbranch(self, call: Session) -> None:
+        """The question is answered, given up (`response.cancel`), or the call is over: its branch is let go of."""
+        self.server.echoes.pop(call.id, None)
+        branch, self.branch = self.branch, None
+        if branch is not None:
+            branch.close()
 
     async def tell(self, msg: dict) -> None:
         """What a call tells the model: the result of a task it handed off, as an event says a function call's
@@ -394,6 +487,8 @@ class Line:
         if server.ingress == "arrival":
             if frames := self.mic.arrived():
                 given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
+                if (echo := server.echoes.get(call.id)) is not None:
+                    given.append((echo, self.source, given[0][2]))
                 for session, (start, slipped) in server.engine.append_all(given, at=time.monotonic()):
                     if (held := server.held.get(session)) is not None:
                         held.dated(start, slipped)
@@ -407,8 +502,13 @@ class Line:
         """The caller has heard enough of what the model is saying: the stream of it is closed from this end
         (`Engine.close`), and nothing more of the turn is made by any node behind it.  The model is told with
         its next step, and ends its turn as it would have ended one itself.  What was said already and has not
-        been played is let go where the wire holds any (`hush`), and is the client's to drop otherwise."""
-        self.server.engine.close(self.call.id, _audio(self.served.duplex_pipeline))
+        been played is let go where the wire holds any (`hush`), and is the client's to drop otherwise.  What
+        is being said is the answer to a question, if one is: the question is given up, and the call is heard
+        again."""
+        if self.branch is not None:
+            self.unbranch(self.call)
+        else:
+            self.server.engine.close(self.call.id, _audio(self.served.duplex_pipeline))
         self.hush()
         await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
 
@@ -417,6 +517,7 @@ class Line:
         The call is then its listener's, which hears the model out and lets go of it."""
         server, call = self.server, self.call
         server.mics.pop(call.id, None)
+        self.unbranch(call)
         rest = [(("bytes", pcm), 1) for pcm in self.mic.rest()]
         if rest:
             server.engine.append_all([(call.id, self.source, rest)])
@@ -454,6 +555,7 @@ class Line:
         self.watching.cancel()
         if self.call is not None:
             self.server.mics.pop(self.call.id, None)
+            self.unbranch(self.call)
             self.call.close()
 
 
@@ -610,6 +712,16 @@ class Mic:
         return frames
 
 
+def _question(msg: dict) -> str | None:
+    """The words of a message a client adds to the conversation (`conversation.item.create`, a user's message of
+    `input_text`), or None for any other item."""
+    item = msg.get("item") or {}
+    if item.get("type") != "message" or item.get("role", "user") != "user":
+        return None
+    words = [c.get("text") for c in item.get("content") or [] if c.get("type") == "input_text"]
+    return "".join(w for w in words if isinstance(w, str)) or None
+
+
 def _asked(call: Session, n: int, task: str) -> dict:
     """The `n`th task a call's model hands off, as a Realtime session asks a client to call a function."""
     item = {
@@ -623,11 +735,15 @@ def _asked(call: Session, n: int, task: str) -> dict:
     return {"type": "response.output_item.done", "item": item}
 
 
-async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda: None, errands=None) -> None:
+async def duplex_out(
+    wire, call: Session, duplex, speak, units=None, more=lambda: None, errands=None, held=lambda: None, answer=False
+) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words; and, where
     the model answers a unit at a time, when each is answered (`units`).  `more` is told whenever the model has
     said more, or more of what it said has sound.  What does the call's tasks on the server (`errands`), if
-    anything does, is told each and what the model said."""
+    anything does, is told each and what the model said.  While `held()` says so (a question of the call is
+    being answered), what the model says is read and not sent.  `answer`: the session is a branch answering a
+    question, and is read until it has said all of its turn."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
     tasks = duplex.tasks() if isinstance(duplex, Delegates) else None
@@ -640,6 +756,10 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
     turns = duplex.turns() if hasattr(duplex, "turns") else None
     try:
         async for e in call:
+            if e.kind == "output" and held():
+                if units is not None and e.stream in (audio, text):
+                    units.audio() if e.stream == audio else units.text(e.data, e.pos)
+                continue
             if e.kind == "output":
                 if e.stream == audio:
                     await speak(e.data)
@@ -679,6 +799,9 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
                 kind = "audio" if e.stream == audio else "text" if e.stream == text else None
                 if turns is not None and kind and turns(kind, e.data):
                     await wire.send_text(json.dumps({"type": "response.output_audio.done"}))
+                    if answer:
+                        await wire.send_text(json.dumps({"type": "response.done"}))
+                        return
                 if e.stream in (audio, text):
                     more()
             elif e.kind == "cut" and units is not None and e.stream == text:

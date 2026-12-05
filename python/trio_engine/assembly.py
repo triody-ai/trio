@@ -251,6 +251,7 @@ def minicpm_o(
     context: int | None = None,
     flow_steps: int | None = None,
     delegate: str | None = None,
+    remember: float = 0.0,
     **_,
 ) -> Served:
     """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
@@ -258,7 +259,8 @@ def minicpm_o(
     what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
     `sessions`.  Realtime-Venus is this model, and hands tasks off as it speaks: its calls are asked to do them,
     and tell it the results (`call.Delegating`); or, given its vendor's harness's configuration (`delegate`, a
-    file), the server does them, by that harness (`minicpm_o.harness`)."""
+    file), the server does them, by that harness (`minicpm_o.harness`).  With `remember`, seconds, it keeps that
+    much of each call on the host, and a call may ask what it heard and saw in words (`call.Delegating.asked`)."""
     import torch
 
     from .models import loader
@@ -268,7 +270,10 @@ def minicpm_o(
     # A model that hands tasks off is told their results, beside what it hears.
     told = TOLD if mo.Tokens.of(loader.resolve(model)).delegate is not None else 0
     hear = mo.Sense(model, dtype=dtype, slots=sessions, told=told)
-    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions, **({"context": context} if context else {}))
+    if remember and not told:
+        raise ValueError(f"{model} is told nothing in words: --remember is for a model that is (Realtime-Venus)")
+    kept = {"context": context} if context else {}
+    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions, remember=remember, **kept)
     speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
     # What speaks is in halves where the backbone is: a turn keeps a set of keys and values an Euler step, a
     # third of a gigabyte a call in halves.  And a turn may be in any of the checkpoint's voices.

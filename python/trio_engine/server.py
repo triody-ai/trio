@@ -122,6 +122,8 @@ class Server:
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
         #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.mics: dict[int, Mic] = {}
+        #: Sessions that hear what a call hears, by the call: a branch of it, answering what it was asked.
+        self.echoes: dict[int, int] = {}
         #: How a call's frames reach the engine: "beat", every call's on the one beat; or "arrival", each the
         #: moment it is whole, on the call's own phase, as an engine of requests is given them.  The second is
         #: only to measure what the beat is worth (`POST /policy`, with a journal).
@@ -262,6 +264,8 @@ class Server:
                     # second: the model sees a second by the frame that came in it.
                     pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
                 given.append((session, source, [(("bytes", pcm), 1)]))
+                if (echo := self.echoes.get(session)) is not None:
+                    given.append((echo, source, [(("bytes", pcm), 1)]))
             if given:
                 # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
                 # against them from here on.

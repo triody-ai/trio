@@ -345,8 +345,35 @@ class Delegating(Duplex):
         ids = [t.backend, *self.tokenizer.encode(text), t.backend_end]
         if len(ids) > self.most:
             raise ValueError(f"a result is at most {self.most - 2} tokens; this one is {len(ids) - 2}")
+        return self._vectors(ids)
+
+    def _vectors(self, ids: list[int]) -> bytes:
         vectors = loader.rows(self.path, f"{self.omni.lm.prefix}model.embed_tokens.weight", ids)
         return vectors.to(self.hear.dtype).contiguous().view(torch.uint8).numpy().tobytes()
+
+    def asked(self, call: int, opened: tuple[dict, dict, dict], text: str) -> tuple[dict, dict, dict, bytes]:
+        """A question in words of what call `call` heard and saw, as the vendor's memory answers one: a branch of
+        the call, its prompt to its `<unit>` and what the question recalls (`Omni.recall`, `Omni.branch`), told
+        the question as a unit of its own (`streaming_prefill(text_list=[question])`), in the call's voice.  A
+        server that keeps nothing of its calls (`cesium serve --remember`) is asked nothing."""
+        omni = self.omni.manifest.name
+        if not self.omni.remember:
+            raise ValueError("this server keeps nothing of a call to be asked of: it is served with --remember")
+        ids = self.tokenizer.encode(text.strip())
+        if not ids or len(ids) > self.most:
+            raise ValueError(f"a question is 1 to {self.most} tokens; this one is {len(ids)}")
+        prompts, sampling, conds = opened
+        voice = conds[omni][1].decode() or None
+        tokens, cond = self.omni.branch(prompts[omni][1], voice, self.omni.recall(call, ids))
+        prompts = {**prompts, omni: ("tokens", tokens)}
+        return prompts, {k: dict(v) for k, v in sampling.items()}, {**conds, omni: cond}, self._vectors(ids)
+
+    def branched(self, branch: int | None, call: int, conds: dict) -> None:
+        """The branch is opened (its ear begins as the call's is, `Hear.fork`), or was not (its vectors go)."""
+        if branch is None:
+            self.omni.unbranch(conds[self.omni.manifest.name])
+        else:
+            self.hear.fork(branch, call)
 
 
 def _without(text: str, marks: list[str]) -> str:

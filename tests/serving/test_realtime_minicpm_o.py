@@ -82,7 +82,16 @@ def venus_listening(tmp_path_factory):
     yield from serving(tmp_path_factory.mktemp("realtime-venus-listening"), "realtime-venus", **made)
 
 
-def serving(path, pipeline: str, **made):
+@pytest.fixture(scope="module")
+def remembering(tmp_path_factory):
+    """A tiny Realtime-Venus that keeps a minute of each call on the host, and may be asked of it in words."""
+    made = {"eager": 2.5, "delegating": 3.0, "worded": True}
+    yield from serving(
+        tmp_path_factory.mktemp("realtime-venus-remembering"), "realtime-venus", {"remember": 60.0}, **made
+    )
+
+
+def serving(path, pipeline: str, kept: dict | None = None, **made):
     make(path, **made)
     (path / "assets").mkdir()
     heard = (np.random.default_rng(0).standard_normal(line.HEARD) * 3000).astype(np.int16)
@@ -92,7 +101,9 @@ def serving(path, pipeline: str, **made):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mo, "Wave", Spoken)
         patch.setattr(line.voices, "read", lambda wave, models: None)
-        server = Server(str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline=pipeline, sessions=2)
+        server = Server(
+            str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline=pipeline, sessions=2, **(kept or {})
+        )
         server.served.duplex._tokenizer = Words()
         server.served.duplex.words = lambda: lambda token: f" t{token}"
         server.start()
@@ -414,3 +425,82 @@ def harness_root() -> str:
     import harness
 
     return str(Path(harness.__file__).parent)
+
+
+def question(text: str, n: int = 0) -> dict:
+    item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+    return {"type": "conversation.item.create", "event_id": f"asked_{n}", "item": item}
+
+
+def test_a_server_that_keeps_nothing_of_its_calls_is_asked_nothing_and_the_call_goes_on(venus):
+    client, server = venus
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        ws.send_json(question("what did you see"))
+        while (event := ws.receive_json())["type"] != "error":
+            pass
+        assert event["error"]["code"] == "invalid_event" and "--remember" in event["error"]["message"]
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        while ws.receive_json()["type"] != "response.done":
+            pass
+
+
+def test_a_question_is_answered_on_a_branch_that_hears_the_call_and_is_let_go_of_when_given_up(
+    remembering, monkeypatch
+):
+    """Three seconds of a call, and a question in words: what the question recalls of the call is a branch of
+    it, a session of its own told the question, whose ear begins as the call's is and which hears what the call
+    hears from then on; meanwhile what the call says is held back, and the branch's goes to the client.  A
+    second question while one is answered is refused.  The caller gives the answer up (`response.cancel`): the
+    branch is let go of, and what it was to read with it."""
+    client, server = remembering
+    duplex, senses = server.served.duplex, server.served.duplex.hear
+    recalled, forked, heard, fork = [], [], [], senses.fork
+    recall, step = duplex.omni.recall, senses.step
+    monkeypatch.setattr(duplex.omni, "recall", lambda call, ids: recalled.append(recall(call, ids)) or recalled[-1])
+    monkeypatch.setattr(senses, "fork", lambda branch, call: forked.append((branch, call)) or fork(branch, call))
+
+    def stepped(steps):
+        heard.extend((r.session, bool(r.beside)) for r in steps)
+        return step(steps)
+
+    monkeypatch.setattr(senses, "step", stepped)
+    slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        call = int(ws.receive_json()["session"]["id"])
+        for _ in range(30):
+            ws.send_json(slice_)
+            time.sleep(line.SLICE / line.HEARD)
+        ws.send_json(question("what was on the table"))
+        ws.send_json(question("and before that", 1))
+        events = []
+        while (event := ws.receive_json())["type"] != "conversation.item.created":
+            events.append(event)
+        refused = [e for e in events if e["type"] == "error"]
+        assert [e["error"]["code"] for e in refused] == ["conversation_already_has_active_response"]
+        assert refused[0]["error"]["event_id"] == "asked_1"
+        assert event["item"]["content"][0]["text"] == "what was on the table"
+        ((branch, of),) = forked
+        assert of == call and server.echoes == {call: branch}
+        units = [p.unit for p in recalled[0]]
+        assert len(recalled) == 1 and units and units == list(range(len(units))), "a short call is recalled whole"
+        for _ in range(20):
+            ws.send_json(slice_)
+            time.sleep(line.SLICE / line.HEARD)
+        while ws.receive_json()["type"] != "response.output_audio.delta":
+            pass
+        ws.send_json({"type": "response.cancel"})
+        while ws.receive_json()["type"] != "response.cancelled":
+            pass
+        assert server.echoes == {}
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        while ws.receive_json()["type"] != "response.done":
+            pass
+    # The branch read the question beside its first step, and then heard seconds of the call's microphone.
+    mine = [beside for session, beside in heard if session == branch]
+    assert mine[0] and not any(mine[1:]) and len(mine) >= 2
+    assert set(duplex.omni.voices) == {line.VOICE} and not duplex.omni.branches
