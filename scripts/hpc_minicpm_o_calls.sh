@@ -30,6 +30,10 @@
 # TOLD="30:It is sunny.|60:...": results the call is told with those seconds (a `|` between them, no commas),
 # given to the vendor's loop and then to trio as the line gives them.
 # WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
+
+# TOLD="30:It is sunny.|60:...": results the call is told with those seconds (a `|` between them),
+# given to the vendor's loop and then to trio as the line gives them.
+# WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
 # examples/realtime.py: the first half minute of the microphone, and what came back (OUT/reply.wav).
 # POLICY: how the scheduler sends batches (`Engine.policy`'s release: greedy, fifo); hold unless said.
 # EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most
@@ -53,11 +57,12 @@ if [ "${1:-}" != _inside ]; then
     module load singularity
     mkdir -p "$WORK" "$OUT"
     cp "$repo/scripts/hpc_minicpm_o_calls.sh" "$repo/scripts/minicpm_o_calls.py" "$repo/scripts/minicpm_o_vendor.py" "$WORK/"
+    export SINGULARITYENV_TOLD=${TOLD:-}  # words, which --env would split
     exec singularity exec -e --nv \
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
         --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm/$(basename "$REPO"),CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
         --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,SLOTS=${SLOTS:-},OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},CAMERA=${CAMERA:-},CALL_SECONDS=${CALL_SECONDS:-},TOLD=${TOLD:-},POLICY=${POLICY:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},CAMERA=${CAMERA:-},CALL_SECONDS=${CALL_SECONDS:-},POLICY=${POLICY:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
