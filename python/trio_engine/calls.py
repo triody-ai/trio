@@ -687,6 +687,8 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
                 await wire.send_text(json.dumps(_error("failed", e.reason)))
                 await wire.send_text(json.dumps({"type": "response.done"}))
             elif e.kind == "finished":
+                for k in units.end() if units is not None else ():
+                    await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
                 await wire.send_text(json.dumps({"type": "response.done"}))
             # Closed by the server, which has said why to whoever is there to hear it.
     except Exception:  # noqa: BLE001  (the client went away)

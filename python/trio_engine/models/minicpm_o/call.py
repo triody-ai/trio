@@ -205,6 +205,9 @@ class Answers:
         #: Seconds read to their end, and results told and not yet begun to be read.
         self.seconds, self.telling = 0, 0
         self.gave, self.fresh, self.at_cut = False, True, None
+        #: The unit being said has been said to its end (its terminator): the next `<unit>`, or the end of the
+        #: call's text, answers it.
+        self.over = False
         #: The vendor's two generations: a turn the model is saying of its own accord, which a unit that
         #: listens or ends it finishes; and its answer to a result, which only the end of a turn finishes.
         self.talking = self.answering = False
@@ -222,7 +225,7 @@ class Answers:
                     if not self.gave:
                         done.append(self.second)
                     self.seconds += 1
-                self.gave, self.fresh = False, True
+                self.gave, self.fresh, self.over = False, True, False
                 continue
             if self.fresh:  # the step that reads the next unit begins it, after any cut it is told
                 unit.begin()
@@ -233,6 +236,7 @@ class Answers:
             over, turn_over = unit.say(token, t)
             if not over:
                 continue
+            self.over = True
             if unit.gives(token, turn_over, t)[0] is not None:
                 self.gave = True
                 self.spoken.append(self.second)
@@ -243,6 +247,15 @@ class Answers:
             self.talking = not (listened or ended or stopped)
             self.answering &= not (ended or stopped)
         return done
+
+    def end(self) -> list[int]:
+        """The call is over, and nothing more of it is coming: no `<unit>` to answer the unit its text ended
+        with, nor sound for the units whose stretch of speech it never closed.  Each is answered now, in order:
+        what the backbone said of it was said.  A call whose microphone ends on a second's end, or as the model
+        speaks, has every second answered so."""
+        done = [k for k in self.spoken if k is not None]
+        self.spoken.clear()
+        return done + (self.text([self.t.unit]) if self.over and not self.fresh else [])
 
     def audio(self) -> list[int]:
         k = self.spoken.popleft() if self.spoken else None

@@ -290,6 +290,25 @@ def test_a_result_the_call_tells_is_read_at_once(venus, monkeypatch):
     assert read == [(0, 2 + 3)]
 
 
+def test_the_last_seconds_of_a_call_are_answered_when_it_ends():
+    """A second the speech decoder was given nothing of is answered by the `<unit>` that begins the next, and one
+    it was given something of when its sound comes.  At the end of a call neither may come: the last second has
+    no `<unit>` after it, and a stretch of speech the call never closed no sound.  Each is answered when the
+    call ends (`Answers.end`), once, in order."""
+    t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
+               chunk_tts_eos=9, turn_eos=10)  # fmt: skip
+    answers = line.Answers(t)
+    assert answers.text([5, 2, 1]) == [0]  # listened; answered by the `<unit>` of the next
+    assert answers.text([5, 2]) == []  # listened, and no second follows
+    assert answers.end() == [1]
+    answers = line.Answers(t)
+    assert answers.text([5, 2, 1]) == [0] and answers.end() == []  # the second after it never began
+    answers = line.Answers(t)
+    assert answers.text([6, 42, 8, 2, 1, 6, 43, 8, 2]) == []  # two seconds spoken, the sound of neither come
+    assert answers.audio() == [0]
+    assert answers.end() == [1]
+
+
 def test_a_stretch_of_speech_is_over_when_the_last_of_its_sound_is_out():
     """What says a stretch of the model's speech is over (`response.output_audio.done`): the unit that closes it
     has been read, and the speech decoder's step for every unit given something, and for that one, has been
