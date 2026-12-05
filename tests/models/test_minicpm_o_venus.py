@@ -157,14 +157,19 @@ def test_a_result_is_read_after_the_second_it_comes_with(tmp_path):
     assert said(events, "speech.s3") == [code for _, codes, _ in units for code in codes or []]
 
 
-def test_a_task_is_what_is_said_between_its_marks_in_its_turn():
-    """The line's reader of what is handed off: a task is the text between `<delegate>` and `</delegate>`, none
-    of it heard; a turn that ends inside one hands nothing off."""
+def test_a_task_is_what_is_said_between_its_marks_or_to_the_end_of_its_turn():
+    """The line's reader of what is handed off, as the vendor's harness reads it: a task is the text between
+    `<delegate>` and `</delegate>`, or the `<|turn_eos|>` that ends it as often, none of it heard.  What frames
+    a unit is passed over inside one; another mark of the model's, or another `<delegate>`, makes it none."""
     t = mo.Tokens(*range(100, 110), delegate=DELEGATE, delegate_end=DELEGATE_END, backend=BACKEND, backend_end=None)
     tasks = Tasks(t)
-    read = [tasks.read(x) for x in [5, DELEGATE, 6, 7, DELEGATE_END, 8, DELEGATE, 9, t.turn_eos, DELEGATE_END, 10]]
-    assert [heard for heard, _ in read] == [True, False, False, False, False, True, False, False, True, False, True]
-    assert [task for _, task in read if task is not None] == [[6, 7]]
+    said = [5, DELEGATE, 6, 7, DELEGATE_END, 8, DELEGATE, 9, t.unit, t.chunk_eos, 11, t.turn_eos, DELEGATE_END, 10]
+    read = [tasks.read(x) for x in said]
+    assert [heard for heard, _ in read] == [True, False, False, False, False, True, False, False, True, True, False,
+                                            True, False, True]  # fmt: skip
+    assert [task for _, task in read if task is not None] == [[6, 7], [9, 11]]
+    spoilt = [DELEGATE, 6, t.listen, 7, DELEGATE_END, DELEGATE, 8, DELEGATE, 9, DELEGATE_END, DELEGATE, DELEGATE_END]
+    assert [task for _, task in map(tasks.read, spoilt) if task is not None] == []
 
 
 def test_what_is_spoken_of_a_unit_leaves_out_its_tasks():

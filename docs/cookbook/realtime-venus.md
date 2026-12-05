@@ -89,7 +89,11 @@ The markers that frame a task or a result are taken out of a result
 before it is read, as the vendor's harness takes them out.
 
 What the model says of a task is not in the transcript and is not
-spoken. A turn that ends inside a task hands nothing off.
+spoken. A task is ended by `</delegate>`, or by the end of the model's
+turn, which is how the checkpoint as often ends one; one with any other
+mark of the model's in it, or with another task begun inside it, hands
+nothing off. This is the vendor's harness, which the checkpoint was made
+for.
 
 ## Request parameters
 

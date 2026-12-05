@@ -33,6 +33,8 @@ VOCAB, HIDDEN = 128, 64
 UNIT, UNIT_END, IMAGE, IMAGE_END, LISTEN, SPEAK, TTS_BOS, CHUNK_EOS, CHUNK_TTS_EOS, TURN_EOS, TTS_PAD = range(100, 111)
 # Realtime-Venus's: what frames a task handed off, and a result told.
 DELEGATE, DELEGATE_END, BACKEND, BACKEND_END = range(111, 115)
+#: The word a task is, where `make(worded=True)` makes every task one.
+TASK = 50
 ADDED = {
     "<unit>": UNIT,
     "</unit>": UNIT_END,
@@ -84,12 +86,13 @@ EYE = {
 SEEN, SCALE = 64, 32
 
 
-def make(path, eager: float = 1.0, delegating: float | None = None) -> dict:
+def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool = False) -> dict:
     """Write the checkpoint to `path`; its modules, for the reference.  `eager` scales the head's rows of the
     tokens that end a unit or a turn: at 1 the model is a random one, which mostly talks on; the further above 1,
     the more often it ends its turn, listens, or stops a unit before a word.  `delegating`: a Realtime-Venus,
     with the tokens of a task and a result, whose head's rows of the two that frame a task it scales: the
-    further above 1, the more often it hands a task off."""
+    further above 1, the more often it hands a task off.  `worded`: a task it begins is a word, and closed, as
+    the real checkpoint's are whole; a random model's mostly has a mark of its own in it, which makes it none."""
     torch.manual_seed(0)
     llm = transformers.Qwen3ForCausalLM(
         transformers.Qwen3Config(
@@ -132,6 +135,12 @@ def make(path, eager: float = 1.0, delegating: float | None = None) -> dict:
         llm.lm_head.weight[[LISTEN, SPEAK, CHUNK_EOS, TURN_EOS]] *= eager
         if delegating is not None:
             llm.lm_head.weight[[DELEGATE, DELEGATE_END]] *= delegating
+        if worded:
+            # What the backbone says next is mostly the token it read, so large is that token's vector: `<delegate>`
+            # reads as the word's row of the head, and the word as `</delegate>`'s.
+            head, table = llm.lm_head.weight, llm.model.embed_tokens.weight
+            for read, next_ in ((DELEGATE, TASK), (TASK, DELEGATE_END)):
+                table[read] = head[next_] / head[next_].norm() * 100
         parts["head_code"].parametrizations.weight.original0.mul_(8)
     proj = parts["projector_semantic"]
     ear = transformers.WhisperModel(

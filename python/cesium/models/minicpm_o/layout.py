@@ -95,12 +95,15 @@ class Tokens:
 @dataclass
 class Tasks:
     """What a call's backbone hands off as it speaks, read a token at a time: a task is the text between
-    `<delegate>` and `</delegate>`, said in the turn it began in.  A turn that ends inside one hands nothing
-    off, and the next turn begins outside it: the vendor's `_convert_results_to_tts_input`, which keeps a span
-    open across seconds and lets go of it at the end of a turn."""
+    `<delegate>` and what closes it, `</delegate>` or the `<|turn_eos|>` the checkpoint as often ends one with.
+    This is the vendor's harness (`VenusOmniDelegateBridge.feed`), which a task is made for: what frames a
+    unit (`<|speak|>`, `<|chunk_eos|>`, `<unit>`, `</unit>`) is passed over inside one, any other mark of the
+    model's makes it none, and so does a `<delegate>` inside one."""
 
     t: Tokens
     inside: bool = False
+    #: The task it is inside has been made none, and closes with nothing.
+    spoilt: bool = False
     #: The text of the task it is inside, so far.
     task: list[int] = field(default_factory=list)
 
@@ -108,17 +111,23 @@ class Tasks:
         """Whether `token` is the call's to hear (no part of a task), and the task it completes, if it does."""
         t = self.t
         if token == t.delegate:
-            self.inside, self.task = True, []
+            self.spoilt, self.inside, self.task = self.inside, True, []
             return False, None
+        if self.inside and token in (t.delegate_end, t.turn_eos):
+            done = self.task if self.task and not self.spoilt else None
+            self.inside, self.spoilt, self.task = False, False, []
+            return token == t.turn_eos, done
         if token == t.delegate_end:
-            done, self.inside = self.task if self.inside else None, False
-            return False, done
-        if token == t.turn_eos:
-            self.inside = False
-        elif self.inside:
-            self.task.append(token)
             return False, None
-        return True, None
+        if not self.inside:
+            return True, None
+        if token in (t.speak, t.chunk_eos, t.unit, t.unit_end):
+            return True, None
+        if token in (t.listen, t.image, t.image_end, t.backend, t.backend_end):
+            self.spoilt = True
+        else:
+            self.task.append(token)
+        return False, None
 
 
 @dataclass
