@@ -228,9 +228,12 @@ MEMORY: dict = {}
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     from trio_engine.assembly import TOLD
 
-    omni = Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context, remember=a.remember)
+def served(a, call: dict, dtype: torch.dtype, sessions: int, remember: float = 0.0, ask: bool = False):
+    from trio_engine.assembly import TOLD
+
+    omni = Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context, remember=remember)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
-    most = TOLD if call.get("told") or a.ask else 0
+    most = TOLD if call.get("told") or ask else 0
     if a.camera is not None or (most and a.mic):
         ear = Senses(a.model, dtype=dtype, slots=sessions, told=most)
     else:
@@ -851,7 +854,9 @@ def run(a) -> None:
     t0 = time.perf_counter()
     # The server is made for the calls it lets in, not the calls that come: a slot of the ear and a turn of the
     # flow are a call's whether it was let in or not (`--slots`).
-    engine, p, omni, speech, prompt, ear = served(a, call, dtype, min(max(levels), a.slots or max(levels)))
+    engine, p, omni, speech, prompt, ear = served(
+        a, call, dtype, min(max(levels), a.slots or max(levels)), a.remember, bool(a.ask)
+    )
     startup = time.perf_counter() - t0
     policy = engine.turn(**json.loads(a.policy)) if a.policy else engine.turn()
     slices = (
