@@ -99,7 +99,11 @@ then on is its answer:
 ```
 
 What the model says of a task is not in the transcript and is not
-spoken. A turn that ends inside a task hands nothing off.
+spoken. A task is ended by `</delegate>`, or by the end of the model's
+turn, which is how the checkpoint as often ends one; one with any other
+mark of the model's in it, or with another task begun inside it, hands
+nothing off. This is the vendor's harness, which the checkpoint was made
+for.
 
 ## Request parameters
 

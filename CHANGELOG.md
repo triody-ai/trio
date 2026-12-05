@@ -81,7 +81,10 @@ it heard. A window may read a stream beside its own, whose elements wait
 for no stride. A model in a folder of a Hugging Face
 repository is served by `owner/name/folder`, and a repository of
 several models says how to serve each. A MiniCPM-o checkpoint downloaded
-from the Hub now has its flow and vocoder's files.
+from the Hub now has its flow and vocoder's files. A task the model ends
+with the end of its turn, as the checkpoint as often does, is handed off
+as one ended by `</delegate>`, as the vendor's harness takes it; before,
+it was dropped, and so were most of what Realtime-Venus-Omni asked.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its

@@ -61,7 +61,8 @@ def calls(tmp_path_factory):
 @pytest.fixture(scope="module")
 def venus(tmp_path_factory):
     """A server of a tiny Realtime-Venus, one that hands tasks off as often as it speaks, and a client of it."""
-    yield from serving(tmp_path_factory.mktemp("realtime-venus"), "realtime-venus", eager=1.0, delegating=3.0)
+    made = {"eager": 1.0, "delegating": 3.0, "worded": True}
+    yield from serving(tmp_path_factory.mktemp("realtime-venus"), "realtime-venus", **made)
 
 
 def serving(path, pipeline: str, **made):
