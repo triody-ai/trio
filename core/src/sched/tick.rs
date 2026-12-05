@@ -433,10 +433,24 @@ impl Scheduler {
         Some((due, go))
     }
 
-    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.
+    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.  A node
+    /// conditioned on the newest of its input waits, besides, while the node that writes it has a newer one to
+    /// make or is making it: a prompt given as a video plays steers the very next block, which would otherwise
+    /// be made in the round the prompt is encoded in, on the page before it.  Not where the writer can make
+    /// nothing (its output full): that waits for this node.
     fn runnable(&self, session: &Session, n: usize) -> bool {
         let spec = &self.steppers[session.steppers[n]].spec;
-        session.nodes[n].runnable(spec, session, n)
+        if !session.nodes[n].runnable(spec, session, n) {
+            return false;
+        }
+        if !spec.reads_newest {
+            return true;
+        }
+        let (_, s) = input_reader(&session.pipeline, n);
+        !session
+            .pipeline
+            .writer(s)
+            .is_some_and(|w| self.runnable(session, w))
     }
 
     /// Node `n`'s next step, of at most `room` positions, with its pages taken from the arena; None if the

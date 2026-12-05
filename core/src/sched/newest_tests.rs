@@ -242,3 +242,99 @@ fn the_door_keeps_the_beat_a_dated_generator_says() {
         "it would make the dated ones late"
     );
 }
+
+#[test]
+fn a_prompt_being_encoded_conditions_the_next_step() {
+    // prompt (given) -> enc (a window of one, writes a page of each prompt) -> gen, conditioned on the newest.
+    let (mut s, _, latents, _) = setup();
+    let text = s.arena.class("text", 64 * 1024);
+    s.register(
+        Manifest {
+            name: "enc".into(),
+            advance: Advance::Window {
+                stride: 1,
+                lookback: 0,
+                first: 0,
+            },
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            emit: Some(text),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
+    let mut p = Pipeline::default();
+    let given = p.input("prompt");
+    let encoded = p.add("enc", "enc", Some(given), &["text"], 2);
+    p.outputs = p.add("gen", "gen", Some(encoded[0]), &["blocks", "latents"], 4);
+    let prompts = HashMap::from([(1, Payload::Tokens(vec![0]))]);
+    let sampling = HashMap::from([(
+        1,
+        SamplingParams {
+            max_new: 4,
+            ..Default::default()
+        },
+    )]);
+    s.open(
+        1,
+        p,
+        prompts,
+        sampling,
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let mut conds = Vec::new();
+    let mut run = |s: &mut Scheduler, given: Option<i32>| {
+        if let Some(t) = given {
+            s.append(1, 0, &prompt(t), 0).unwrap();
+        }
+        let batches = s.schedule(0);
+        assert_eq!(
+            batches.len(),
+            1,
+            "the encoder or the generator, never both: {batches:?}"
+        );
+        let b = &batches[0];
+        let out = match &b.steps[0].kind {
+            StepKind::Window { emit, .. } => {
+                let page = Payload::Pages {
+                    class: text,
+                    pages: vec![emit[0]],
+                };
+                StepOutput::elements(vec![(page, 1)])
+            }
+            StepKind::Autoregressive { cond, emit, .. } => {
+                conds.push(cond.clone());
+                let page = Payload::Pages {
+                    class: latents,
+                    pages: vec![emit[0]],
+                };
+                StepOutput::token_and(0, vec![(page, 1)])
+            }
+            _ => unreachable!(),
+        };
+        s.complete(b.id, vec![out], 0.001).unwrap();
+    };
+    run(&mut s, Some(7)); // encoded
+    run(&mut s, None); // block 0
+    run(&mut s, Some(8)); // the new prompt encoded, block 1 waiting for it
+    run(&mut s, None); // block 1, on it
+    let pages: Vec<_> = conds
+        .iter()
+        .map(|c| match c {
+            Some(Payload::Pages { pages, .. }) => pages[0],
+            _ => panic!("a page of text"),
+        })
+        .collect();
+    assert_eq!(pages.len(), 2);
+    assert_ne!(
+        pages[0], pages[1],
+        "block 1 is made on the page of the prompt given after block 0"
+    );
+}
