@@ -167,7 +167,7 @@ start() {
         case $2 in
             realtime-venus-audio*) slots=${2#realtime-venus-audio} model=$VENUS/Realtime-Venus-Audio ;;
             realtime-venus-camera*) slots=${2#realtime-venus-camera} model=$VENUS/Realtime-Venus-Omni
-                CAMERA=$model/assets/fossil.png ;;
+                CAMERA=$MINICPM/assets/fossil.png ;;  # Realtime-Venus has no picture of its own
             realtime-venus*) slots=${2#realtime-venus} model=$VENUS/Realtime-Venus-Omni ;;
         esac
         slots=${slots:-160}
