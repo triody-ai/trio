@@ -120,8 +120,9 @@ def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool
             hidden_size=SPEECH_HIDDEN,
             intermediate_size=48,
             num_hidden_layers=2,
-            num_attention_heads=4,
-            num_key_value_heads=4,
+            # Heads of 16: the least a fast kernel's matrix product on a card takes.
+            num_attention_heads=2,
+            num_key_value_heads=2,
             max_position_embeddings=4096,
         )
     ).eval()
@@ -206,8 +207,8 @@ def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool
             "hidden_size": SPEECH_HIDDEN,
             "intermediate_size": 48,
             "num_hidden_layers": 2,
-            "num_attention_heads": 4,
-            "num_key_value_heads": 4,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
             "max_position_embeddings": 4096,
             "num_audio_tokens": CODES + 1,
             "num_text_tokens": SPEECH_TEXT,
