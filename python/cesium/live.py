@@ -85,8 +85,14 @@ class Live:
 
     def __init__(self, engine, words: Callable[[str], list[int]], decoder: sf.VideoDecoder, lead: float):
         from .engine import Clock
+        from .video import Writer
 
         self.engine, self.words, self.decoder, self.lead, self.Clock = engine, words, decoder, lead, Clock
+        # The encoder's library loads with the server: loaded with its first video, it held that video's first
+        # frames back 0.3 s.
+        w = Writer(decoder.width, decoder.height, sf.FPS, gop=sf.FPS, live=True)
+        w.frames(np.zeros((2, decoder.height, decoder.width, 3), np.uint8))
+        w.close()
         self.frames = f"{decoder.manifest.name}.frames"
         self.videos: dict[str, Video] = {}
         self.lock = threading.Lock()
