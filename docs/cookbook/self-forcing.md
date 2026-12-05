@@ -103,12 +103,13 @@ mask the vendor's loop amounts to, past its window and across a change
 of prompt; the decoder against the VAE's decode of the whole video. On
 the real weights, `scripts/self_forcing_vendor.py` runs cesium and the
 vendor's `CausalInferencePipeline` from the same noise and says how far
-apart they are, a block at a time. In bf16 they are as far apart as the
-vendor is from itself with another attention kernel (FlashAttention-3
-against SDPA): the first block's latents 4.6% and 3.7% apart over two
-prompts, where the vendor's two kernels are 5.6% and 5.0% apart, and
-each block after within the vendor's spread. In float32 with TF32 off, at
-160×96, the first block agrees to 1e-4 (70 dB of PSNR in its frames); the
+apart they are, a block at a time, from the same prompt states. In bf16
+they are about as far apart as the vendor is from itself with another
+attention kernel (FlashAttention-3 against SDPA): over four prompts the
+first block's latents are 3.1% to 5.7% apart (4.4% on average), where the
+vendor's two kernels are 2.7% to 4.5% (3.9%), and the seventh block 21% to
+44%, where the vendor's are 18% to 48%. In float32 with TF32 off, at
+160×96, the first block agrees to 1e-4 (72 dB of PSNR in its frames); the
 blocks after it drift from that as any difference in a video made from its
 own past does.
 
