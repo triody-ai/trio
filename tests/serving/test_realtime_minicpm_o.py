@@ -36,7 +36,8 @@ SECOND = 24000
 
 
 class Spoken(Stepper):
-    """In place of the flow and the vocoder: a unit's codes are a second of silence, in whatever voice."""
+    """In place of the flow and the vocoder: a unit's codes are a second of silence, in whatever voice, and a
+    unit of no codes is no sound, handed over as `Wave` hands it."""
 
     def __init__(self, model: str, slots: int = 64, **_):
         self.models, self.voices = None, {}
@@ -49,7 +50,7 @@ class Spoken(Stepper):
         self.voices[name] = voice
 
     def step(self, steps):
-        return [[(("bytes", bytes(2 * SECOND)), SECOND)] if r.fresh else [] for r in steps]
+        return [[(("bytes", bytes(2 * SECOND)), SECOND)] if r.fresh else [(("bytes", b""), 0)] for r in steps]
 
 
 class Words:

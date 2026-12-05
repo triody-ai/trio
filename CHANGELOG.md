@@ -87,8 +87,12 @@ from the Hub now has its flow and vocoder's files. A task the model ends
 with the end of its turn, as the checkpoint as often does, is handed off
 as one ended by `</delegate>`, as the vendor's harness takes it; before,
 it was dropped, and so were most of what Realtime-Venus-Omni asked.
-MiniCPM-o says when a stretch of its speech is all sent
-(`response.output_audio.done`), where a client's playing of it ends; and
+A unit the speech decoder said no code of, with no turn being spoken
+(Realtime-Venus handing a task off just after a turn), is handed over as
+no sound: before, nothing was, and its `cesium.unit.done` waited for the
+next turn's sound, seconds later. MiniCPM-o says when a stretch of its
+speech is all sent (`response.output_audio.done`), where a client's
+playing of it ends; and
 an error that answers an event with an `event_id` carries it back, as
 OpenAI's Realtime API does.
 

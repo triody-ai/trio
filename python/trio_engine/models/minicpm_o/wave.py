@@ -7,7 +7,8 @@ left for the next time (`flow.py`), as frames of mel and then as samples at 24 k
 unit is spoken as soon as it has five codes, whatever its length; and when the turn is over what is left is
 spoken with nothing read ahead.  What is handed over of a unit is a second of sound: where a turn's first
 unit is shorter, the silence is put before it, so that what follows is heard without a gap; a first unit of
-fewer than five codes is a second of silence, and its codes are spoken with the next.
+fewer than five codes is a second of silence, and its codes are spoken with the next.  A unit the speech decoder
+said no code of, with no turn being spoken, is handed over too, as no sound: every unit given is handed over.
 
 A turn is spoken in a voice (`voice.py`), which the session names; what the flow and the vocoder keep of a
 turn between its chunks is the turn's here, by session, and gone when the turn is over.  What the flow keeps
@@ -178,7 +179,11 @@ class Wave(Stepper):
             turn = self.turns.get(r.session)
             if turn is None:
                 if not fresh:
-                    continue  # a turn that ended before it said a code
+                    # A unit given the speech decoder that said no code of it, and no turn being spoken: none
+                    # of it is sound, and that is handed over, as every unit's sound is: what reads the call
+                    # counts a unit given as answered when its sound comes.
+                    outs[i] = [(("bytes", b""), 0)]
+                    continue
                 start = self.voices[bytes(r.cond[1]).decode()]
                 turn = self.turns[r.session] = _Turn(start, Tail.start(1, self.device), self.free.pop())
             turn.codes += fresh

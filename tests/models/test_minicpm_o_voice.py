@@ -141,6 +141,20 @@ def unit(stepper, codes: list[int], at: int, last: bool = False) -> torch.Tensor
 
 
 @pytest.mark.model
+@pytest.mark.skipif(not MODEL, reason="CESIUM_MINICPM_O names no checkpoint")
+def test_a_unit_of_no_codes_with_no_turn_being_spoken_is_handed_over_as_no_sound():
+    """A unit the speech decoder was given and said no code of, with no turn being spoken (Realtime-Venus's
+    task handed off just after a turn ended): its sound, none, is handed over as every unit's is.  A call's
+    reader counts the unit answered when its sound comes; when nothing came, it waited for the next turn's."""
+    stepper = mo.Wave(MODEL, steps=2, slots=1, longest=7.0)
+    Engine(START, "cpu", memory=2 * GB).add(stepper)
+    for last in (False, True):
+        row = SimpleNamespace(session=3, elements=[], to_pos=0, fresh=0, last=last, cond=("bytes", b"hers"))
+        assert stepper.step([row]) == [[(("bytes", b""), 0)]]
+    assert not stepper.turns
+
+
+@pytest.mark.model
 @recorded
 def test_a_first_unit_too_short_to_speak_is_a_second_of_silence(recording):
     """A turn whose first unit is three codes, fewer than a chunk needs: nothing of it can be spoken yet, and

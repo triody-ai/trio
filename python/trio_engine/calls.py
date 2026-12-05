@@ -761,7 +761,7 @@ async def duplex_out(
                     units.audio() if e.stream == audio else units.text(e.data, e.pos)
                 continue
             if e.kind == "output":
-                if e.stream == audio:
+                if e.stream == audio and e.data:  # a unit's sound may be none, and then nothing is played
                     await speak(e.data)
                 elif e.stream == text:
                     heard = e.data
