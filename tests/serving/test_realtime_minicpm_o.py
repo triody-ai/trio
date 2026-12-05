@@ -6,6 +6,7 @@ its steppers something when a call begins, and answers a second with a second of
 import base64
 import json
 import time
+import types
 import wave
 
 import numpy as np
@@ -13,6 +14,13 @@ import pytest
 import torch
 from starlette.testclient import TestClient
 
+from trio_engine.api import create_app
+from trio_engine.calls import Duplex, Sees
+from trio_engine.models import minicpm_o as mo
+from trio_engine.models.minicpm_o import call as line
+from trio_engine.models.minicpm_o.layout import Tokens
+from trio_engine.server import Server
+from trio_engine.stepper import Binding, Manifest, Stepper
 from support.minicpm_o import DELEGATE, DELEGATE_END, make
 from trio_engine.api import create_app
 from trio_engine.calls import Duplex, Sees
@@ -271,3 +279,30 @@ def test_a_result_the_call_tells_is_read_at_once(venus, monkeypatch):
             pass
     # In a step of no microphone: `<backend>`, a token a word of the result, `</backend>`, in float32.
     assert read == [(0, 2 + 3)]
+
+
+def test_a_stretch_of_speech_is_over_when_the_last_of_its_sound_is_out():
+    """What says a stretch of the model's speech is over (`response.output_audio.done`): the unit that closes it
+    has been read, and the speech decoder's step for every unit given something, and for that one, has been
+    handed over as sound.  A unit of nothing but a task closes it early, and the end of the turn after it is
+    then no step."""
+    t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
+               chunk_tts_eos=9, turn_eos=10, delegate=11, delegate_end=12)  # fmt: skip
+    duplex = object.__new__(line.Duplex)
+    duplex.omni = types.SimpleNamespace(tokens=t)
+    read = duplex.turns()
+    assert read("text", [5, 2, 1]) is False  # listened, and had said nothing
+    assert read("text", [6, 42, 8, 2, 1, 6, 43, 10, 8, 2, 1]) is False  # two units spoken, the turn ends with them
+    assert read("audio", b"") is False
+    assert read("audio", b"") is True
+    assert read("text", [5, 2, 1]) is False
+    # A turn that ends with a unit of its own: the speech decoder's last step is that unit's.
+    assert read("text", [6, 44, 8, 2, 1]) is False
+    assert read("audio", b"") is False
+    assert read("text", [10, 5, 2, 1]) is False
+    assert read("audio", b"") is True
+    # A unit that is nothing but a task: the decoder says what is left, and the turn's end has nothing to close.
+    assert read("text", [6, 45, 8, 2, 1, 6, 11, 46, 12, 8, 2, 1, 10, 5, 2, 1]) is False
+    assert read("audio", b"") is False
+    assert read("audio", b"") is True
+    assert read("text", [5, 2, 1]) is False

@@ -568,6 +568,9 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
     # A model that answers the microphone a unit at a time (MiniCPM-o: a second) may say when each unit is
     # answered, as SGLang-Omni's `sglang.unit.done` does: what a client times the server by when the model
     # listens and says nothing.  The unit is the server's, counted from the silence `audio_start_ms` put first.
+    # And when it has stopped speaking, as OpenAI's Realtime API says a response's audio is done: where a client's
+    # playing of a turn ends, when nothing more of it is coming.
+    turns = duplex.turns() if hasattr(duplex, "turns") else None
     try:
         async for e in call:
             if e.kind == "output":
@@ -594,6 +597,9 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
 
                     for k in units.audio() if e.stream == audio else units.text(e.data, e.pos):
                         await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
+                kind = "audio" if e.stream == audio else "text" if e.stream == text else None
+                if turns is not None and kind and turns(kind, e.data):
+                    await wire.send_text(json.dumps({"type": "response.output_audio.done"}))
                 if e.stream in (audio, text):
                     more()
             elif e.kind == "cut" and units is not None and e.stream == text:

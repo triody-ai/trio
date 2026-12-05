@@ -437,6 +437,7 @@ the same line may open another with another `session.update`.
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
 | `trio.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
 | `conversation.item.created` | A result the client gave (`item`, its `function_call_output` and `call_id`) has gone in: the model reads it now, and what it says next is its answer. |
+| `response.output_audio.done` | MiniCPM-o: a stretch of the model's speech is over, and all its sound has been sent as `response.output_audio.delta`: where a client's playing of what it said ends. A stretch ends with the model's turn, or, on Realtime-Venus, early, at a second that only hands a task off. |
 | `response.output_item.done` | A model with `tools` hands a task off: `item` is a `function_call`, its `name` the tool's and its `arguments` the task, with a `call_id` of its own. What it says of the task is no part of the transcript or the speech. The call goes on while the task is done; its result is a `conversation.item.create`. |
 | `response.cancelled` | The answer to `response.cancel`: the turn was cut. The call goes on. |
 | `error` | Below. |

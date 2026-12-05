@@ -145,6 +145,34 @@ class Duplex:
         """A call's reader of which seconds the backbone has answered (`Answers`)."""
         return Answers(self.omni.tokens)
 
+    def turns(self):
+        """A call's reader of where the model stops speaking: given each output as `units` is, whether what it
+        said is all handed over.  A stretch of speech ends at the unit that closes it (`Unit.gives`), and the
+        speech decoder takes a step for every unit given something and for that one, each a piece of sound;
+        when the last is out, so is the stretch: the end a client plays to."""
+        given = _given(self.omni.tokens)
+        owed, talking, closing = 0, False, False
+
+        def read(kind: str, data) -> bool:
+            nonlocal owed, talking, closing
+            if kind == "audio":
+                owed -= 1
+            else:
+                for token in data:
+                    if (unit := given(token)) is None:
+                        continue
+                    gave, closes = unit
+                    # A stretch that closes with nothing said was never begun, and is no step.
+                    owed += gave or (closes and talking)
+                    closing |= closes and (talking or gave)
+                    talking = (talking or gave) and not closes
+            if closing and owed <= 0:
+                owed, closing = 0, False
+                return True
+            return False
+
+        return read
+
     def words(self):
         """A call's text as it is read out: what takes its tokens one at a time and gives the text each
         completes, which is nothing while a character is still a token short."""
@@ -303,3 +331,22 @@ def _without(text: str, marks: list[str]) -> str:
     for mark in marks:
         text = text.replace(mark, "")
     return text
+
+
+def _given(t):
+    """What is read of the backbone's text a token at a time: nothing until a `<unit>` closes a unit, and then
+    whether the speech decoder was given any of it, and whether the stretch of speech closes with it, by the
+    rule the backbone gives by (`Unit.gives`); `t` is the backbone's tokens."""
+    unit, gives = Unit(), [(False, False)]
+
+    def read(token: int) -> tuple[bool, bool] | None:
+        if token == t.unit:
+            unit.begin()
+            return gives[0]
+        over, turn_over = unit.say(token, t)
+        if over:
+            kept, closes = unit.gives(token, turn_over, t)
+            gives[0] = (kept is not None, closes)
+        return None
+
+    return read
