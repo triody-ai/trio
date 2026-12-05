@@ -26,6 +26,9 @@ impl Autoregressive {
         else {
             return Err("step kind does not match node state".into());
         };
+        // A cut that came while the step was out is the next step's to tell; what this one made for the
+        // stretch that was cut has nowhere to go.
+        let late = self.cut && !*cut;
         // Its stepper has been told what the step told it.
         self.cut &= !*cut;
         let (main, second) = (node.outputs[0], node.outputs.get(1).copied());
@@ -74,17 +77,24 @@ impl Autoregressive {
             Ok(())
         })();
         if let Some(class) = spec.emit {
-            give_back(arena, class, emit, checked.is_ok().then_some(&extras[..]));
+            give_back(
+                arena,
+                class,
+                emit,
+                (checked.is_ok() && !late).then_some(&extras[..]),
+            );
         }
         checked?;
-        for (payload, len) in extras {
-            let second = second.expect("extras without a second output were refused");
-            streams[second]
-                .push(payload, len)
-                .expect("credit was checked");
-        }
-        if let (true, Some(second)) = (last, second) {
-            streams[second].close();
+        if !late {
+            for (payload, len) in extras {
+                let second = second.expect("extras without a second output were refused");
+                streams[second]
+                    .push(payload, len)
+                    .expect("credit was checked");
+            }
+            if let (true, Some(second)) = (last, second) {
+                streams[second].close();
+            }
         }
         if self.newest {
             // What it read is done with once a newer one is there: the newest stays, for the steps to come.
@@ -94,6 +104,8 @@ impl Autoregressive {
                 .and_then(|&s| streams[s].newest())
                 .map(|e| e.pos);
         }
+
+        let told = cut.then(|| streams[main].head());
         if let Some(f) = self.reading.as_mut() {
             // Every page the step took is an input position consumed, and a new piece to say.
             if !embeds.is_empty() {
@@ -141,6 +153,7 @@ impl Autoregressive {
         Ok(Applied {
             consumed_input,
             finished,
+            cut: told,
         })
     }
 

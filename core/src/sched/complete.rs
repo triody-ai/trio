@@ -80,6 +80,7 @@ impl Scheduler {
         let Applied {
             consumed_input,
             finished,
+            cut,
         } = {
             let (node, streams) = (&session.pipeline.nodes[n], &mut session.streams[..]);
             session.nodes[n].apply(&step.kind, out, &spec, &mut self.arena, node, streams)?
@@ -96,7 +97,21 @@ impl Scheduler {
                 dropped.extend(session.streams[s].release(reader));
             }
         }
+        let main = session.pipeline.nodes[n].outputs[0];
+        let told = cut
+            .filter(|_| session.pipeline.outputs.contains(&main))
+            .map(|pos| (session.pipeline.streams[main].name.clone(), pos));
         self.release_elements(dropped);
+        if let Some((stream, pos)) = told {
+            self.events.push(
+                Event::Cut {
+                    session: id,
+                    stream,
+                    pos,
+                }
+                .into(),
+            );
+        }
         self.emit(id);
         Ok(())
     }

@@ -65,6 +65,7 @@ impl Window {
         Ok(Applied {
             consumed_input: Some(*to),
             finished,
+            cut: None,
         })
     }
 

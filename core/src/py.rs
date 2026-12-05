@@ -430,6 +430,7 @@ pub(crate) struct PyScheduler {
     /// The events' types (trio_engine.events): tuples whose places have names.
     output: Py<PyAny>,
     paused: Py<PyAny>,
+    cut: Py<PyAny>,
     finished: Py<PyAny>,
     failed: Py<PyAny>,
 }
@@ -454,6 +455,7 @@ impl PyScheduler {
             inner: Scheduler::new(Arena::new(arena_bytes, chunk_bytes)),
             output: events.getattr("Output")?.unbind(),
             paused: events.getattr("Paused")?.unbind(),
+            cut: events.getattr("Cut")?.unbind(),
             finished: events.getattr("Finished")?.unbind(),
             failed: events.getattr("Failed")?.unbind(),
         })
@@ -921,6 +923,7 @@ impl PyScheduler {
     /// Events since the last call:
     ///   ("output", session, stream, pos, len, payload)
     ///   ("paused", session, stream)
+    ///   ("cut", session, stream, pos)
     ///   ("finished", session)
     ///   ("failed", session, reason)
     /// They are handed over at `now_ns`: an output that comes after its stream's clock says is counted late.
@@ -948,6 +951,14 @@ impl PyScheduler {
                             .bind(py)
                             .call1(("paused", *session, stream.as_str()))?
                     }
+                    Event::Cut {
+                        session,
+                        stream,
+                        pos,
+                    } => self
+                        .cut
+                        .bind(py)
+                        .call1(("cut", *session, stream.as_str(), *pos))?,
                     Event::Finished { session } => {
                         self.finished.bind(py).call1(("finished", *session))?
                     }

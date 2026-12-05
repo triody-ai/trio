@@ -393,6 +393,14 @@ pub enum Event {
         session: SessionId,
         stream: String,
     },
+    /// The node that writes `stream` was told, at the step that said its position `pos`, that whoever reads
+    /// its second output wanted no more of the stretch it was in (`step.cut`).  What it says from `pos` on, it
+    /// says knowing; what it said before, it said not.
+    Cut {
+        session: SessionId,
+        stream: String,
+        pos: u64,
+    },
     Finished {
         session: SessionId,
     },
@@ -509,6 +517,8 @@ impl Reading {
 struct Applied {
     consumed_input: Option<u64>,
     finished: bool,
+    /// The step told its node of a cut (`Event::Cut`): the position of its first output it said first.
+    cut: Option<u64>,
 }
 
 /// A node that advances a token at a time: its prompt, what it has computed and said, and the pages of both.

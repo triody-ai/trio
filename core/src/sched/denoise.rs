@@ -76,6 +76,7 @@ impl Denoise {
         Ok(Applied {
             consumed_input: None,
             finished,
+            cut: None,
         })
     }
 

@@ -64,7 +64,11 @@ enough: a caller speaks over what a model is saying. The client closes
 the stream it reads, and the stretch it was in is over: no node behind
 it makes more of it, as far up as the node whose stretch it was, which
 is told with its next step and ends its turn as it would have ended one
-itself. That is barge-in, and it takes nothing back.
+itself. What that node made for the stretch in a step already under way
+when the stretch closed has nowhere to go, and is dropped. The client is
+told at which position of the node's first stream it was told (`Cut`):
+what it says from there on, it says knowing. That is barge-in, and it
+takes nothing back.
 
 Truncation takes back: at a position it rolls the writer back (for an AR
 node: fewer tokens, its last kept token re-run for logits) and

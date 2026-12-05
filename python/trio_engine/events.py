@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 #: The kinds of event a session goes on after.  Any other is the last it says.
-GOES_ON = ("output", "paused")
+GOES_ON = ("output", "paused", "cut")
 
 
 class Output(NamedTuple):
@@ -36,6 +36,17 @@ class Paused(NamedTuple):
     kind: str  # "paused"
     session: int
     stream: str
+
+
+class Cut(NamedTuple):
+    """The node that writes `stream` was told, at the step that said its position `pos`, that whoever reads its
+    second output wanted no more of the stretch it was in (`Engine.close`, `step.cut`): what it says from `pos`
+    on it says knowing, and what it made for that stretch before it knew is dropped."""
+
+    kind: str  # "cut"
+    session: int
+    stream: str
+    pos: int
 
 
 class Finished(NamedTuple):
