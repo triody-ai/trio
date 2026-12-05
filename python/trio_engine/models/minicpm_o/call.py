@@ -271,7 +271,12 @@ class Delegating(Duplex):
     do it, as OpenAI's Realtime API asks a client to call a function (`delegate`, with the task in words).  The
     call goes on meanwhile.  When the client has the result it tells the call (`told`), and the model reads it
     as a unit of its own as soon as it may be told (`Answers.quiet`), as the vendor's server reads one
-    (`<backend>` ... `</backend>`), and speaks of it when it will."""
+    (`<backend>` ... `</backend>`), and speaks of it when it will.  A server given the vendor's harness
+    (`harness`, `trio serve --delegate`) does the tasks itself, and tells the call each result as a client
+    would (`errands`)."""
+
+    #: The vendor's harness, when the server does the model's tasks (`harness.Harness`); None: its calls do.
+    harness = None
 
     #: What a call may be asked to do, as a Realtime session says its tools.
     tools = [
@@ -307,6 +312,10 @@ class Delegating(Duplex):
             return heard, done
 
         return read
+
+    async def errands(self, call: str):
+        """What does call `call`'s tasks, if the server does them: a session of the vendor's harness."""
+        return None if self.harness is None else await self.harness.open(call, self.omni.tokens, self.tokenizer)
 
     def told(self, output: str) -> bytes:
         """A task's result as the ear reads it: `<backend>` and `</backend>` around the result's tokens, as the

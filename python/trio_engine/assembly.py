@@ -244,13 +244,21 @@ def hibiki(model: str, *, dtype, sessions: int, context: int | None = None, **_)
 
 
 def minicpm_o(
-    model: str, *, dtype, sessions: int, context: int | None = None, flow_steps: int | None = None, **_
+    model: str,
+    *,
+    dtype,
+    sessions: int,
+    context: int | None = None,
+    flow_steps: int | None = None,
+    delegate: str | None = None,
+    **_,
 ) -> Served:
     """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
     its codes, behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, with
     what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
     `sessions`.  Realtime-Venus is this model, and hands tasks off as it speaks: its calls are asked to do them,
-    and tell it the results (`call.Delegating`)."""
+    and tell it the results (`call.Delegating`); or, given its vendor's harness's configuration (`delegate`, a
+    file), the server does them, by that harness (`minicpm_o.harness`)."""
     import torch
 
     from .models import loader
@@ -275,6 +283,12 @@ def minicpm_o(
     )
     served = Served(steppers=[hear, omni, speech, speak])
     served.duplex = (call.Delegating if told else call.Duplex)(hear, omni, speech, speak)
+    if delegate is not None:
+        if not told:
+            raise ValueError(f"{model} hands no task off: --delegate is for a model that does (Realtime-Venus)")
+        from .models.minicpm_o.harness import Harness
+
+        served.duplex.harness = Harness(delegate)
     served.bound = served.duplex.bound
     served.duplex_pipeline = pipelines.minicpm_o(told=told)
     served.heard_rate, served.frame = call.HEARD, call.SLICE

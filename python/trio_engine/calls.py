@@ -15,7 +15,7 @@ import json
 import math
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Protocol, runtime_checkable
 
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
@@ -67,6 +67,34 @@ class Delegates(Protocol):
     def told(self, output: str) -> bytes:
         """A task's result, as the model reads it: an element of the call's stream `told`.  A ValueError says
         why it is not told."""
+
+    async def errands(self, call: str) -> Errands | None:
+        """What does call `call`'s tasks on the server, when the server was told to (`trio serve --delegate`);
+        None when its client does them."""
+
+
+class Errands(Protocol):
+    """What does a call's tasks beside it on the server: told what the call heard, saw and said and each task
+    asked of it, it gives back each result as a client would, as a function call's output."""
+
+    def heard(self, pcm: bytes) -> None: ...
+
+    def shown(self, image: bytes) -> None: ...
+
+    def said(self, words: str) -> None: ...
+
+    def played(self) -> None:
+        """All the model said has gone out as sound."""
+
+    def turned(self) -> None:
+        """The model's turn is over."""
+
+    def ask(self, call_id: str, task: str) -> None: ...
+
+    def results(self) -> AsyncIterator[tuple[str, str]]:
+        """Each result as it comes: the call id of the task it answers, and its output."""
+
+    async def close(self) -> None: ...
 
 
 @runtime_checkable
@@ -142,6 +170,10 @@ class Line:
         # function call it is the output of.
         self.units = None
         self.results: deque[tuple[str, bytes]] = deque()
+        #: What does the call's tasks on the server, if anything does (`Delegates.errands`), and what reads
+        #: its results into the call.
+        self.errands: Errands | None = None
+        self.doing: asyncio.Task | None = None
         self.since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
         self.event: str | None = None  # the `event_id` of the client's event being done, which an error answers
         self.watching = asyncio.ensure_future(self.watch())
@@ -274,8 +306,11 @@ class Line:
             return False
         self.up = True
         self.units, self.results = (duplex.units() if hasattr(duplex, "units") else None), deque()
+        self.errands = await duplex.errands(str(call.id)) if isinstance(duplex, Delegates) else None
+        if self.errands is not None:
+            self.doing = asyncio.ensure_future(self.done(self.errands))
         self.listener = asyncio.ensure_future(
-            duplex_out(self.wire, call, duplex, self.speak, self.units, self.tell_now)
+            duplex_out(self.wire, call, duplex, self.speak, self.units, self.tell_now, self.errands)
         )
         self.watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
         self.watching = asyncio.ensure_future(self.watch())
@@ -291,6 +326,8 @@ class Line:
         try:
             image = base64.b64decode(msg["image"])
             self.mic.shown = await asyncio.get_running_loop().run_in_executor(None, self.duplex.frame, image)
+            if self.errands is not None:
+                self.errands.shown(image)
         except Exception:  # noqa: BLE001  (whatever an image decoder says of what is no image)
             why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
             await self.refuse("invalid_event", why)
@@ -309,6 +346,18 @@ class Line:
             return await self.refuse("invalid_event", str(err))
         self.results.append((str(item.get("call_id", "")), told))
         self.tell_now()
+
+    async def done(self, errands: Errands) -> None:
+        """What does the call's tasks on the server gives back each result as a client would (`tell`), and the
+        model is told it as soon as it may be."""
+        async for call_id, output in errands.results():
+            try:
+                told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, output)
+            except ValueError as err:
+                await _say(self.wire, _error("invalid_event", f"a result of {call_id} is not told: {err}"))
+                continue
+            self.results.append((call_id, told))
+            self.tell_now()
 
     def tell_now(self) -> None:
         """The next result the model was given goes in, if the model may be told one now: by its own server's
@@ -340,6 +389,8 @@ class Line:
         if call is None or not call.open:
             return
         self.mic.push(pcm)
+        if self.errands is not None:
+            self.errands.heard(pcm)
         if server.ingress == "arrival":
             if frames := self.mic.arrived():
                 given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
@@ -371,6 +422,10 @@ class Line:
             server.engine.append_all([(call.id, self.source, rest)])
         for given in self.served.duplex_pipeline.inputs:
             server.engine.close(call.id, given.name)
+        if self.errands is not None:
+            self.doing.cancel()
+            asyncio.ensure_future(self.errands.close())
+            self.errands = self.doing = None
         self.call, self.up, self.since = None, False, time.monotonic()
 
     async def watch(self) -> None:
@@ -568,10 +623,11 @@ def _asked(call: Session, n: int, task: str) -> dict:
     return {"type": "response.output_item.done", "item": item}
 
 
-async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda: None) -> None:
+async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda: None, errands=None) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words; and, where
     the model answers a unit at a time, when each is answered (`units`).  `more` is told whenever the model has
-    said more, or more of what it said has sound."""
+    said more, or more of what it said has sound.  What does the call's tasks on the server (`errands`), if
+    anything does, is told each and what the model said."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
     tasks = duplex.tasks() if isinstance(duplex, Delegates) else None
@@ -593,8 +649,13 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
                         heard, done = tasks(e.data)
                         for task in done:
                             asked += 1
-                            await wire.send_text(json.dumps(_asked(call, asked, task)))
+                            ask = _asked(call, asked, task)
+                            await wire.send_text(json.dumps(ask))
+                            if errands is not None:
+                                errands.ask(ask["item"]["call_id"], task)
                     said = "".join(word(t) or "" for t in heard if t not in duplex.wordless)
+                    if said and errands is not None:
+                        errands.said(said)
                     if said:
                         await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})
@@ -608,6 +669,13 @@ async def duplex_out(wire, call: Session, duplex, speak, units=None, more=lambda
 
                     for k in units.audio() if e.stream == audio else units.text(e.data, e.pos):
                         await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
+                    turn = units.talking or units.answering
+                    for k in units.audio() if e.stream == audio else units.text(e.data, e.pos):
+                    if errands is not None:
+                        if e.stream == audio and not units.spoken:
+                            errands.played()
+                        if turn and not (units.talking or units.answering):
+                            errands.turned()
                 kind = "audio" if e.stream == audio else "text" if e.stream == text else None
                 if turns is not None and kind and turns(kind, e.data):
                     await wire.send_text(json.dumps({"type": "response.output_audio.done"}))

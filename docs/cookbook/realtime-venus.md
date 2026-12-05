@@ -13,7 +13,9 @@ trio serves it as MiniCPM-o's call on `/v1/realtime`, the whole model,
 with the task as OpenAI's Realtime API says a function call: the line
 asks the client to call `delegate`, and the client gives the result
 back as the function's output. Doing the task is the client's, as it is
-in any Realtime session with tools: an agent, a search, a person.
+in any Realtime session with tools: an agent, a search, a person; or the
+server's, by the vendor's own harness, which the server runs when told
+to ([below](#let-the-server-do-the-tasks)).
 
 The repository holds two models, a folder each. Realtime-Venus-Omni
 sees and hears; Realtime-Venus-Audio was trained for audio alone and
@@ -105,6 +107,30 @@ mark of the model's in it, or with another task begun inside it, hands
 nothing off. This is the vendor's harness, which the checkpoint was made
 for.
 
+## Let the server do the tasks
+
+The vendor's harness ([Realtime-Venus-Harness](https://github.com/inclusionAI/Realtime-Venus/tree/main/harness))
+is what its demo does tasks with: it routes each, runs it (by Codex,
+unless configured otherwise), and makes of its result something the
+model can say. Install it, give it a workspace in its `config.json`
+(and Codex a login, or Gemini a key: its README says how), and the
+server does every task the model hands off:
+
+```bash
+pip install 'Realtime-Venus-Harness @ git+https://github.com/inclusionAI/Realtime-Venus@e53ae8d5bde92b30364b26f2e4c13c9db7a8ffea#subdirectory=harness'
+trio serve inclusionAI/Realtime-Venus/Realtime-Venus-Omni --delegate path/to/harness/config.json
+```
+
+The harness is the vendor's, as it is: its routing, its executor, its
+budgets and when it judges a result stale. A call gives it what the
+vendor's server gives it, the microphone and the camera as they come
+(a task may need to hear or see) and what the model said, and each task
+the model hands off. A result it has goes into the call as a client's
+does, by the same rule, and the line says the same: the task asked
+(`response.output_item.done`) and its result going in
+(`conversation.item.created`). A client of such a server does not
+answer a task.
+
 ## Request parameters
 
 [MiniCPM-o's](minicpm-o.md#request-parameters): `voice`, one of the
@@ -149,6 +175,14 @@ this model more than one call a card.
 - **The client does the task.** The vendor's harness (Realtime-Venus-Harness:
   routing, agents, tracking what was delivered) is not part of trio; a
   client that does no tasks gets a call that is MiniCPM-o's.
+
+- **What the vendor's harness is told of a task is the task in words.**
+  Its demo gives it the model's raw tokens, and it finds the task in
+  them itself; here trio finds it (as the harness would) and gives it
+  the task, dated when the task was complete rather than when it began.
+  And what the model said is acknowledged as played when it has gone out
+  of the server as sound; the demo's browser acknowledges it as it plays
+  it, a moment later.
 - **What was measured is Realtime-Venus-Omni, by voice.** The calls
   under load were asked tasks and told no results; Realtime-Venus-Audio
   and calls with the camera on were not measured. In bf16, the

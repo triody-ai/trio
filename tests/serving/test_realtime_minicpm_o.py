@@ -5,9 +5,11 @@ its steppers something when a call begins, and answers a second with a second of
 
 import base64
 import json
+import threading
 import time
 import types
 import wave
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -71,6 +73,13 @@ def venus(tmp_path_factory):
     """A server of a tiny Realtime-Venus, one that hands tasks off as often as it speaks, and a client of it."""
     made = {"eager": 1.0, "delegating": 3.0, "worded": True}
     yield from serving(tmp_path_factory.mktemp("realtime-venus"), "realtime-venus", **made)
+
+
+@pytest.fixture(scope="module")
+def venus_listening(tmp_path_factory):
+    """A tiny Realtime-Venus that hands tasks off, and also listens: one that is quiet now and then."""
+    made = {"eager": 3.0, "delegating": 3.0, "worded": True}
+    yield from serving(tmp_path_factory.mktemp("realtime-venus-listening"), "realtime-venus", **made)
 
 
 def serving(path, pipeline: str, **made):
@@ -306,3 +315,83 @@ def test_a_stretch_of_speech_is_over_when_the_last_of_its_sound_is_out():
     assert read("audio", b"") is False
     assert read("audio", b"") is True
     assert read("text", [5, 2, 1]) is False
+
+
+def test_a_server_given_the_vendors_harness_does_the_tasks_and_tells_the_call_their_results(
+    venus_listening, monkeypatch, tmp_path
+):
+    """`trio serve --delegate`: the vendor's harness does each task the model hands off, by its own executor
+    (here one that answers at once), and the call is told each result as a client would tell it, under the
+    task's call id.  The client hears the task asked and the result go in, and answers nothing itself."""
+    pytest.importorskip("harness")
+    from harness.agents.contracts import AgentResult
+    from harness.backends import codex_settings
+    from harness.bridge.runtime import VenusOmniAgentHarness
+    from harness.config import ModelCallConfig
+    from harness.core.models import BackendResponse
+    from harness.llm.planner import PlannerClient
+    from harness.settings import load_setup
+
+    from trio_engine.models.minicpm_o.harness import Harness
+
+    class Executor:  # the vendor's General executor, in place of Codex
+        async def run(self, request, emit):
+            return AgentResult("completed", "It is sunny.")
+
+        async def aclose(self):
+            pass
+
+    class Polish:  # the vendor's direct backend, which makes a result something to say: here as it is
+        async def oralize(self, request, source):
+            return BackendResponse(text=source.text, provider="test", model="test", latency_ms=0,
+                                   work_id=request.work_id)  # fmt: skip
+
+        async def aclose(self):
+            pass
+
+    config = json.loads((Path(harness_root()) / "config.json").read_text()) | {"workspace": str(tmp_path)}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    setup = load_setup(str(tmp_path / "config.json"))
+    # The vendor's routing as its config.json has it: every task to its General executor, with no model asked.
+    planner = PlannerClient(codex_settings(setup, ModelCallConfig()), backend=object(), router_backend=object(),
+                            routing_mode=setup.routing.mode)  # fmt: skip
+    agent = VenusOmniAgentHarness(Polish(), planner=planner, general_agent=Executor(), general_config=setup.general,
+                                  feedback_config=setup.feedback, config=setup.harness)  # fmt: skip
+    client, server = venus_listening
+    monkeypatch.setattr(server.served.duplex, "harness", Harness(agent=agent))
+    # Five seconds of a caller speaking and two of quiet, then nothing more until a result goes in (a minute at
+    # most): the harness gives nothing back while the caller speaks (its own rule), nor is the model told
+    # anything while it talks or has seconds still to answer (the vendor's server's), so when one goes in is the
+    # tiny model's to say, and the server's, however slow the machine.
+    voice = (np.random.default_rng(1).standard_normal(50 * line.SLICE) * 3000).astype(np.int16).reshape(50, -1)
+    voice = np.concatenate([voice, np.zeros((20, line.SLICE), np.int16)])
+    events = []
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+
+        def hear():
+            while (event := ws.receive_json())["type"] != "response.done":
+                events.append(event)
+
+        hearing = threading.Thread(target=hear)
+        hearing.start()
+        for pcm in voice:
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm.tobytes()).decode()})
+            time.sleep(line.SLICE / line.HEARD)
+        until = time.monotonic() + 60
+        while time.monotonic() < until and not any(e["type"] == "conversation.item.created" for e in events):
+            time.sleep(0.1)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        hearing.join()
+    assert not [e for e in events if e["type"] == "error"]
+    asked = [e["item"]["call_id"] for e in events if e["type"] == "response.output_item.done"]
+    went_in = [e["item"]["call_id"] for e in events if e["type"] == "conversation.item.created"]
+    assert asked and went_in and set(went_in) <= set(asked)
+
+
+def harness_root() -> str:
+    import harness
+
+    return str(Path(harness.__file__).parent)

@@ -78,7 +78,9 @@ the client's `conversation.item.create` with the result is read as soon
 as the model may be told one, as the vendor's demo reads it: a unit of
 its own between two seconds, the model listening and having answered all
 it heard. A window may read a stream beside its own, whose elements wait
-for no stride. A model in a folder of a Hugging Face
+for no stride. `trio serve --delegate CONFIG` does the tasks itself,
+by the vendor's harness (Realtime-Venus-Harness) and its configuration,
+and tells each call their results as a client would. A model in a folder of a Hugging Face
 repository is served by `owner/name/folder`, and a repository of
 several models says how to serve each. A MiniCPM-o checkpoint downloaded
 from the Hub now has its flow and vocoder's files. A task the model ends
