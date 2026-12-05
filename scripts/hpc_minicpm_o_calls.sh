@@ -88,6 +88,12 @@ cd "$REPO" || exit 9
 cargo build --release -p trio-core --features python 2>&1 | tail -1
 cp "$CARGO_TARGET_DIR/release/libtrio_core.so" python/trio_engine/_core.abi3.so || exit 8
 export PYTHONPATH=$REPO/python TRIO_COMMIT=$(git rev-parse --short HEAD)$(git diff --quiet || echo +)
+
+cargo build --release -p trio-core --features python 2>&1 | tail -1
+cp "$CARGO_TARGET_DIR/release/libtrio_core.so" python/trio_engine/_core.abi3.so || exit 8
+# A snapshot, a commit's archive and no repository, names its commit in COMMIT.
+TRIO_COMMIT=$(cat COMMIT 2> /dev/null || echo "$(git rev-parse --short HEAD)$(git diff --quiet || echo +)")
+export PYTHONPATH=$REPO/python TRIO_COMMIT
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 python -c "import trio_engine, torch, transformers; print(trio_engine.__file__, torch.__version__, transformers.__version__)"
 
