@@ -32,6 +32,8 @@
 #   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
 #                     (realtime-venus96: at 96 slots); with TASK=s, each task a call is asked is done in s seconds
 #                     and its result given back, and the reader times the loop round
+#   trio@realtime-venus-camera   the same, every call's camera on: a picture of the checkpoint's a second
+#   trio@realtime-venus-audio    Realtime-Venus-Audio, the same without the eye
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
@@ -157,7 +159,13 @@ start() {
 
     trio@minicpm-o*|trio@realtime-venus*)
         local slots=${2#minicpm-o} model=$MINICPM
-        [[ $2 = realtime-venus* ]] && slots=${2#realtime-venus} model=$VENUS/Realtime-Venus-Omni
+        CAMERA=
+        case $2 in
+            realtime-venus-audio*) slots=${2#realtime-venus-audio} model=$VENUS/Realtime-Venus-Audio ;;
+            realtime-venus-camera*) slots=${2#realtime-venus-camera} model=$VENUS/Realtime-Venus-Omni
+                CAMERA=$model/assets/fossil.png ;;
+            realtime-venus*) slots=${2#realtime-venus} model=$VENUS/Realtime-Venus-Omni ;;
+        esac
         slots=${slots:-160}
         build_box && use_core box || return 1
         WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
@@ -248,6 +256,9 @@ drive() {  # system config load seed: one run
 
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
         ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} ${TASK:+--task "$TASK"} \
+
+    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
+        ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} ${TASK:+--task "$TASK"} ${CAMERA:+--camera "$CAMERA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
     [ -n "$journal" ] && { curl -sf "$HTTP/journal?save=$d/journal" > "$d/journal.json" || say "  no journal"; }
@@ -289,7 +300,7 @@ for server in "${servers[@]}"; do
     system=${server%%@*} rest=${server#*@}
     config=${rest%%:*} loads=${rest#*:}
     case $system@$config in *@minicpm-o*|*@realtime-venus*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
-    unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
+    unset VOICE PERSONA CAMERA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
     [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
     case $system@$config in trio@moshi|kyutai@*) VOICE="" PERSONA="" ;; esac  # Moshi is told nothing
     start "$system" "$config" || continue
@@ -306,7 +317,7 @@ for server in "${servers[@]}"; do
 
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
         --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
-        ${TASK:+--task "$TASK"} \
+        ${TASK:+--task "$TASK"} ${CAMERA:+--camera "$CAMERA"} \
         > "$RAW/logs/warm-$JOB-$system-$config.log" 2>&1 || say "$system@$config: the warm-up's caller failed (logs/warm-*)"
     for load in ${loads//-/ }; do
         for seed in ${SEEDS//-/ }; do

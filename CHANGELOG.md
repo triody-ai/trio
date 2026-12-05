@@ -115,7 +115,8 @@ budget, and each call's latency against the calls on the line
 (`bench/results/goodcall`).
 A call asked a task (a function call) is given its result back `--task`
 seconds later, and `goodcall` reads how long the result took to go in and
-then to be heard.
+then to be heard. With `--camera IMAGE` every call's camera shows that
+picture once a second.
 
 A call is answered a frame for every frame it sent. The silence the
 server makes a call's first frame up with, and a late one, moved its

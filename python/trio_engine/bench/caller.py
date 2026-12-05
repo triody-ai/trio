@@ -19,7 +19,9 @@ microphone is sent when it is whole, at pick-up + (k + 1) packets.  A packet is 
 microphone gives it (WebRTC's Opus), whatever the model's frame: what a server does with packets that are not
 its frames is its own business.  A model that hands tasks off (`response.output_item.done`, a function call) is
 given each result back `--task` seconds after it asked, as a client that does the task would
-(`conversation.item.create`), and the server says when the result went in (`conversation.item.created`).  When the microphone ends, the call hangs up as soon as it is whole by the
+(`conversation.item.create`), and the server says when the result went in (`conversation.item.created`); with
+`--camera` every call shows the camera's picture once a second (`input_image_buffer.append`), as the vendor's
+client does.  When the microphone ends, the call hangs up as soon as it is whole by the
 reader's rule (every unit answered; every frame back but the last DEFICIT, or the last packet's worth), or
 after `--drain` seconds, whichever comes first: every server is held exactly as long as it needs, and none
 longer because it never sends what the reader does not ask of it.  At the table's `until` the calls still on
@@ -119,6 +121,9 @@ class Wire:
     def result(self, call_id: str, output: str) -> bytes:
         return dumps({"type": "conversation.item.create",
                       "item": {"type": "function_call_output", "call_id": call_id, "output": output}})  # fmt: skip
+
+    def shown(self, image: str) -> bytes:
+        return dumps({"type": "input_image_buffer.append", "image": image})
 
     def heard(self, ev: dict) -> tuple[str, object] | None:
         kind = ev.get("type")
@@ -323,6 +328,7 @@ class Plan:
     out: str
     until: float  # seconds after the start: who is still on the line is hung up on
     task: float | None = None  # seconds a task takes before its result is given back; None: never given
+    camera: str | None = None  # an image in base64 the camera shows once a second; None: no camera
 
 
 def r4(x: float) -> float:
@@ -405,12 +411,17 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
             hearing = asyncio.ensure_future(hear())
             hearings.append(hearing)
             period = wire.packet / wire.rate
+            every = round(1 / period)  # packets a second: what the camera shows goes with the first of each
             for k in range(owed):
                 due = picked + (k + 1) * period
                 await asyncio.sleep(max(0.0, due - time.monotonic()))
                 began = time.monotonic()
                 if packets[k]:
                     await ws.send(packets[k], text=wire.text)
+
+                if plan.camera is not None and k % every == 0:
+                    await ws.send(wire.shown(plan.camera), text=True)
+                await ws.send(packets[k], text=True)
                 sends.append((r4(due - plan.start), r4(began - plan.start), r4(time.monotonic() - plan.start)))
                 if hearing.done():
                     break
@@ -496,10 +507,11 @@ def run(a: argparse.Namespace) -> int:
         peak = max(peak, len(ends))
     k = a.workers or max(2, math.ceil(peak / a.per_worker))
     start = time.monotonic() + a.lead
+    camera = base64.b64encode(Path(a.camera).read_bytes()).decode() if a.camera else None
     plans = [
         Plan(a.wire, a.url, a.clip, a.voice, a.persona, a.drain, start,
              [(i, c) for i, c in enumerate(calls) if i % k == j], str(out / f"calls-{j}.jsonl"),
-             about.get("until", math.inf), a.task)
+             about.get("until", math.inf), a.task, camera)
         for j in range(k)
     ]  # fmt: skip
     meta = {
@@ -512,6 +524,7 @@ def run(a: argparse.Namespace) -> int:
         "persona": a.persona,
         "drain": a.drain,
         "task": a.task,
+        "camera": a.camera,
         "peak": peak,
         "workers": k,
         "note": dict(kv.split("=", 1) for kv in a.note),
@@ -541,6 +554,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--persona", default="You are a concise and helpful assistant.")
     p.add_argument("--drain", type=float, default=5.0, help="seconds a call waits for what it is owed")
     p.add_argument("--task", type=float, help="seconds a task the model hands off takes, its result then given back")
+    p.add_argument("--camera", help="an image (a JPEG, a PNG) every call's camera shows, once a second")
     p.add_argument("--out", required=True)
     p.add_argument("--workers", type=int, default=0, help="processes; 0: one for every --per-worker calls at the peak")
     p.add_argument("--per-worker", type=int, default=24)
