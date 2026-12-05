@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Moss
+@testable import Phone
 
 private let first = Reply(run: .text("run-1"), turn: .text("1"))
 private let second = Reply(run: .text("run-2"), turn: .text("2"))
