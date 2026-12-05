@@ -43,6 +43,8 @@ PROMPTS = [
     "A stylish woman walks down a Tokyo street filled with warm glowing neon and animated city signage. She wears "
     "a black leather jacket, a long red dress, and black boots, and carries a black purse.",
     "A litter of golden retriever puppies playing in the snow. Their heads pop out of the snow, covered in snow.",
+    "A drone flies over a rocky coastline at sunset, waves breaking white against the cliffs below.",
+    "Close up of an old man's face as he laughs, wrinkles deepening, warm window light from the side.",
 ]
 
 
