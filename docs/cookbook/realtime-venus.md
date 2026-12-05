@@ -136,6 +136,57 @@ does, by the same rule, and the line says the same: the task asked
 (`conversation.item.created`). A client of such a server does not
 answer a task.
 
+## Ask what a call heard and saw
+
+The checkpoint's `memory_adapter` keeps a call's past for forty minutes
+and answers a question of it in words. A server told to keeps it too:
+
+```bash
+cesium serve inclusionAI/Realtime-Venus/Realtime-Venus-Omni --remember 2400
+```
+
+A question is a user's message on the line, as OpenAI's Realtime API
+adds one:
+
+```json
+{"type": "conversation.item.create", "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "What was on the table a few minutes ago?"}]}}
+```
+
+The question recalls what the vendor's memory recalls, second for
+second: the last four seconds with a frame and everything since, the 96
+of the rest whose frames best match its words (ranked as the vendor
+ranks them, for relevance and then for what each adds), and the audio
+of the second before and after each. It is answered on a branch of the
+call: a session of its own, its prompt the call's, then what was
+recalled in the order it came, then the question. The branch hears what
+the call hears, its ear begun as the call's is, until it has said all
+of its turn (`response.output_audio.done`, then `response.done`). The
+call goes on meanwhile and what it says is held back, as the vendor's
+server pauses its live output during an answer. When the question goes
+in the line says `conversation.item.created`. One question at a time;
+`response.cancel` gives an answer up. A server without `--remember` is
+asked nothing, and says so with `invalid_event`.
+
+What differs from the vendor is where the past is kept. The vendor
+keeps each second as the KV the backbone made of it, on the card: some
+27 GB a call. cesium keeps what the backbone read of each second (its
+frame's vectors, its audio's) and what it said, in the host's memory, a
+twentieth of the bytes, and computes the KV of what a question recalls
+when it is asked. So a recalled second's KV is made after the seconds
+recalled before it, not after all that came before it in the call, and
+an answer may differ from the vendor's for that; over the same
+positions it is the vendor's loop's token for token. The vendor also
+keeps only the seconds whose frame changed enough (`pcost`): their KV is
+dear, and the vectors are not, so cesium keeps every second.
+
+It is off unless said, as the vendor's demo leaves it. What it costs:
+a call with the camera on keeps 608 KiB a second of the host's pinned
+memory, 1.4 GB for forty minutes, and nothing on the card. A question
+costs the card its branch: a prompt of the call's and some hundred
+seconds recalled (about 8,000 positions, read between the other calls'
+seconds) and the room the door books for a call, until the answer is
+said.
+
 ## Request parameters
 
 [MiniCPM-o's](minicpm-o.md#request-parameters): `voice`, one of the
@@ -193,13 +244,11 @@ this model more than one call a card.
   and calls with the camera on were not measured. In bf16, the
   precision it is served in, its text parts from the vendor's float32 at
   the 42nd token of the call held to it, as a greedy decoder's does.
-- **Of the checkpoint's long-video memory (`memory_adapter`), the window
-  is served.** A call keeps its last 120 seconds as the vendor's loop
-  keeps them, token for token: the oldest unit goes, a second's or a
-  result's, and every result it was told keeps the window a unit longer.
-  What that loop also keeps, the units it let go (forty minutes of them,
-  some 27 GB a call on the card) to answer a question asked about the
-  past, is not: its demo never asks one.
+- **A call keeps its last 120 seconds** as the vendor's loop keeps
+  them, token for token: the oldest unit goes, a second's or a result's,
+  and every result it was told keeps the window a unit longer. What it
+  let go is kept only with `--remember`
+  ([above](#ask-what-a-call-heard-and-saw)), on the host and not as KV.
 - What is said of MiniCPM-o's [limits](minicpm-o.md#limits) holds here:
   a long call forgets its beginning, and a voice is one of the
   checkpoint's.

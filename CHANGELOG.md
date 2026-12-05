@@ -92,6 +92,15 @@ MiniCPM-o says when a stretch of its speech is all sent
 an error that answers an event with an `event_id` carries it back, as
 OpenAI's Realtime API does.
 
+`cesium serve --remember SECONDS` keeps that much of each Realtime-Venus
+call on the host, as the checkpoint's `memory_adapter` keeps it, and a
+call may be asked of it in words (`conversation.item.create`, a user's
+`input_text`): the question recalls the seconds the vendor's memory
+recalls and is answered on a branch of the call, a session the door
+counts, while what the call says is held back. A second is kept as what
+the backbone read of it and said, a twentieth of the vendor's KV, and
+what is recalled is computed again when asked. Off unless said.
+
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.
