@@ -81,9 +81,22 @@ class Wire:
     paced: bool  # a frame of voice back for every frame in: the call is owed len(mic) // frame frames
     frame: int  # output samples a frame, of a paced wire
     unit: float  # seconds of microphone a unit, of a wire that answers units (0: none)
+    text: bool = True  # its messages are JSON text; else binary, which `listener` reads
+    #: Frames of microphone a paced server reads as the past and answers nothing for, from the call's first: its
+    #: frame k answers the microphone's k + skips, which the call says as a shift (`goodcall.last_packet`).
+    skips: int = 0
 
     def hello(self, voice: str, persona: str) -> list[bytes]:
         raise NotImplementedError
+
+    def packets(self, mic: np.ndarray, n: int) -> list[bytes]:
+        """The first `n` messages of microphone, the same for every call of a run: made once."""
+        return [self.append(k, mic[k * self.packet : (k + 1) * self.packet]) for k in range(n)]
+
+    def listener(self):
+        """A call's reader of what the server sends it, as events: one a call, for a wire whose reading keeps
+        state."""
+        return loads
 
     def picked(self, ev: dict) -> bool:
         raise NotImplementedError
@@ -211,10 +224,64 @@ class SglangOmni(Wire):
         return super().heard(ev)
 
 
+class Kyutai(Wire):
+    """kyutai's own Moshi server (`python -m moshi.server`, moshi 0.2.13), as its client speaks it: a call a
+    connection on /api/chat, every message binary, a kind byte and then Ogg Opus at 24 kHz both ways (1 audio,
+    2 text), picked up by its handshake (0), goodbye the socket closed.  Its Opus writer, sphn's, makes a page
+    of 40 ms: a message every 20 ms carries what the writer has made by then, every other one nothing, and the
+    page that completes a frame of 80 ms leaves with the packet that completes it.  The server reads a call's
+    first frame as the past and answers it with nothing (`skips`).  It takes one call at a time: the next waits
+    for the line, unanswered."""
+
+    def hello(self, voice, persona):
+        return []
+
+    def picked(self, ev):
+        return ev.get("type") == "kyutai.handshake"
+
+    def refused(self, ev):
+        return None
+
+    def packets(self, mic, n):
+        import sphn
+
+        writer = sphn.OpusStreamWriter(self.rate)
+        out = []
+        for k in range(n):
+            pcm = mic[k * self.packet : (k + 1) * self.packet].astype(np.float32) / 32768.0
+            page = writer.append_pcm(pcm)
+            out.append(b"\x01" + page if len(page) else b"")
+        return out
+
+    def listener(self):
+        import sphn
+
+        reader = sphn.OpusStreamReader(self.rate)
+
+        def parse(raw: bytes) -> dict:
+            kind, body = raw[:1], raw[1:]
+            if kind == b"\x00":
+                return {"type": "kyutai.handshake"}
+            if kind == b"\x01":
+                return {"type": "kyutai.audio", "samples": int(reader.append_bytes(body).shape[-1])}
+            if kind == b"\x02":
+                return {"type": "kyutai.text", "text": body.decode(errors="replace")}
+            return {}
+
+        return parse
+
+    def heard(self, ev):
+        if ev.get("type") == "kyutai.audio" and ev["samples"]:
+            return "audio", ev["samples"]
+        return None
+
+
 PERSONAPLEX = dict(rate=24_000, packet=round(24_000 * PACKET_S), paced=True, frame=1920, unit=0.0)
 MINICPM_O = dict(rate=16_000, packet=round(16_000 * PACKET_S), paced=False, frame=0, unit=1.0)
 WIRES: dict[str, Wire] = {
     "cesium": Cesium("cesium", "", **PERSONAPLEX),
+    "cesium-moshi": Cesium("cesium-moshi", "", **PERSONAPLEX),
+    "kyutai": Kyutai("kyutai", "", **PERSONAPLEX, text=False, skips=1),
     "vllm-omni": VllmOmni("vllm-omni", f"?duplex=1&model={VllmOmni.model}&autostart=0", **PERSONAPLEX),
     "cesium-minicpm-o": Cesium("cesium-minicpm-o", "", **MINICPM_O),
     "sglang-omni": SglangOmni("sglang-omni", "", **MINICPM_O),
@@ -260,9 +327,10 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
         ) as ws:
             for m in wire.hello(plan.voice, plan.persona):
                 await ws.send(m, text=True)
+            parse = wire.listener()
             async with asyncio.timeout(120):
                 while True:
-                    ev = loads(await ws.recv())
+                    ev = parse(await ws.recv())
                     if (why := wire.refused(ev)) is not None:
                         rec["refused"] = why
                         return
@@ -270,6 +338,8 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                         break
             picked = time.monotonic()
             rec["picked"] = r4(picked - plan.start)
+            if wire.skips:  # the frames it lets go, said as a server that says so would
+                shifts.append((r4(t()), 1000 * wire.skips * wire.frame / wire.rate))
             frames_owed = owed * wire.packet // wire.frame if wire.paced else 0
             per = round(wire.unit * wire.rate)
             done = asyncio.Event()
@@ -281,7 +351,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
 
             async def hear() -> None:
                 async for raw in ws:
-                    ev = loads(raw)
+                    ev = parse(raw)
                     h = wire.heard(ev)
                     if h is None:
                         continue
@@ -312,7 +382,8 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                 due = picked + (k + 1) * period
                 await asyncio.sleep(max(0.0, due - time.monotonic()))
                 began = time.monotonic()
-                await ws.send(packets[k], text=True)
+                if packets[k]:
+                    await ws.send(packets[k], text=wire.text)
                 sends.append((r4(due - plan.start), r4(began - plan.start), r4(time.monotonic() - plan.start)))
                 if hearing.done():
                     break
@@ -325,7 +396,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                 pass
             rec["drained"] = r4(t())
             for m in wire.bye():
-                await ws.send(m, text=True)
+                await ws.send(m, text=wire.text)
             hearing.cancel()
     except asyncio.CancelledError:
         rec["cut"] = True
@@ -361,7 +432,7 @@ def worker(plan: Plan) -> None:
     n = int(longest * wire.rate) // wire.packet
     reps = math.ceil(n * wire.packet / len(mic)) if len(mic) else 1
     mic = np.tile(mic, max(1, reps))
-    packets = [wire.append(k, mic[k * wire.packet : (k + 1) * wire.packet]) for k in range(n)]
+    packets = wire.packets(mic, n)
     gc.collect()
     gc.freeze()
     gc.disable()

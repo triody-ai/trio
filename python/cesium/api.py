@@ -279,6 +279,8 @@ async def models(server: Server, _: Request):
                     "pipelines": pipelines,
                     "inputs": inputs,
                     "voices": server.served.voices,
+                    # Whether a call may say who the model is: one that is who its checkpoint is refuses a role.
+                    **({"instructions": server.served.duplex.instructions} if server.served.duplex else {}),
                 }
             ],
         }

@@ -248,9 +248,9 @@ def sound(c: dict) -> bool:
 
 
 MODELS = {"cesium": "PersonaPlex-7B", "vllm-omni": "PersonaPlex-7B", "cesium-minicpm-o": "MiniCPM-o 4.5",
-          "sglang-omni": "MiniCPM-o 4.5"}  # fmt: skip
+          "sglang-omni": "MiniCPM-o 4.5", "cesium-moshi": "Moshi-7B", "kyutai": "Moshi-7B"}  # fmt: skip
 STYLE = {"cesium": ("cesium", "#d1495b"), "vllm-omni": ("vLLM-Omni", "#00798c"),
-         "sglang-omni": ("SGLang-Omni", "#e09f1f")}  # fmt: skip
+         "sglang-omni": ("SGLang-Omni", "#e09f1f"), "kyutai": ("kyutai's moshi.server", "#3d5a80")}  # fmt: skip
 
 
 def latency(runs: list[dict], q: str, most_failed: float = 0.01) -> dict:

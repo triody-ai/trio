@@ -1,4 +1,4 @@
-"""Moshi, as NVIDIA's PersonaPlex runs it: full-duplex speech, a frame of codes a step.
+"""Moshi: full-duplex speech, a frame of codes a step, as kyutai serves it and as NVIDIA's PersonaPlex does.
 
 Three steppers over one microphone stream.  `MimiEncoder` turns every
 80 ms frame of the user's PCM into a page of eight codes; `Moshi` reads
@@ -7,17 +7,22 @@ temporal transformer (7B, a Llama) deciding and the depformer (a small
 transformer run afresh every frame, its own weights for every codebook)
 spelling the codes out; `MimiDecoder` turns the codes back into PCM.
 
-What the model is fed is never the frame that just came in: every stream
-runs `DELAYS` frames late, so a step sees the user's last frame and its
-own, which is why it can keep talking while it listens.  That bookkeeping
-is a `DelayBuffer`, one per session, the model's delay buffer; the reference
+The model is fed a column a frame of its text, its eight codebooks and the
+user's eight, each stream `DELAYS` frames late, so a step sees the user's
+frame and its own, which is why it can keep talking while it listens.  That
+bookkeeping is a `DelayBuffer`, one per session; the reference
 implementation's cache, a column a frame.
 
-A conversation opens with a system prompt the model never samples over:
-a voice (frames of a speaker, kept as the embeddings they became), half a
-second of silence, a text prompt a token a frame, and half a second more.
-The prompt is the node's prompt, prefilled in one batch; its tokens are
-indices into those embeddings.
+The two checkpoints are one model served two ways, and what differs is
+data (`MoshiConfig`, chosen by the checkpoint's config.json as kyutai's
+loader chooses): how long a call is kept in mind, how late a step reads
+the column of what it heard, and whether a call opens with a system
+prompt.  PersonaPlex's does: a voice (frames of a speaker, kept as the
+embeddings they became), half a second of silence, a text prompt a token a
+frame, and half a second more, which the model never samples over.  The
+prompt is the node's prompt, prefilled in one batch; its tokens are
+indices into those embeddings.  Moshi's speaks in the voice it was
+trained in, and opens on the first frame heard.
 
 Mimi runs as kyutai ships it (the `moshi` package), on a batch of slots
 with a slot a session, so one call encodes every live microphone: a
@@ -77,7 +82,8 @@ SAMPLING = {"temperature": 0.7, "top_k": 25, "top_p": 1.0, "repetition_penalty":
 
 @dataclass(frozen=True)
 class MoshiConfig:
-    """Moshi 7B as PersonaPlex ships it; a `moshi.json` beside the weights overrides, for small test models."""
+    """Moshi 7B as kyutai ships it (`moshi.models.loaders._lm_kwargs`); `KINDS` says how each checkpoint differs,
+    and a `moshi.json` beside the weights overrides, for small test models."""
 
     dim: int = 4096
     layers: int = 32
@@ -90,15 +96,27 @@ class MoshiConfig:
     dep_layers: int = 6
     dep_heads: int = 16
     dep_ffn: int = 2816
-    #: Frames of attention: PersonaPlex's window.
-    context: int = 2048
+    #: Frames of attention: the reference's ring of keys and values.
+    context: int = 3000
     eps: float = 1e-8
     rope_theta: float = 10000.0
+    #: How many frames late a step reads the column of the frame it is given, as the loop the checkpoint's makers
+    #: serve it with does, which cesium follows token for token: kyutai's reads it at once (0), PersonaPlex's on
+    #: the next frame (1, its `LMGen.prepare_step_input`).  The columns are the same either way; only when.
+    lag: int = 0
+    #: Whether a call opens with a system prompt, a voice and a role, as the checkpoint was trained to.
+    system_prompt: bool = False
 
     @classmethod
     def load(cls, path: Path) -> MoshiConfig:
+        """The checkpoint's kind by its config.json, as kyutai's loader tells it (none: Moshi), then `moshi.json`."""
+        kind = (
+            json.loads((path / "config.json").read_text()).get("model_type")
+            if (path / "config.json").exists()
+            else None
+        )
         f = path / "moshi.json"
-        return cls(**json.loads(f.read_text())) if f.exists() else cls()
+        return replace(KINDS.get(kind, KINDS["moshi"]), **(json.loads(f.read_text()) if f.exists() else {}))
 
     @property
     def text_initial(self) -> int:
@@ -109,10 +127,19 @@ class MoshiConfig:
         return self.card
 
 
+#: Each checkpoint as it is served by its makers: kyutai's Moshi (moshiko, moshika) and NVIDIA's PersonaPlex, a
+#: fine-tune of it with a window of 2048 frames, a system prompt, and a loop that reads a frame late.
+KINDS = {
+    "moshi": MoshiConfig(),
+    "personaplex": MoshiConfig(context=2048, lag=1, system_prompt=True),
+}
+
+
 class DelayBuffer:
     """A session's delay buffer: the column of tokens the model is fed next, from what it and the user last said,
     each stream `DELAYS` frames late.  A frame is a column; `frame` writes what is given and reads the column
-    before, `close` writes what was sampled.  The reference's `cache` and `provided`, a session's own."""
+    `lag` frames back, `close` writes what was sampled into the column after it.  The reference's `cache` and
+    `provided`, a session's own."""
 
     COLUMNS = max(DELAYS) + 3
 
@@ -131,7 +158,7 @@ class DelayBuffer:
 
     def frame(self, user=None, moshi=None, text: int | None = None) -> np.ndarray | None:
         """Give this frame's user codes (and, in the prompt, the model's codes and text), and read the model's
-        input: the column before, every stream at its delay.  None on the very first frame, which only seeds."""
+        input: the column `lag` frames back, every stream at its delay.  None while there is no such column."""
         for q, tok in enumerate(user if user is not None else ()):
             self.put(1 + CODEBOOKS + q, int(tok))
         for q, tok in enumerate(moshi if moshi is not None else ()):
@@ -142,12 +169,11 @@ class DelayBuffer:
             if self.offset <= delay:
                 self.cache[k, self.offset % self.COLUMNS] = self.initial[k]
                 self.provided[k, self.offset % self.COLUMNS] = True
-        if self.offset == 0:
-            self.cache[:, 0] = self.initial
+        if self.offset < self.cfg.lag:
             self.offset += 1
             return None
-        self.read = (self.offset - 1) % self.COLUMNS
-        self.target = self.offset % self.COLUMNS
+        self.read = (self.offset - self.cfg.lag) % self.COLUMNS
+        self.target = (self.read + 1) % self.COLUMNS
         return self.cache[:, self.read].copy()
 
     def forced(self) -> tuple[np.ndarray, np.ndarray]:
@@ -173,9 +199,16 @@ class DelayBuffer:
         for k in range(1 + CODEBOOKS):
             if not self.provided[k, self.target]:
                 self.cache[k, self.target] = said[k]
-        out = np.array([self.cache[k, (self.offset - 1 + DELAYS[k]) % self.COLUMNS] for k in range(1 + CODEBOOKS)])
+        out = np.array([self.cache[k, (self.read + DELAYS[k]) % self.COLUMNS] for k in range(1 + CODEBOOKS)])
         self.offset += 1
-        return out
+        return spoken(out[None], self.cfg.card)[0]
+
+
+def spoken(frames: np.ndarray, card: int) -> np.ndarray:
+    """Frames [B, 1 + CODEBOOKS] as the decoder is given them: one whose codebooks are not all said yet (a
+    call's first, where nothing came before it to delay) is a frame of silence, as the reference sends none."""
+    frames[(frames[:, 1:] >= card).any(axis=1), 1:] = SILENCE
+    return frames
 
 
 class DelayBuffers:
@@ -183,7 +216,8 @@ class DelayBuffers:
     operations rather than a loop: `cache` [slots, STREAMS, COLUMNS], `provided` and `offset` beside it.  A
     `DelayBuffer` runs the prompt on its own and `joins` the table for the conversation."""
 
-    def __init__(self, slots: int):
+    def __init__(self, slots: int, cfg: MoshiConfig):
+        self.cfg = cfg
         c = DelayBuffer.COLUMNS
         self.cache = np.full((slots, STREAMS, c), -2, dtype=np.int64)
         self.provided = np.zeros((slots, STREAMS, c), dtype=bool)
@@ -191,6 +225,7 @@ class DelayBuffers:
         self.free = list(range(slots))
         self.of: dict[int, int] = {}
         self.delays = np.array(DELAYS)
+        self.initial = np.array([cfg.text_initial] + [cfg.audio_initial] * (2 * CODEBOOKS), dtype=np.int64)
         self.read = np.zeros(slots, dtype=np.int64)
         self.target = np.zeros(slots, dtype=np.int64)
 
@@ -218,9 +253,15 @@ class DelayBuffers:
             at = (off + DELAYS[k]) % c
             self.cache[slots, k, at] = user[:, q]
             self.provided[slots, k, at] = True
-        self.read[slots] = (off - 1) % c
-        self.target[slots] = off % c
-        return self.cache[slots, :, (off - 1) % c]
+        # A call that opens on its first frame: a stream not yet as late as its delay is fed its initial token.
+        early = off[:, None] <= self.delays[None, :]
+        if early.any():
+            b, k = np.nonzero(early)
+            self.cache[slots[b], k, off[b] % c] = self.initial[k]
+            self.provided[slots[b], k, off[b] % c] = True
+        self.read[slots] = (off - self.cfg.lag) % c
+        self.target[slots] = (off - self.cfg.lag + 1) % c
+        return self.cache[slots, :, self.read[slots]]
 
     def close(self, slots: np.ndarray, text: np.ndarray, codes: np.ndarray) -> np.ndarray:
         """The rows said `text` [B] and `codes` [B, CODEBOOKS]; the frames complete now, [B, 1 + CODEBOOKS]."""
@@ -230,10 +271,9 @@ class DelayBuffers:
         said = np.concatenate((text[:, None], codes), axis=1)
         given = self.provided[slots, : 1 + CODEBOOKS, target]
         self.cache[slots, : 1 + CODEBOOKS, target] = np.where(given, self.cache[slots, : 1 + CODEBOOKS, target], said)
-        off = self.offset[slots]
-        out = np.stack([self.cache[slots, k, (off - 1 + DELAYS[k]) % c] for k in range(1 + CODEBOOKS)], axis=1)
-        self.offset[slots] = off + 1
-        return out
+        out = np.stack([self.cache[slots, k, (read + DELAYS[k]) % c] for k in range(1 + CODEBOOKS)], axis=1)
+        self.offset[slots] += 1
+        return spoken(out, self.cfg.card)
 
 
 class Temporal(Llama):
@@ -427,9 +467,10 @@ class Moshi(Stepper):
 
     A session's prompt is its system prompt, `prompt(voice, text)`: the
     voice's frames, silence, the text a token a frame, silence, as indices
-    into the embeddings they become (`cond` names the voice and the text).
-    Every later step takes the next page of the microphone; when the
-    microphone has closed the stepper says `end`, and the session is over.
+    into the embeddings they become (`cond` names the voice and the text);
+    none, for a checkpoint that has no system prompt.  Every later step
+    takes the next page of the microphone; when the microphone has closed
+    the stepper says `end`, and the session is over.
     """
 
     def __init__(
@@ -444,6 +485,8 @@ class Moshi(Stepper):
     ):
         """`context`: frames of the call the model keeps and attends to, in place of its config's."""
         self.path = loader.resolve(model)
+        #: The checkpoint by the name it was given: what a call asks for its voice by, where it has only its own.
+        self.name = Path(model.rstrip("/")).name
         self.cfg = MoshiConfig.load(self.path)
         if context:
             self.cfg = replace(self.cfg, context=context)
@@ -474,7 +517,7 @@ class Moshi(Stepper):
         #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
         #: RealtimeCapabilities): the server says them when a line opens, and refuses what is not among them
         #: out loud.  It speaks, and may be spoken over, yielding on its own; and that is all.  Who it is is said
-        #: once, in its system prompt: nothing of a call's session changes while it is open.
+        #: once, in its system prompt, or by its checkpoint: nothing of a call's session changes while it is open.
         self.capabilities = {
             "audio_output": True,
             "supports_overlapping_speech": True,
@@ -491,28 +534,37 @@ class Moshi(Stepper):
         self.paced = True
         #: It is sent audio alone: a call has no camera to show it.
         self.sees = False
+        #: Who it is, a call says in its system prompt where the checkpoint has one.
+        self.instructions = self.cfg.system_prompt
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
         #: The text tokens that are no word: the tokenizer's EPAD, BOS, EOS and PAD, and the one that ends.
         self.wordless = frozenset({0, 1, 2, 3, self.end_token})
         self.buffers: dict[int, DelayBuffer] = {}
-        self.table = DelayBuffers(max_batch_size)
+        self.table = DelayBuffers(max_batch_size, self.cfg)
         self.prompted: dict[int, int] = {}  # by session: the positions of its prompt its delay buffer has run through
-        self.voiced: dict[str, tuple[torch.Tensor, DelayBuffer]] = {}  # by voice: `_voiced`
-        self.voices: dict[str, dict] = {}
+        self.voiced: dict[str | None, tuple[torch.Tensor, DelayBuffer]] = {}  # by voice: `_voiced`
+        self.loaded: dict[str, dict] = {}
         self._tokenizer = None
+
+    def voices(self) -> list[str]:
+        """The voices a call may ask for: those the checkpoint ships prompts of, or, where it was trained to speak
+        in one, that one, by the checkpoint's name."""
+        if not self.cfg.system_prompt:
+            return [self.name]
+        return sorted(f.stem for f in self._voices().rglob("*.pt"))
 
     def voice(self, name: str) -> dict:
         """A voice's prompt, as the reference ships it: the embeddings its frames became and the delay buffer
         after them."""
-        if name not in self.voices:
+        if name not in self.loaded:
             d = self._voices()
             f = next(d.rglob(f"{name}.pt"), None)
             if f is None:
                 raise ValueError(f"no voice {name} under {d}")
-            self.voices[name] = torch.load(f, map_location="cpu", weights_only=True)
-        return self.voices[name]
+            self.loaded[name] = torch.load(f, map_location="cpu", weights_only=True)
+        return self.loaded[name]
 
     def _voices(self) -> Path:
         """Where the checkpoint's voices are, unpacked the first time they are asked for."""
@@ -540,7 +592,7 @@ class Moshi(Stepper):
         opened with, each by the stepper it is for.  The model is the one that is told anything."""
         prompt, cond = self.prompt(voice, instructions)
         name = self.manifest.name
-        return {name: ("tokens", prompt)}, {name: dict(self.sampling)}, {name: cond}
+        return {name: ("tokens", prompt)}, {name: dict(self.sampling)}, {name: cond} if cond else {}
 
     def words(self):
         """A call's text as it is read out: what gives each token's piece of a word."""
@@ -552,21 +604,31 @@ class Moshi(Stepper):
             self.tokenize("")
         return self._tokenizer.id_to_piece(token).replace("\u2581", " ")
 
-    def prompt(self, voice: str, text: str = "", tokens: list[int] | None = None) -> tuple[list[int], tuple]:
+    def prompt(self, voice: str, text: str = "", tokens: list[int] | None = None) -> tuple[list[int], tuple | None]:
         """A session's prompt and cond for `voice` and `text` (or its `tokens`).  The prompt says what is at
         each position of the system prompt: a frame of the voice by its number, then a frame the model is made
         to say by its text token (half a second of padding, the text, half a second of padding).  The cond is
         the voice.  So the prompt names its own content, as a prompt of text does, and two calls of a voice
-        share the pages of its frames whatever each is told to be."""
+        share the pages of its frames whatever each is told to be.  A checkpoint with no system prompt has
+        neither: its call opens on the first frame it hears, and a role it is told is refused, not dropped."""
+        if not self.cfg.system_prompt:
+            if voice not in self.voices():
+                raise ValueError(f"{self.name} speaks in one voice, {self.voices()[0]}")
+            if text or tokens:
+                raise ValueError(f"{self.name} takes no instructions: who it is, its checkpoint says")
+            return [], None
         if tokens is None:
             tokens = self.tokenize(text) if text else []
         said = [TEXT_PAD] * SILENCE_FRAMES + list(tokens) + [TEXT_PAD] * SILENCE_FRAMES
         return list(range(len(self.voice(voice)["embeddings"]))) + said, ("bytes", voice.encode())
 
-    def _voiced(self, name: str) -> tuple[torch.Tensor, DelayBuffer]:
+    def _voiced(self, name: str | None) -> tuple[torch.Tensor, DelayBuffer]:
         """A voice's part of every prompt that uses it, made once: its embeddings on the device, and the delay
         buffer after its frames.  Made a session at a time it was a copy to the device a frame, 5 ms of every
-        call's first step, which is a step every call that is talking waits for."""
+        call's first step, which is a step every call that is talking waits for.  No voice is no frames, and the
+        buffer as it starts."""
+        if name is None:
+            return self.voiced.setdefault(None, (torch.empty(0, self.cfg.dim), DelayBuffer(self.cfg)))
         if name not in self.voiced:
             voice = self.voice(name)
             delay = DelayBuffer(self.cfg)
@@ -582,7 +644,7 @@ class Moshi(Stepper):
 
     def _open(self, session: int, cond) -> None:
         """A session's delay buffer, as its voice leaves it: the frames it is made to say are still to run."""
-        voice, delay = self._voiced(bytes(cond[1]).decode())
+        voice, delay = self._voiced(bytes(cond[1]).decode() if cond else None)
         self.buffers[session], self.prompted[session] = delay.copy(), len(voice)
 
     def _chunk(self, r) -> torch.Tensor:
@@ -679,7 +741,7 @@ class Moshi(Stepper):
         heard = b.arena.core.alloc(emit, 1)
         pages = b.arena.core.alloc(b.kv_class, rows * window) if rows else []
         self.feeds[heard[0] // self.feed_ppc, heard[0] % self.feed_ppc] = 0  # a frame of codes that are codes
-        cond = ("bytes", self._a_voice().encode())
+        cond = self.prompt(self.voices()[0])[1]
         sessions = [(1 << 62) + i for i in range(self.buckets[-1])]  # no call's
 
         def steps(n: int, each: int) -> list:
@@ -720,10 +782,6 @@ class Moshi(Stepper):
             b.arena.core.free(emit, heard)
             if pages:
                 b.arena.core.free(b.kv_class, pages)
-
-    def _a_voice(self) -> str:
-        """The name of a voice the checkpoint ships: the first, by name."""
-        return min(f.stem for f in self._voices().rglob("*.pt"))
 
     @torch.inference_mode()
     def _warm(self) -> None:
@@ -897,12 +955,36 @@ class Moshi(Stepper):
 # a run fell behind where one with 224 did not (a/nodoor-s224 against a/nodoor-cut).
 
 
+#: Each class of the package's streaming state, as `_in_place` makes it.
+_IN_PLACE: dict[type, type] = {}
+
+
+def _in_place(state) -> None:
+    """`state`, a module's streaming state, made to write a tensor it is given anew into the one it holds.  The
+    package mostly writes its state in place, but not always (a convolution padded by replicating its first sample
+    sets `first` to a new tensor): a graph captured over the state reads the tensor it was captured with, and an
+    assignment would leave it reading one that is freed, whose bytes the next allocation takes."""
+    cls = type(state)
+    if cls not in _IN_PLACE:
+
+        def __setattr__(self, name, value, _set=cls.__setattr__):
+            held = self.__dict__.get(name)
+            if isinstance(held, torch.Tensor) and isinstance(value, torch.Tensor) and held.shape == value.shape:
+                held.copy_(value)
+            else:
+                _set(self, name, value)
+
+        _IN_PLACE[cls] = type(cls.__name__, (cls,), {"__setattr__": __setattr__})
+    state.__class__ = _IN_PLACE[cls]
+
+
 class _Slots:
     """A batch of kyutai's streaming Mimi, a slot a session: one call runs the live sessions, and the package's
     execution mask keeps a slot's state its own.  On CUDA a pass of `encode` or `decode` is a graph, captured at
     bind for each rung of the ladder up to the slots there are, over the first that many slots: each graph's state is
     a view of the whole one's, so a pass over a few is a pass over all of them that leaves the rest as they were.
-    The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
+    The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place
+    (`_in_place`)."""
 
     def __init__(self, path: Path, slots: int, device: torch.device, side: str, codebooks: int = CODEBOOKS):
         import os
@@ -914,6 +996,8 @@ class _Slots:
         os.environ["NO_CUDA_GRAPH"] = "1"
         self.mimi = loaders.get_mimi(str(path), device=device, num_codebooks=codebooks)
         self.mimi.streaming_forever(slots)
+        for state in self.mimi.get_streaming_state().values():
+            _in_place(state)
         self.slots = slots
         self.device = device
         self.side = side
@@ -954,7 +1038,7 @@ class _Slots:
         for name, s in state.items():
             v = copy.copy(s)
             for k, x in vars(s).items():
-                setattr(v, k, view(x))
+                vars(v)[k] = view(x)  # the view itself, not written into the whole state's tensor
             v.batch_size = size
             first[name] = v
         return first

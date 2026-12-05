@@ -75,6 +75,29 @@ its worst call dotted, a rule where more than 1 % of calls first fail.
 | cesium | <8 | 8.7 | 16.1 | 35.1 | 57.7 | 58.9 | 58.9 | 58.9 |
 | SGLang-Omni | <8 | <8 | 8.4 | 16.4 | 17.6 | 24.2 | 26.5 | 35.7 |
 
+## Moshi against kyutai's own server
+
+kyutai's Moshi (`kyutai/moshiko-pytorch-bf16`) on `cesium serve`, every
+call keeping its 3000 frames, against kyutai's `python -m moshi.server`
+(moshi 0.2.13) on the same card, at `ad60fb9`; `moshi.txt`,
+`moshi.json.gz`. kyutai's server speaks Ogg Opus, still 20 ms of
+microphone a packet, and leaves a call's first frame unanswered: its
+frames are paired with the microphone's a frame later. It takes one call
+at a time, so only its floor is run.
+
+| Moshi, ms | alone | 1 | 16 | 32 | 48 | 64 | 72 |
+|---|---|---|---|---|---|---|---|
+| cesium | 35 | 35 | 37 | 42 | 50 | 56 | 56, 5 % refused |
+| kyutai | 20 | one call at a time | | | | | |
+
+- One call alone is answered 15 ms sooner by kyutai's server than by
+  cesium's (F = 20.3 ms here); cesium's 35 ms is PersonaPlex's floor too.
+- cesium carries 65.6 Erlangs with 99 % of calls good from B = 50 ms on
+  (3.4 at 25 ms); kyutai's server carries one call.
+- PersonaPlex at the same commit, against the runs above (`fd62782`):
+  34, 36, 44, 58, 60 ms at 1, 16, 32, 64 and 72 calls (36, 38, 47, 62,
+  61 before), 21 refused at 72 both times.
+
 ## Hibiki-Zero
 
 Callers speak French (`fr24k-240.wav`, kyutai's samples looped), the

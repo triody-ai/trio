@@ -290,3 +290,39 @@
 23:52:44 [750042.hopper-m-02] cesium@hibiki load 128 seed 1
 00:03:00 [750042.hopper-m-02]   cesium hibiki load 128.0: 736 measured, 689 in, 689 whole, 47 refused, 0 failed, 0 missing; per-call p99 median 75 ms; caller p99 1.2 ms | good 50:0.000 100:0.936 150:0.936 300:0.936 500:0.936
 00:03:32 [750042.hopper-m-02] done
+13:58:26 [750660.hopper-m-02] on hopper-21 (NVIDIA H200), commit ad60fb9, plan cesium@moshi:0-1-16-32-48-64-72/kyutai@pytorch:0
+13:58:46 [750661.hopper-m-02] on hopper-22 (NVIDIA H200), commit ad60fb9, plan cesium@pp:1-16-32-64-72
+13:59:36 [750661.hopper-m-02] cesium@pp: up on 41703
+13:59:36 [750660.hopper-m-02] cesium@moshi: up on 56535
+14:01:42 [750661.hopper-m-02] caller check: 321 calls, peak 88, median p50 20.1 ms of 20, caller p99 1.1 ms, loop p99 0.85 ms: ok
+14:01:42 [750660.hopper-m-02] caller check: 321 calls, peak 88, median p50 20.1 ms of 20, caller p99 1.1 ms, loop p99 0.85 ms: ok
+14:03:19 [750660.hopper-m-02] cesium@moshi load 0 seed 1
+14:03:19 [750661.hopper-m-02] cesium@pp load 1 seed 1
+14:11:20 [750661.hopper-m-02]   cesium pp load 1.0: 7 measured, 7 in, 7 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 34 ms; caller p99 0.9 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+14:11:30 [750661.hopper-m-02] cesium@pp load 16 seed 1
+14:15:56 [750660.hopper-m-02]   cesium moshi load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 35 ms; caller p99 1.1 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+14:16:06 [750660.hopper-m-02] cesium@moshi load 1 seed 1
+14:21:08 [750661.hopper-m-02]   cesium pp load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 36 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+14:21:18 [750661.hopper-m-02] cesium@pp load 32 seed 1
+14:24:07 [750660.hopper-m-02]   cesium moshi load 1.0: 7 measured, 7 in, 7 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 35 ms; caller p99 0.9 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+14:24:17 [750660.hopper-m-02] cesium@moshi load 16 seed 1
+14:31:35 [750661.hopper-m-02]   cesium pp load 32.0: 173 measured, 173 in, 173 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 44 ms; caller p99 1.3 ms | good 50:0.757 100:1.000 150:1.000 300:1.000 500:1.000
+14:31:45 [750661.hopper-m-02] cesium@pp load 64 seed 1
+14:33:55 [750660.hopper-m-02]   cesium moshi load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 37 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+14:34:05 [750660.hopper-m-02] cesium@moshi load 32 seed 1
+14:41:51 [750661.hopper-m-02]   cesium pp load 64.0: 365 measured, 365 in, 365 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 58 ms; caller p99 1.3 ms | good 50:0.060 100:1.000 150:1.000 300:1.000 500:1.000
+14:42:01 [750661.hopper-m-02] cesium@pp load 72 seed 1
+14:44:21 [750660.hopper-m-02]   cesium moshi load 32.0: 173 measured, 173 in, 173 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 42 ms; caller p99 1.2 ms | good 50:0.844 100:1.000 150:1.000 300:1.000 500:1.000
+14:44:31 [750660.hopper-m-02] cesium@moshi load 48 seed 1
+14:52:29 [750661.hopper-m-02]   cesium pp load 72.0: 419 measured, 398 in, 398 whole, 21 refused, 0 failed, 0 missing; per-call p99 median 60 ms; caller p99 1.2 ms | good 50:0.036 100:0.950 150:0.950 300:0.950 500:0.950
+14:53:01 [750661.hopper-m-02] done
+14:54:01 [750660.hopper-m-02]   cesium moshi load 48.0: 273 measured, 273 in, 273 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 50 ms; caller p99 1.2 ms | good 50:0.484 100:1.000 150:1.000 300:1.000 500:1.000
+14:54:11 [750660.hopper-m-02] cesium@moshi load 64 seed 1
+15:04:17 [750660.hopper-m-02]   cesium moshi load 64.0: 365 measured, 365 in, 365 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 56 ms; caller p99 1.3 ms | good 50:0.173 100:1.000 150:1.000 300:1.000 500:1.000
+15:04:27 [750660.hopper-m-02] cesium@moshi load 72 seed 1
+15:14:55 [750660.hopper-m-02]   cesium moshi load 72.0: 419 measured, 398 in, 398 whole, 21 refused, 0 failed, 0 missing; per-call p99 median 56 ms; caller p99 1.3 ms | good 50:0.162 100:0.950 150:0.950 300:0.950 500:0.950
+15:16:02 [750660.hopper-m-02] kyutai@pytorch: up on 36795
+15:17:58 [750660.hopper-m-02] caller check: 47 calls, peak 14, median p50 21.1 ms of 20, caller p99 1.0 ms, loop p99 0.95 ms: ok
+15:19:41 [750660.hopper-m-02] kyutai@pytorch load 0 seed 1
+15:32:18 [750660.hopper-m-02]   kyutai pytorch load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 20 ms; caller p99 0.9 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+15:32:50 [750660.hopper-m-02] done

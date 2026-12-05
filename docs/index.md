@@ -23,6 +23,7 @@ checkpoint.
 | Pipeline      | A session is                                      | Try it with                          | Serves                                     |
 |---------------|---------------------------------------------------|--------------------------------------|--------------------------------------------|
 | `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`           | `/v1/realtime`, `/v1/realtime/calls`       |
+| `moshi`       | Full-duplex speech, in its own voice              | `kyutai/moshiko-pytorch-bf16`        | `/v1/realtime`, `/v1/realtime/calls`       |
 | `hibiki-zero` | Speech translated as it is spoken, into English   | `kyutai/hibiki-zero-3b-pytorch-bf16` | `/v1/realtime`, `/v1/realtime/calls`       |
 | `minicpm-o`   | Full duplex with a camera, a second at a time     | `openbmb/MiniCPM-o-4_5`              | `/v1/realtime`, `/v1/realtime/calls`       |
 | `qwen3-omni`  | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct`   | `/v1/chat/completions`                     |

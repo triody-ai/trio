@@ -69,12 +69,25 @@ ROWS = (
         "nvidia/personaplex-7b-v1",
         ("/v1/realtime", "/v1/realtime/calls"),
         pipelines.personaplex,
-        file="tokenizer-e351c8d8-checkpoint125.safetensors",
+        file="voices.tgz",
         model_types=("personaplex",),
         extra=("moshi", "duplex"),
         workload="call",
-        assemble=assembly.personaplex,
+        assemble=assembly.moshi,
         sessions=64,  # a call has a slot set aside for it when the server starts
+    ),
+    Row(
+        "moshi",
+        "Full-duplex speech, in its own voice",
+        "kyutai/moshiko-pytorch-bf16",
+        ("/v1/realtime", "/v1/realtime/calls"),
+        pipelines.personaplex,
+        # Mimi's weights, which PersonaPlex ships too: its row, above, is told first by its voices.
+        file="tokenizer-e351c8d8-checkpoint125.safetensors",
+        extra=("moshi", "duplex"),
+        workload="call-untold",
+        assemble=assembly.moshi,
+        sessions=64,
     ),
     Row(
         "hibiki-zero",
