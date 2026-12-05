@@ -2,7 +2,6 @@
 tiny random checkpoint in the checkpoint's own layout: what the backbone says of every second of a call, and
 the codes its speech decoder says of it, token for token."""
 
-import numpy as np
 import pytest
 import torch
 from PIL import Image
@@ -22,6 +21,7 @@ from support.minicpm_o import (
     Ear,
     Eye,
     Reference,
+    a_view,
     make,
 )
 from trio_engine import pipeline
@@ -413,15 +413,6 @@ def test_the_ear_is_the_vendors(tmp_path):
     assert not hear.calls and len(hear.free) == 4
     reference = a_voice(6.3, seed=5)
     torch.testing.assert_close(hear.voice(reference.numpy()), Ear(tmp_path).voice(reference), atol=2e-4, rtol=2e-4)
-
-
-def a_view(width: int, height: int, seed: int) -> np.ndarray:
-    """What a camera might give, [height, width, 3] of uint8: shapes of colour with grain over them."""
-    g = np.random.default_rng(seed)
-    y, x = np.mgrid[0:height, 0:width]
-    waves = [np.sin(x * g.uniform(0.05, 0.4) + y * g.uniform(0.05, 0.4) + g.uniform(0, 6)) for _ in range(3)]
-    view = 128 + 90 * np.stack(waves, axis=-1) + g.normal(0, 12, (height, width, 3))
-    return view.clip(0, 255).astype(np.uint8)
 
 
 def test_the_eye_is_the_vendors(tmp_path):

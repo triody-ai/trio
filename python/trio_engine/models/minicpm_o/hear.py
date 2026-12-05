@@ -16,6 +16,7 @@ every five.  Three things of it are a call's own and are kept between its second
 
 from __future__ import annotations
 
+import copy
 import math
 
 import numpy as np
@@ -136,6 +137,14 @@ class Hear(Stepper):
             slots=slots,
         )
         self.calls: dict[int, _Call] = {}
+        #: Calls whose ear begins as another call's is (`fork`), by session: that call.
+        self.forks: dict[int, int] = {}
+
+    def fork(self, session: int, source: int) -> None:
+        """A call's ear begins as `source`'s is when it first hears, and goes on apart from it: a branch of a call
+        hears what comes after as the call would have (the vendor's `capture_input_audio_state(clone=True)`).  An
+        ear `source` no longer has begins afresh."""
+        self.forks[session] = source
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
@@ -163,9 +172,19 @@ class Hear(Stepper):
         self.pages = b.arena.pages(b.emit_class, (self.hidden,), self.dtype)
 
     def end(self, session: int) -> None:
+        self.forks.pop(session, None)
         call = self.calls.pop(session, None)
         if call is not None:
             self.free.append(call.slot)
+
+    def _begin(self, session: int) -> _Call:
+        call = _Call(self.free.pop())
+        source = self.calls.get(self.forks.pop(session, -1))
+        if source is not None:
+            slot, call.__dict__ = call.slot, copy.deepcopy(source.__dict__)
+            call.slot = slot
+            self.state[slot] = self.state[source.slot]
+        return call
 
     def _mel(self, wave: torch.Tensor) -> torch.Tensor:
         """Log-mel frames [B, bins, T] of samples [B, n]: a frame every `HOP`, the first over the first `N_FFT`."""
@@ -284,7 +303,7 @@ class Hear(Stepper):
             pcm = self._microphone(r)
             call = self.calls.get(r.session)
             if call is None:
-                call = self.calls[r.session] = _Call(self.free.pop())
+                call = self.calls[r.session] = self._begin(r.session)
             heard = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
             groups.setdefault(call.seconds == 0, []).append((i, call, heard))
         for rows in groups.values():

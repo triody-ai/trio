@@ -24,10 +24,10 @@ from ...batch import Sampling
 #: Tokens the backbone says of a unit at most, its control token and its terminator among them: the vendor's
 #: `max_new_speak_tokens_per_chunk`.  The last of them is `<|chunk_eos|>` whatever the model would have said.
 UNIT_TOKENS = 20
-#: The backbone's sampling as the vendor's duplex loop has it; the penalty is over the last `RECENT` it drew.
 #: Seconds of a call the backbone keeps: the units of the latest of them, and what it was told between them.
 #: Realtime-Venus's vendor keeps its calls so (`online_context_seconds`, its `use_memory` loop's window).
 UNITS = 120
+#: The backbone's sampling as the vendor's duplex loop has it; the penalty is over the last `RECENT` it drew.
 SAMPLING = {"temperature": 0.7, "top_k": 100, "top_p": 0.8, "repetition_penalty": 1.05, "max_new": 1 << 30}
 RECENT = 512
 

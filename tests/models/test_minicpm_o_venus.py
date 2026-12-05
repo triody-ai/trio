@@ -2,16 +2,19 @@
 loop (`support.minicpm_o.Reference(venus=True)`), on a tiny random checkpoint with the tokens that frame a task
 and a result: what the backbone says of every second, and what its speech decoder says, token for token."""
 
+import copy
 from types import SimpleNamespace
 
 import pytest
 import torch
+from PIL import Image
 
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import minicpm_o as mo
 from trio_engine.models.minicpm_o.call import Answers, Duplex
 from cesium.models.minicpm_o.layout import Tasks, Unit
+from trio_engine.models.minicpm_o.memory import AUDIO_ONLY
 from cesium.recipe import START
 from support.minicpm_o import (
     BACKEND,
@@ -21,7 +24,9 @@ from support.minicpm_o import (
     HIDDEN,
     TURN_EOS,
     Ear,
+    Eye,
     Reference,
+    a_view,
     make,
 )
 
@@ -290,3 +295,105 @@ def test_a_result_goes_in_when_the_vendors_server_would_let_it_in():
     read.told()
     assert read.text([speak, 60, turn_eos, chunk_eos, unit_end, unit]) == []  # answered at once, and over
     assert read.audio() == [] and read.quiet(60)  # its sound is no second's
+
+
+def test_a_question_is_answered_on_a_branch_of_what_the_call_recalls_as_the_vendors_loop_reads_it(tmp_path):
+    """A call with its camera on every other second, longer than the seconds its backbone keeps and than those it
+    remembers, told a result between two of them.  What it remembers of each second is what the vendor's loop
+    gave the backbone of it; a result is no second.  A question recalls the seconds since the fourth frame from
+    the end, the best of those before them with a frame, and the audio of the second after each (`Memory`), and
+    is answered on a branch of them: the call's prompt, what was recalled in the order it came, the question as a
+    unit of its own, and the seconds the call goes on with, heard by an ear that begins as the call's is.  What the branch says,
+    and its speech decoder, are the vendor's loop's over the same positions (`Omni.branch`)."""
+    modules = make(tmp_path, eager=2.5, delegating=2.0)
+    seconds, tail, units = 16, 3, 4
+    pcm = a_voice(seconds + tail, seed=7)
+    views = {k: a_view(40, 24, seed=k) for k in range(0, seconds + tail, 2)}
+    question, result = [20, 21, 22, 23], [BACKEND, 30, 31, BACKEND_END]
+    engine, p, omni, speech, senses = served(tmp_path, told=8, units=units, remember=10.0)
+    eye = Eye(tmp_path)
+
+    def given(k: int) -> list:
+        tenths = pcm[k * 16000 : (k + 1) * 16000].view(10, 1600)
+        frame = mo.frame(views[k], senses.eye.scale, senses.eye.patch) if k in views else b""
+        return [(("bytes", t.numpy().tobytes() + (frame if j == 0 else b"")), 1) for j, t in enumerate(tenths)]
+
+    def opened(prompt: tuple, events: list) -> int:
+        tokens, cond = prompt
+        return engine.open(
+            p,
+            {"omni": ("tokens", tokens), "speech": ("tokens", [])},
+            {"omni": {**omni.sampling, "temperature": 0.0}, "speech": {**speech.sampling, "temperature": 0.0}},
+            conds={"omni": cond},
+            on_event=events.append,
+        )
+
+    def drive():
+        while engine.step():
+            pass
+
+    def second(reference: Reference, ear: Ear, k: int):
+        seen = eye.frame(Image.fromarray(views[k])) if k in views else None
+        return reference.unit(ear.second(pcm[k * 16000 : (k + 1) * 16000] / 32768), seen)
+
+    prompt = omni.prompt(BEFORE, "TEST", AFTER)
+    live: list = []
+    call = opened(prompt, live)
+    for k in range(seconds):
+        if k == 3:
+            engine.append(call, "told", [(("bytes", told(modules, result)), 1)])
+            drive()
+        engine.append(call, "mic", given(k))
+        drive()
+
+    reference, ear = Reference(**modules, venus=True, window=units), Ear(tmp_path)
+    reference.prepare(BEFORE, reference_voice(), AFTER)
+    expected = []
+    for k in range(seconds):
+        if k == 3:
+            expected.append(reference.unit(None, told=result))
+        expected.append(second(reference, ear, k))
+    assert said(live, "omni.text") == [t for ids, _, _ in expected for t in ids]
+
+    # What it remembers of each second it keeps is what the vendor's loop gave the backbone of it.
+    memory = omni.memories[call]
+    kept = [*memory.archive, *memory.hot]
+    assert [s.unit for s in kept] == list(range(6, seconds)), "ten seconds of sixteen, and a result is no second"
+    embed = modules["llm"].model.embed_tokens.weight.detach()
+    for s in kept:
+        rows, at = [], 0
+        for t in s.ready().tokens:
+            rows.append(embed[t] if t >= 0 else s.vectors[at].float())
+            at += t < 0
+        torch.testing.assert_close(torch.stack(rows), reference.recorded[s.unit][0], atol=1e-4, rtol=1e-4)
+
+    # The frames since the fourth from the end are 8 on; of those before, 6 is the only one with a frame, and the
+    # audio of 7, the second after it, comes with it.
+    pieces = omni.recall(call, question)
+    assert [piece.unit for piece in pieces] == [6, AUDIO_ONLY + 7, *range(8, seconds)]
+
+    branch: list = []
+    b = opened(omni.branch(prompt[0], "TEST", pieces), branch)
+    senses.fork(b, call)
+    engine.append(b, "told", [(("bytes", told(modules, question)), 1)])
+    drive()
+    for k in range(seconds, seconds + tail):
+        engine.append(b, "mic", given(k))
+        engine.append(call, "mic", given(k))
+        drive()
+    for session in (b, call):
+        for stream in ("mic", "told"):
+            engine.close(session, stream)
+    drive()
+    assert branch[-1] == ("finished", b) and live[-1] == ("finished", call) and len(engine) == 0
+    assert set(omni.voices) == {"TEST"}, "a branch's vectors go with it"
+
+    again = Reference(**modules, venus=True)
+    again.prepare(BEFORE, reference_voice(), AFTER)
+    for piece in pieces:
+        vectors, audio = reference.recorded[piece.unit % AUDIO_ONLY]
+        again.feed(vectors if piece.unit < AUDIO_ONLY else vectors[audio])
+    answer, ear = [again.unit(None, told=question)], copy.deepcopy(ear)
+    answer += [second(again, ear, k) for k in range(seconds, seconds + tail)]
+    assert said(branch, "omni.text") == [t for ids, _, _ in answer for t in ids]
+    assert said(branch, "speech.s3") == [c for _, codes, _ in answer for c in codes or []]

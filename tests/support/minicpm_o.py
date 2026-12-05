@@ -328,6 +328,15 @@ class Ear:
         return self.project(x[: ((len(x) - 5) // 5 + 1) * 5])
 
 
+def a_view(width: int, height: int, seed: int) -> np.ndarray:
+    """What a camera might give, [height, width, 3] of uint8: shapes of colour with grain over them."""
+    g = np.random.default_rng(seed)
+    y, x = np.mgrid[0:height, 0:width]
+    waves = [np.sin(x * g.uniform(0.05, 0.4) + y * g.uniform(0.05, 0.4) + g.uniform(0, 6)) for _ in range(3)]
+    view = 128 + 90 * np.stack(waves, axis=-1) + g.normal(0, 12, (height, width, 3))
+    return view.clip(0, 255).astype(np.uint8)
+
+
 def sines(width: int, size: tuple[int, int]) -> np.ndarray:
     """The vendor's `get_2d_sincos_pos_embed`: where each place of a grid `size` (rows, columns) is, [rows,
     columns, width]."""
@@ -480,6 +489,10 @@ class Reference:
         self.emb_text, self.emb_code, self.head_code, self.projector = emb_text, emb_code, head_code, projector_semantic
         self.forbidden = [TTS_PAD, *BAD, CHUNK_EOS]
         self.cache = None  # the backbone's
+        #: Of every second, what the backbone was given of its unit, in order, and where the audio was in it:
+        #: what a question recalls of it (`memory.Memory`), as the vendor's memory keeps it.
+        self.recorded: list[tuple[torch.Tensor, slice]] = []
+        self.fed: list[torch.Tensor] | None = None
         self.generated: list[int] = []
         self.turn_ended = True
         self.tts_cache, self.tts_pos = None, 0
@@ -491,6 +504,8 @@ class Reference:
 
     @torch.no_grad()
     def feed(self, embeds: torch.Tensor):
+        if self.fed is not None:
+            self.fed.append(embeds.reshape(-1, embeds.shape[-1]))
         past = 0 if self.cache is None else self.cache.get_seq_length()
         out = self.llm(
             inputs_embeds=embeds[None],
@@ -533,11 +548,13 @@ class Reference:
         (`streaming_prefill(None, None, [text])`, its TEXT mode): the backbone draws after them."""
         # streaming_prefill
         start = self.cache.get_seq_length()  # register_unit_start
+        self.fed = []
         self.feed(self.embed(UNIT))
         if seen is not None:
             self.feed(self.embed(IMAGE))
             self.feed(seen)
             self.feed(self.embed(IMAGE_END))
+        audio = slice(sum(map(len, self.fed)), sum(map(len, self.fed)) + (0 if heard is None else len(heard)))
         if heard is not None:
             logits, _ = self.feed(heard)
         if told:
@@ -564,6 +581,9 @@ class Reference:
             if j:
                 spoken.append((token, hidden[0]))
         self.feed(self.embed(UNIT_END))
+        if heard is not None:
+            self.recorded.append((torch.cat(self.fed), audio))
+        self.fed = None
         self.history.append(self.cache.get_seq_length() - start)  # register_unit_end
         if self.window and heard is not None:
             # enforce_online_context_window: the seconds kept, each a second after the one before it.
