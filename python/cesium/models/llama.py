@@ -125,6 +125,8 @@ def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
 class Llama(Stepper):
     #: Checkpoint name of the output projection.
     head = "lm_head.weight"
+    #: Positions a query attends to, its own the last; 0: all before it.
+    window = 0
 
     def __init__(
         self,
@@ -381,6 +383,7 @@ class Llama(Stepper):
                 self.tpp,
                 self.scale,
                 batch.max_seqlen_q,
+                self.window,
             )
             x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)

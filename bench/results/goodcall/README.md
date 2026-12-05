@@ -98,6 +98,24 @@ at a time, so only its floor is run.
   34, 36, 44, 58, 60 ms at 1, 16, 32, 64 and 72 calls (36, 38, 47, 62,
   61 before), 21 refused at 72 both times.
 
+## Hibiki-Zero
+
+Callers speak French (`fr24k-240.wav`, kyutai's samples looped), the
+same tables as PersonaPlex's. kyutai's own server (`hibiki-zero serve`
+at `871e89d`, bf16) serves one call at a time, so it ran the twelve
+serial calls alone; its 0x01 Opus pages are decoded on arrival to be
+counted, and its first two frames, which it never sends, are its shift
+(+160 ms), so both are timed from the frame a step read. `hibiki-zero.txt`
+and `.svg`; F is kyutai's, 27.6 ms.
+
+| Hibiki-Zero, ms | 1 | 64 | 96 | 128 | > 1 % fail |
+|---|---|---|---|---|---|
+| cesium | 36 | 59 | 67 | 75 | 128 (6.4 % refused) |
+| kyutai | 28 | | | | serves one call at a time |
+
+cesium carries 70.8 Erlangs at B = 50 ms and 101 from B = 75 ms on,
+cesium at `25f8f4c`.
+
 ## Reproducing
 
 `scripts/hpc_goodcall.sh submit 'PLAN'` on a snapshot of a commit (the

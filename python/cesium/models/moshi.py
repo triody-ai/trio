@@ -294,6 +294,8 @@ class Temporal(Llama):
         max_batch_size: int,
     ):
         self.moshi = cfg
+        # kyutai's ring: the context's last positions to the position, where the table keeps whole pages.
+        self.window = cfg.context
         hf = {
             "model_type": "llama",
             "hidden_size": cfg.dim,
@@ -986,7 +988,7 @@ class _Slots:
     The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place
     (`_in_place`)."""
 
-    def __init__(self, path: Path, slots: int, device: torch.device, side: str):
+    def __init__(self, path: Path, slots: int, device: torch.device, side: str, codebooks: int = CODEBOOKS):
         import os
 
         from moshi.models import loaders
@@ -994,7 +996,7 @@ class _Slots:
         # The package would capture its transformer on first use, on whatever thread that is; the graphs here
         # cover it, and a capture inside a capture is not allowed.
         os.environ["NO_CUDA_GRAPH"] = "1"
-        self.mimi = loaders.get_mimi(str(path), device=device)
+        self.mimi = loaders.get_mimi(str(path), device=device, num_codebooks=codebooks)
         self.mimi.streaming_forever(slots)
         for state in self.mimi.get_streaming_state().values():
             _in_place(state)
@@ -1013,7 +1015,7 @@ class _Slots:
         if side == "encode":
             self.inputs = torch.zeros(slots, 1, FRAME, device=device)
         else:
-            self.inputs = torch.zeros(slots, CODEBOOKS, 1, dtype=torch.int64, device=device)
+            self.inputs = torch.zeros(slots, codebooks, 1, dtype=torch.int64, device=device)
         if device.type == "cuda":
             self._capture()
 
@@ -1075,8 +1077,8 @@ class _Slots:
         self.mimi.reset_streaming()
 
     def run(self, x: torch.Tensor, used: list[int]) -> torch.Tensor:
-        """A pass over the slots `used`, of frames `x` [slots, 1, FRAME] to codes [n, 8, 1], or of codes `x`
-        [slots, 8, 1] to PCM [n, 1, FRAME], a row a slot for the first n, n the fewest captured that hold every
+        """A pass over the slots `used`, of frames `x` [slots, 1, FRAME] to codes [n, codebooks, 1], or of codes `x`
+        [slots, codebooks, 1] to PCM [n, 1, FRAME], a row a slot for the first n, n the fewest captured that hold every
         slot used; slots not used keep their state, and their rows are noise."""
         self.mask(used)
         if not self.graphs:
@@ -1123,25 +1125,26 @@ def _mimi_path(model: str, weights: str | None) -> Path:
 
 
 class MimiEncoder(Stepper):
-    """The microphone's frames of PCM16 (one element a frame of 1920 samples at 24 kHz) to a page of eight codes
-    each.  A window of one frame; its state, Mimi's, lives in the slot of the session."""
+    """The microphone's frames of PCM16 (one element a frame of 1920 samples at 24 kHz) to a page of `codebooks`
+    codes each.  A window of one frame; its state, Mimi's, lives in the slot of the session."""
 
-    def __init__(self, model: str, slots: int = 64, weights: str | None = None):
+    def __init__(self, model: str, slots: int = 64, weights: str | None = None, codebooks: int = CODEBOOKS):
         self.path = _mimi_path(model, weights)
+        self.codebooks = codebooks
         self.manifest = Manifest(
             name="mimi_enc",
             stride=1,
             max_num_batched_tokens=1 << 20,
             max_batch_size=slots,
-            emit=CODEBOOKS * 4,
+            emit=codebooks * 4,
             slots=slots,
         )
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.batch = _Slots(self.path, self.manifest.max_batch_size, b.device, "encode")
+        self.batch = _Slots(self.path, self.manifest.max_batch_size, b.device, "encode", self.codebooks)
         self.emit_class = b.emit_class
-        self.pages = b.arena.pages(b.emit_class, (CODEBOOKS,), torch.int32)
+        self.pages = b.arena.pages(b.emit_class, (self.codebooks,), torch.int32)
         self.ppc = self.pages.shape[1]
 
     def end(self, session: int) -> None:
@@ -1174,11 +1177,12 @@ class MimiEncoder(Stepper):
 
 
 class MimiDecoder(Stepper):
-    """Frames of eight codes (elements of tokens) to PCM16 at 24 kHz, a frame of 1920 samples each, on the session's
-    slot of a streaming Mimi."""
+    """Frames of `codebooks` codes (elements of tokens) to PCM16 at 24 kHz, a frame of 1920 samples each, on the
+    session's slot of a streaming Mimi."""
 
-    def __init__(self, model: str, slots: int = 64, weights: str | None = None):
+    def __init__(self, model: str, slots: int = 64, weights: str | None = None, codebooks: int = CODEBOOKS):
         self.path = _mimi_path(model, weights)
+        self.codebooks = codebooks
         # On the worker of the encoder and the model, one after the other: one card is one timeline.  On a worker
         # of its own, a round late past the beat's idle tail had the next frame's encoding run beside this one's
         # decoding, and each pass of Mimi took two to three times as long (8 ms to 21 alone and beside, on an
@@ -1194,7 +1198,7 @@ class MimiDecoder(Stepper):
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.batch = _Slots(self.path, self.manifest.max_batch_size, b.device, "decode")
+        self.batch = _Slots(self.path, self.manifest.max_batch_size, b.device, "decode", self.codebooks)
 
     def end(self, session: int) -> None:
         self.batch.end(session)
@@ -1202,13 +1206,13 @@ class MimiDecoder(Stepper):
     @torch.inference_mode()
     def step(self, steps: list) -> list:
         outs: list = [[] for _ in steps]
-        codes = np.zeros((self.batch.slots, CODEBOOKS, 1), dtype=np.int64)
+        codes = np.zeros((self.batch.slots, self.codebooks, 1), dtype=np.int64)
         live = []
         for i, r in enumerate(steps):
             frames = [
                 v
                 for pos, _, (tag, v) in r.elements
-                if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == CODEBOOKS
+                if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == self.codebooks
             ]
             if not frames:
                 continue

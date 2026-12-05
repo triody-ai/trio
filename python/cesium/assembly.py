@@ -218,6 +218,26 @@ def moshi(model: str, *, dtype, sessions: int, context: int | None = None, **_) 
     return served
 
 
+def hibiki(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
+    """Simultaneous translation, as full duplex: a call's microphone is what the model translates, and what it
+    says is the call's speaker.  The pipeline of PersonaPlex, Mimi at the codebooks the checkpoint hears and
+    says.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
+    from .models import hibiki as hb
+    from .models import moshi
+
+    served = Served()
+    served.duplex = translator = hb.Hibiki(model, dtype=dtype, max_batch_size=sessions, context=context)
+    cfg, mimi = translator.cfg, str(translator.path / translator.cfg.mimi)
+    served.duplex_pipeline = pipelines.personaplex(lm=translator.manifest.name)
+    served.sample_rate, served.frame = hb.SAMPLE_RATE, hb.FRAME
+    served.steppers = [
+        moshi.MimiEncoder(model, slots=sessions, weights=mimi, codebooks=cfg.heard),
+        translator,
+        moshi.MimiDecoder(model, slots=sessions, weights=mimi, codebooks=cfg.dep_q),
+    ]
+    return served
+
+
 def minicpm_o(
     model: str, *, dtype, sessions: int, context: int | None = None, flow_steps: int | None = None, **_
 ) -> Served:

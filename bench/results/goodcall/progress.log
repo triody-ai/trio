@@ -278,6 +278,18 @@
 18:55:44 [749539.hopper-m-02] cesium@pp load 80 seed 1
 19:06:14 [749539.hopper-m-02]   cesium pp load 80.0: 453 measured, 408 in, 408 whole, 45 refused, 0 failed, 0 missing; per-call p99 median 62 ms; caller p99 1.2 ms | good 50:0.000 100:0.901 150:0.901 300:0.901 500:0.901
 19:06:48 [749539.hopper-m-02] done
+23:14:19 [750042.hopper-m-02] on hopper-21 (NVIDIA H200), commit 25f8f4c, plan cesium@hibiki:0-64-96-128
+23:15:33 [750042.hopper-m-02] cesium@hibiki: up on 51745
+23:17:40 [750042.hopper-m-02] caller check: 596 calls, peak 155, median p50 20.1 ms of 20, caller p99 1.0 ms, loop p99 0.78 ms: ok
+23:19:17 [750042.hopper-m-02] cesium@hibiki load 0 seed 1
+23:31:54 [750042.hopper-m-02]   cesium hibiki load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 36 ms; caller p99 1.1 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+23:32:04 [750042.hopper-m-02] cesium@hibiki load 64 seed 1
+23:42:11 [750042.hopper-m-02]   cesium hibiki load 64.0: 365 measured, 365 in, 365 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 59 ms; caller p99 1.3 ms | good 50:0.068 100:1.000 150:1.000 300:1.000 500:1.000
+23:42:21 [750042.hopper-m-02] cesium@hibiki load 96 seed 1
+23:52:34 [750042.hopper-m-02]   cesium hibiki load 96.0: 532 measured, 532 in, 532 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 67 ms; caller p99 1.3 ms | good 50:0.000 100:1.000 150:1.000 300:1.000 500:1.000
+23:52:44 [750042.hopper-m-02] cesium@hibiki load 128 seed 1
+00:03:00 [750042.hopper-m-02]   cesium hibiki load 128.0: 736 measured, 689 in, 689 whole, 47 refused, 0 failed, 0 missing; per-call p99 median 75 ms; caller p99 1.2 ms | good 50:0.000 100:0.936 150:0.936 300:0.936 500:0.936
+00:03:32 [750042.hopper-m-02] done
 13:58:26 [750660.hopper-m-02] on hopper-21 (NVIDIA H200), commit ad60fb9, plan cesium@moshi:0-1-16-32-48-64-72/kyutai@pytorch:0
 13:58:46 [750661.hopper-m-02] on hopper-22 (NVIDIA H200), commit ad60fb9, plan cesium@pp:1-16-32-64-72
 13:59:36 [750661.hopper-m-02] cesium@pp: up on 41703

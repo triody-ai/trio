@@ -17,6 +17,8 @@
 #   kyutai@pytorch    the same checkpoint on kyutai's own server (`python -m moshi.server`, moshi 0.2.13): a call at
 #                     a time, so only its floor (load 0) is run
 #   vllm-omni@<yaml>  PersonaPlex on vLLM-Omni e9f3873 with the deploy $GATHER/<yaml>.yaml
+#   cesium@hibiki     Hibiki-Zero on `cesium serve`, its own window (3000 frames), callers speaking French, 256 slots:
+#                     a call's 0.34 GB of KV leaves the door to time, not memory
 #   cesium@minicpm-o  MiniCPM-o 4.5 on `cesium serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
 #   cesium@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
@@ -105,6 +107,15 @@ start() {
         local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('nvidia/personaplex-7b-v1', local_files_only=True))")
         env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
             --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    cesium@hibiki)
+        build_host && use_core host || return 1
+        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
+            || { say "cesium: not the snapshot's"; return 1; }
+        WIRE=cesium CLIP=$S/goodcall/fr24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('kyutai/hibiki-zero-3b-pytorch-bf16', local_files_only=True))")
+        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 256 \
+            --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
     cesium@moshi)
         build_host && use_core host || return 1

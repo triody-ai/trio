@@ -41,6 +41,7 @@ def _attention(
     stride_oh,
     stride_tb,
     NUM_QBLOCKS,
+    WINDOW,
     PPC: tl.constexpr,
     TPP: tl.constexpr,
     G: tl.constexpr,
@@ -84,10 +85,13 @@ def _attention(
         base = (page // PPC).to(tl.int64) * stride_kc + (page % PPC) * stride_kp + (kpos % TPP) * stride_kt
         k = tl.load(K + base[:, None] + kvh * stride_kh + d[None, :], mask=k_ok[:, None], other=0.0)
         s = tl.dot(q, tl.trans(k)) * scale
-        s = tl.where((kpos[None, :] <= qpos[:, None]) & k_ok[None, :] & row_ok[:, None], s, float("-inf"))
+        seen = (kpos[None, :] <= qpos[:, None]) & ((WINDOW == 0) | (kpos[None, :] > qpos[:, None] - WINDOW))
+        s = tl.where(seen & k_ok[None, :] & row_ok[:, None], s, float("-inf"))
         m_new = tl.maximum(m_i, tl.max(s, 1))
-        alpha = tl.exp(m_i - m_new)
-        p = tl.exp(s - m_new[:, None])
+        # A row with no key seen yet (a block wholly before its window) adds nothing, not exp(-inf + inf).
+        m_ref = tl.where(m_new == float("-inf"), 0.0, m_new)
+        alpha = tl.exp(m_i - m_ref)
+        p = tl.exp(s - m_ref[:, None])
         l_i = l_i * alpha + tl.sum(p, 1)
         acc = acc * alpha[:, None]
         vbase = (page // PPC).to(tl.int64) * stride_vc + (page % PPC) * stride_vp + (kpos % TPP) * stride_vt
@@ -125,6 +129,7 @@ def _decode_split(
     stride_vt,
     stride_vh,
     stride_tb,
+    WINDOW,
     PPC: tl.constexpr,
     TPP: tl.constexpr,
     G: tl.constexpr,
@@ -159,10 +164,12 @@ def _decode_split(
         kbase = (page // PPC).to(tl.int64) * stride_kc + (page % PPC) * stride_kp + (kpos % TPP) * stride_kt
         k = tl.load(K + kbase[:, None] + kvh * stride_kh + d[None, :], mask=k_ok[:, None], other=0.0)
         s = tl.dot(q, tl.trans(k)) * scale
-        s = tl.where(k_ok[None, :], s, float("-inf"))
+        s = tl.where(k_ok[None, :] & ((WINDOW == 0) | (kpos[None, :] >= L - WINDOW)), s, float("-inf"))
         m_new = tl.maximum(m_i, tl.max(s, 1))
-        alpha = tl.exp(m_i - m_new)
-        p = tl.exp(s - m_new[:, None])
+        # A row with no key seen yet (a block wholly before its window) adds nothing, not exp(-inf + inf).
+        m_ref = tl.where(m_new == float("-inf"), 0.0, m_new)
+        alpha = tl.exp(m_i - m_ref)
+        p = tl.exp(s - m_ref[:, None])
         l_i = l_i * alpha + tl.sum(p, 1)
         acc = acc * alpha[:, None]
         vbase = (page // PPC).to(tl.int64) * stride_vc + (page % PPC) * stride_vp + (kpos % TPP) * stride_vt
@@ -210,7 +217,7 @@ def _decode_merge(
 DECODE_SPLITS = 16
 
 
-def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale):
+def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, window):
     T, H, D = q.shape
     kvh = k_cache.shape[3]
     G = H // kvh
@@ -241,6 +248,7 @@ def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_pe
         v_cache.stride(2),
         v_cache.stride(3),
         block_tables.stride(0),
+        window,
         PPC=k_cache.shape[1],
         TPP=tokens_per_page,
         G=G,
@@ -257,14 +265,16 @@ def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_pe
 
 
 @register("attention", cuda)
-def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, max_seqlen_q):
+def attention(
+    q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, max_seqlen_q, window=0
+):
     T, H, D = q.shape
     kvh = k_cache.shape[3]
     G = H // kvh
     B = seq_lens.shape[0]
     max_q = max_seqlen_q
     if max_q == 1 and T == B:  # decode: a query a row
-        return _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale)
+        return _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, window)
     # Query rows per program (tokens x the group's heads): more for long prompts, so each block of keys
     # read is used by more queries; 128 rows of a large head would not fit the registers.
     block_m = 16 if max_q * G <= 16 else 64 if max_q * G <= 512 or D > 128 else 128
@@ -293,6 +303,7 @@ def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_
         out.stride(1),
         block_tables.stride(0),
         nqb,
+        window,
         PPC=k_cache.shape[1],
         TPP=tokens_per_page,
         G=G,
