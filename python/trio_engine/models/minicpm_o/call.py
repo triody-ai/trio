@@ -21,7 +21,7 @@ from .. import loader
 from . import see
 from . import voice as voices
 from .hear import Hear
-from .layout import Tasks
+from .layout import Tasks, Unit
 from .omni import Omni
 from .speech import Speech
 from .wave import Wave
@@ -142,14 +142,14 @@ class Duplex:
 
     def units(self):
         """A call's reader of which seconds it has answered: given each output (its text's tokens, or a unit's
-        sound), the units answered by it.  A unit is closed by the backbone's `<unit>`; one it listened through
-        (its terminator `<|listen|>`, first or second) is answered then, and one it speaks when its second of
-        sound is handed over: the flow hands over one for every unit spoken (`Wave.step`), in order.  This is
-        how scripts/minicpm_o_calls.py reads a unit's answer in process."""
+        sound), the units answered by it.  A unit is closed by the backbone's `<unit>`; one the speech decoder
+        was given nothing of (`Unit.gives`, which the backbone asks too) is answered then, and one it speaks
+        when its second of sound is handed over: the flow hands over one for every unit spoken (`Wave.step`),
+        in order.  This is how scripts/minicpm_o_calls.py reads a unit's answer in process."""
         from collections import deque
 
         t = self.omni.tokens
-        ids: list[int] = []
+        unit, gave = Unit(), [False]
         spoken: deque[int] = deque()
         closed = [0]
 
@@ -158,16 +158,14 @@ class Duplex:
                 return [spoken.popleft()] if spoken else []
             done = []
             for token in data:
-                ids.append(token)
-                if token != t.unit:
+                if token == t.unit:
+                    k, closed[0] = closed[0], closed[0] + 1
+                    (spoken if gave[0] else done).append(k)
+                    unit.begin()
                     continue
-                end = next((i for i, x in enumerate(ids) if x in t.terminators), None)
-                k, closed[0] = closed[0], closed[0] + 1
-                if end is not None and ids[end] == t.listen and end <= 1:
-                    done.append(k)
-                else:
-                    spoken.append(k)
-                ids.clear()
+                over, turn_over = unit.say(token, t)
+                if over:
+                    gave[0] = unit.gives(token, turn_over, t)[0] is not None
             return done
 
         return read
