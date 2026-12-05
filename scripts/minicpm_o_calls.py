@@ -176,12 +176,15 @@ def microphone(a, seconds: int) -> list[bytes]:
 
 
 class Omni(mo.Omni):
-    """The backbone, counting the units of each call it gave the speech decoder: a unit that only listened, or
-    that only handed a task off outside a turn of speech, is given none."""
+    """The backbone, writing down which units of each call it gave the speech decoder, by their place among the
+    call's units: by its own rule (`Unit.gives`), as it gives them.  A unit that only listened, or that only
+    handed a task off outside a turn of speech, is given none, and the decoder says each it was given in order
+    and stops once for it: the decoder's stops are these units', one for one."""
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self.given: dict[int, int] = {}
+        self.units: dict[int, int] = {}
+        self.given: dict[int, list[int]] = {}
         self.held: dict[int, dict[int, tuple[int, int]]] = {}
 
     def step(self, steps):
@@ -195,7 +198,10 @@ class Omni(mo.Omni):
 
     def _said(self, r, *args):
         said, closes = super()._said(r, *args)
-        self.given[r.session] = self.given.get(r.session, 0) + bool(said)
+        k = self.units.get(r.session, 0)
+        self.units[r.session] = k + 1
+        if said:
+            self.given.setdefault(r.session, []).append(k)
         return said, closes
 
 
@@ -300,15 +306,14 @@ def tokens_of(events: list, stream: str) -> list[tuple[float, int]]:
     return [(t, token) for t, e in events if e.kind == "output" and e.stream == stream for token in e.data]
 
 
-def units_of(text: list[tuple[float, int]], t: mo.Tokens) -> list[tuple[float, list[int], bool]]:
-    """The backbone's units: when each was whole (its `<unit>`), its tokens, and whether the speech decoder was
-    given it (`Omni.step`: everything but a unit that listened and said nothing)."""
+def units_of(text: list[tuple[float, int]], t: mo.Tokens) -> list[tuple[float, list[int]]]:
+    """The backbone's units: when each was whole (its `<unit>`), and its tokens.  Which the speech decoder was
+    given is the backbone's to say (`Omni.given`), never read again from the text by a rule of this file's."""
     units, ids = [], []
     for at, token in text:
         ids.append(token)
         if token == t.unit:
-            terminator = next(i for i, x in enumerate(ids) if x in t.terminators)
-            units.append((at, ids, not (ids[terminator] == t.listen and terminator <= 1)))
+            units.append((at, ids))
             ids = []
     return units
 
@@ -366,7 +371,7 @@ def check(a) -> None:
     assert not results, f"results never told: {[came for came, _ in results]}"
     # The call is over when its last unit has been spoken: a microphone closed under the speech decoder would end
     # its turn there, and it would say less of that unit than the vendor, who has no end of a call.
-    spoken = omni.given.get(session, 0)
+    spoken = len(omni.given.get(session, []))
     until = time.monotonic() + 300
     while len(speech.stops.get(session, [])) < spoken and time.monotonic() < until:
         time.sleep(0.01)
@@ -671,15 +676,19 @@ def level(
             continue
         units = units_of(tokens_of(c.events, "omni.text"), t)
         stops = speech.stops.get(c.session, [])
+        # The decoder stopped once for each unit it was given, in the order given: a unit's stop is the one at
+        # its own place among those, whatever came between.
+        stop_of = {k: stops[j] for j, k in enumerate(omni.given.get(c.session, [])) if j < len(stops)}
+        given = set(omni.given.get(c.session, []))
         codes = tokens_of(c.events, "speech.s3")
         sound = [(at, e.len) for at, e in c.events if e.kind == "output" and e.stream == "flow.pcm"]
         heard = codes if not a.wave else sound
-        mine, s = [], 0
-        for k, (at, _, spoken) in enumerate(units):
+        mine = []
+        for k, (at, _) in enumerate(units):
             due = t0 + c.start + (k + 1) * UNIT
-            if spoken:
+            if k in given:
                 # Its codes are whole when the decoder stopped; a unit still being spoken is not answered.
-                said, whole = at, stops[s] if s < len(stops) else math.inf
+                said, whole = at, stop_of.get(k, math.inf)
                 at = max(said, whole)
                 if a.wave:
                     # And it is answered when the sound of those codes is handed over too: the first after the
@@ -688,7 +697,6 @@ def level(
                     # turn's, and the unit was read as seconds late.
                     heard_at = next((t for t, _ in sound if t >= whole), math.inf)
                     at = max(said, heard_at)
-                s += 1
                 if at < math.inf:
                     for stage, took in zip(stages, (said - due, max(0.0, whole - said), at - whole)):
                         stages[stage].append(took)
@@ -696,7 +704,7 @@ def level(
                 mine.append(at - due)
         lags += mine
         steady += [lag for k, lag in enumerate(mine) if lo <= c.start + (k + 1) * UNIT <= hi]
-        spoke += sum(spoken for _, _, spoken in units)
+        spoke += sum(k in given for k in range(len(units)))
         codes_total += len(codes)
         stops_total += len(stops)
         asked = []
@@ -716,7 +724,7 @@ def level(
                 "lag_ms": [round(lag * 1e3, 1) for lag in mine],
                 "response_delays": asked,
                 "codes": len(codes),
-                "spoken_units": sum(spoken for _, _, spoken in units),
+                "spoken_units": sum(k in given for k in range(len(units))),
                 "decoder_stops": len(stops),
                 # [minute of the call, the most positions, the most pages of KV] it held in it.
                 "held": [[k, *m] for k, (_, m) in enumerate(sorted(omni.held.get(c.session, {}).items()))],
@@ -731,6 +739,11 @@ def level(
         s: {k: v[k] - before["streams"].get(s, {}).get(k, 0) for k in ("positions", "late")}
         for s, v in after["streams"].items()
     }
+    # A unit a second late had a position the scheduler handed over after its time: where the scheduler says none
+    # was, a unit read as late was misread here, and the reading is not one to keep.
+    agree = late == 0 or any(v["late"] for v in streams.values())
+    if not agree:
+        print(f"{late} units read as late, where the scheduler handed every position on time", flush=True)
     return {
         "engine": "trio",
         "scope": ("the ear, " if a.mic else "the audio encoder's vectors given, ")
@@ -753,7 +766,14 @@ def level(
             i: str(c.events[-1][1]) for i, c in enumerate(calls) if c.events and c.events[-1][1].kind == "failed"
         },
         "unfinished": sum(not (c.events and c.events[-1][1].kind == "finished") for c in accepted),
-        "units": {"expected": expected, "answered": len(lags), "late": late, "late_fraction": late / max(1, expected)},
+        "units": {
+            "expected": expected,
+            "answered": len(lags),
+            "late": late,
+            "late_fraction": late / max(1, expected),
+            "scheduler_late": sum(v["late"] for v in streams.values()),
+            "agree": agree,
+        },
         "lag_ms": quantiles(lags),
         "steady": {
             "window_s": [lo, hi],
