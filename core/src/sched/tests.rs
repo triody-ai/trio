@@ -1211,7 +1211,6 @@ fn deadline_propagates_upstream() {
                 sampling: Default::default(),
                 reading: None,
                 cut: false,
-                forgot: vec![],
                 cond: None,
                 newest: false,
                 done: false,

@@ -190,44 +190,15 @@ class Omni(mo.Omni):
         self.whole: dict[int, int] = {}
         self.given: dict[int, list[int]] = {}
         self.held: dict[int, dict[int, tuple[int, int]]] = {}
-        #: What moving a call's KV down took when a second of it was forgotten (`Llama.forget`), a batch at a
-        #: time: (rows that forgot, positions they had, the time it took, as a pair of CUDA events or seconds).
-        self.forgot: list[tuple] = []
-        forget = self.lm.forget
-
-        def timed(steps) -> None:
-            rows = [r for r in steps if r.forget]
-            if not rows:
-                return forget(steps)
-            positions = sum(r.start for r in rows)
-            if not torch.cuda.is_available():
-                t = time.perf_counter()
-                forget(steps)
-                return self.forgot.append((len(rows), positions, time.perf_counter() - t))
-            began, ended = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            began.record()
-            forget(steps)
-            ended.record()
-            self.forgot.append((len(rows), positions, (began, ended)))
-
-        self.lm.forget = timed
-
-    def forgetting(self) -> dict:
-        """What moving the KV down took, of the batches since asked last: in ms a batch, and in all."""
-        took = [t if isinstance(t, float) else t[0].elapsed_time(t[1]) / 1e3 for _, _, t in self.forgot]
-        rows = sum(n for n, _, _ in self.forgot)
-        out = {"batches": len(took), "rows": rows, "seconds": round(sum(took), 3), "ms": quantiles(took)}
-        out["positions_a_row"] = round(sum(p for _, p, _ in self.forgot) / max(1, rows))
-        self.forgot.clear()
-        return out
 
     def step(self, steps):
-        # What each call holds of the backbone's KV, minute by minute: the most positions and pages a step had.
+        # What each call holds of the backbone's KV, minute by minute: the most positions and pages a step had; of
+        # a call that forgot positions, those it keeps.
         minute = int(time.monotonic() // 60)
         for r in steps:
             held = self.held.setdefault(r.session, {})
             was = held.get(minute, (0, 0))
-            held[minute] = (max(was[0], r.start + len(r.tokens)), max(was[1], len(r.pages)))
+            held[minute] = (max(was[0], r.start + len(r.tokens) - r.forgot[1]), max(was[1], len(r.pages)))
         return super().step(steps)
 
     def _said(self, r, *args):
@@ -642,7 +613,6 @@ def level(
 
     engine.on_batch.append(count)
     speech.stops.clear()
-    omni.forgetting()
     # What the door foresees of a beat while every call is in, every ten seconds: a call's round, as a session's
     # (`Scheduler::foreseen`), to set beside what the beat took.
     foreseen: list = []
@@ -829,7 +799,6 @@ def level(
         }
         if foreseen
         else {},
-        "forget": omni.forgetting(),
         "window_s": span,
     }
     return {

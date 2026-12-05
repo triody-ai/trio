@@ -111,6 +111,14 @@ it hears ends on the beat every call's does, and the calls' seconds are
 read as one batch. Calls that picked up apart were each read alone, a
 batch a call, at as many times a second as there were calls.
 
+A Realtime-Venus call past the seconds it keeps no longer moves its
+keys and values when a second is forgotten: they stay where they were
+computed, the second forgotten is hidden from the call's queries, and the
+pages wholly of it go back. Moving them took 19 ms a call a second on an
+H200, the call's whole window each time. What the call attends to is the
+vendor's (token for token in float32), and nearer exact in bfloat16,
+since nothing is turned again.
+
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.

@@ -209,9 +209,10 @@ pub struct Manifest {
 
     /// Elements of the stream it reads an autoregressive node keeps (0: as many as `sliding_window` leaves):
     /// what it read of each, from the token it waited on for the element to all it said of it, is a stretch
-    /// of its context, and once it has more than this many the oldest is forgotten.  The positions after it
-    /// move down, so its context is as long as what it keeps, and its stepper moves their KV down with them
-    /// (`StepKind::Autoregressive::forget`).  Its prompt, but for the token it last waited on, is kept.
+    /// of its context, and once it has more than this many the oldest is forgotten.  What it forgot stays
+    /// where it is, hidden from its steps (`StepKind::Autoregressive::forgot`), and the pages wholly of it go
+    /// back: what it keeps is where it was computed, and is attended to as though nothing had come before it
+    /// but the prompt.  Its prompt, but for the token it last waited on, is kept.
     /// Only elements a clock dates are counted (`Element::beside`), though the oldest forgotten may be
     /// either: an element that came beside widens the window by one for good, which is what a model held to
     /// a window of seconds does with what it is told between them.
@@ -291,11 +292,11 @@ pub enum StepKind {
         emit: Vec<PageId>,
         /// Tokens the step may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
         decode_steps: u32,
-        /// Stretches of context forgotten since the node's last step (`Manifest::sliding_elements`), each
-        /// (from, len) as positions were when it went: before it computes, the stepper moves the KV of every
-        /// position from `from + len` on down by `len`, as though each had been computed there.  `start` is
-        /// where the step's positions are after them.
-        forget: Vec<(u64, u64)>,
+        /// The positions the node has forgotten, (from, len) (`Manifest::sliding_elements`; (0, 0), none): their
+        /// keys are still in its pages, where no query of the step may see them.  What it keeps after them,
+        /// `start` with it, is `len` positions further on than it would be had they never been: a query sees
+        /// the keys before `from` from `len` positions sooner, where it is among what the node keeps.
+        forgot: (u64, u64),
         /// A node that reads a stream: what it reads this step (`embeds`) came beside its writer's window
         /// (`Element::beside`), with no clock dating it.
         beside: bool,
@@ -549,10 +550,11 @@ struct Reading {
     /// keeps more; and their positions, which the door books apart from the window's.
     widened: u64,
     beside: u64,
-    /// The token its prompt ends with, which the first stretch forgotten takes with it (`moved`): its prompt
-    /// is whole again when it rests.
+    /// The token its prompt ends with, which the first stretch forgotten takes with it: its prompt is whole
+    /// again when it rests.
     waited: i32,
-    moved: bool,
+    /// Positions it has forgotten since it last rested, from its prompt's last on (`StepKind::forgot`).
+    forgot: usize,
 }
 
 impl Reading {
@@ -582,8 +584,8 @@ struct Autoregressive {
     pages: Vec<PageId>,
     /// The position the node's table of pages counts from: a multiple of tokens per page, 0 until a context
     /// bound frees pages.  It is the position of `pages[0]`, unless the pages of its prompt are kept
-    /// (`Manifest::keep_prompt`): then, once the window has moved past them, those come first and the
-    /// window's are counted on from them.
+    /// (`Manifest::keep_prompt`, `Manifest::sliding_elements`): then, once what it keeps has left pages
+    /// behind, those come first and the rest are counted on from them.
     base: usize,
     state: Vec<PageId>,
     /// Full blocks already published to the content index.
@@ -597,9 +599,6 @@ struct Autoregressive {
     reading: Option<Box<Reading>>,
     /// Its second output was closed by its reader, which its next step tells its stepper.
     cut: bool,
-    /// Stretches of its context forgotten that its stepper is still to be told of, (from, len) each in order
-    /// (`StepKind::Autoregressive::forget`): until it is, their KV is still in the pages after its own.
-    forgot: Vec<(u64, u64)>,
     cond: Option<Payload>,
     /// It reads the newest element of its input as its cond (`Manifest::reads_newest`).
     newest: bool,
@@ -1212,7 +1211,9 @@ fn kept(
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
 /// page its newest position is in.  A step attends to that and writes what it computes: one position, but for
-/// a chunk of a prompt longer than the window, which is in the table with the window before it.
+/// a chunk of a prompt longer than the window, which is in the table with the window before it.  A window of
+/// elements keeps what it forgot where it was, but for the pages wholly of it: the page that ends it is part
+/// what it forgot, and one more.
 fn kv_bound(
     spec: &Manifest,
     prompt: usize,
@@ -1226,7 +1227,8 @@ fn kv_bound(
     } else {
         0
     };
-    Some((kept + chunk).div_ceil(spec.tokens_per_page as usize) + 1)
+    let forgot = usize::from(spec.sliding_elements > 0);
+    Some((kept + chunk).div_ceil(spec.tokens_per_page as usize) + 1 + forgot)
 }
 
 /// Whether what the world still feeds node `n` comes on a clock: every open stream the client gives, behind it,

@@ -43,8 +43,9 @@ class Omni(Reader):
     ):
         """`units`: the seconds of a call the backbone keeps.  A call that runs past them goes on with its prompt,
         who it is and the voice it answers in, and the units of its last `units` seconds: when it is to read a
-        second more, the oldest unit goes, and those after it move down to where it was (`sliding_elements`), as
-        the vendor's own loop keeps Realtime-Venus's.  What it was told between seconds it keeps on top.
+        second more, the oldest unit goes, and those after it are read as though where it was
+        (`sliding_elements`), as the vendor's own loop keeps Realtime-Venus's by moving them there: here they stay
+        where they were computed, and what it forgot is hidden from the call's queries.  What it was told between seconds it keeps on top.
         `second`: the most positions a second is to it, a frame's and the ear's.  `context`: positions of the
         call it keeps instead, the latest of them the prompt leaves, each where it was computed
         (`sliding_window`): what another server that keeps positions is held to.  `remember`: seconds of a call it
@@ -222,7 +223,6 @@ class Omni(Reader):
     @torch.inference_mode()
     def step(self, steps: list) -> list:
         t = self.tokens
-        self.lm.forget(steps)
         x = self._inputs(steps)
         if self.remember:
             self._read(steps, x)

@@ -99,10 +99,12 @@ class Manifest:
 
     #: Elements of the stream it reads an autoregressive node keeps, or 0 (`per_element` 0): what it read of each,
     #: from the token it waited on for it through all it said of it, is a stretch of its context, and once it
-    #: has more than this many the oldest is forgotten.  Positions after it move down, so a call's positions
-    #: stay as few as it keeps; the step after says what went (`step.forget`, (from, len) each, in order), and
-    #: before it computes, the stepper moves the KV of every position from `from + len` on down by `len`, as
-    #: though computed there.  Its prompt is kept, but for its last token, the first stretch's.  Only elements a
+    #: has more than this many the oldest is forgotten where it is: every step after says what the node has
+    #: forgotten, `step.forgot` (from, len), positions whose keys are still in its pages and which no query may
+    #: see, and what it keeps after them is where it was computed, `len` further on than were they never there.
+    #: A query sees the keys before `from` (its prompt) from `len` positions sooner: what it attends to is what
+    #: it would were what it forgot never there.  The pages wholly of what it forgot go back (`step.base`).  Its
+    #: prompt is kept, but for its last token, the first stretch's.  Only elements a
     #: clock dates are counted: what its input's writer made of an element that came beside its window widens
     #: the window by one for good, as a model held to a window of seconds keeps what it is told between them.
     #: Not with `sliding_window`.

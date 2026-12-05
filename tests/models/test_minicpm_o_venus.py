@@ -207,27 +207,61 @@ def test_a_call_longer_than_the_seconds_kept_is_the_vendors_token_for_token(tmp_
 
 @pytest.mark.model
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
-def test_keys_moved_down_are_turned_bit_for_bit_as_the_vendors_loop_turns_them(dtype):
-    """The keys after a unit dropped are turned back to where they now are (`llama.turned`), each operation
-    rounded in the keys' dtype as the vendor's `realign_rotary_suffix` rounds it: a call's keys, turned once a
-    second for an hour, are what that loop's would be.  Held to the vendor's own function, from the checkpoint."""
+def test_keys_left_where_they_were_score_as_exactly_as_the_vendors_turned_back(dtype):
+    """Realtime-Venus's loop turns the keys after a unit dropped back to where they now are, once for every unit
+    that goes while they are kept, each turn rounded in the keys' dtype (`realign_rotary_suffix`).  trio leaves
+    them where they were computed and turns the query instead, an hour of positions on, from the table no
+    longer (`Llama.rotary`).  Set beside the score of a query and keys turned once, in float64, where they are
+    among what is kept: trio's scores are as near it as the vendor's, or nearer, whatever the dtype.  Held to
+    the vendor's own function, from the checkpoint."""
     import importlib.util
 
     from huggingface_hub import hf_hub_download
 
-    from trio_engine.models.llama import turned
+from trio_engine.models.llama import Llama, turned
+from trio_engine.kernels import reference
 
     path = hf_hub_download("inclusionAI/Realtime-Venus", "Realtime-Venus-Omni/utils.py")
     spec = importlib.util.spec_from_file_location("venus_utils", path)
     utils = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(utils)
-    theta, heads, d, n = 1e6, 8, 128, 300
-    keys = torch.randn(heads, n, d, generator=torch.Generator().manual_seed(3)).to(dtype)
-    old, new = torch.arange(9000, 9000 + n), torch.arange(1234, 1234 + n)
-    theirs = utils.realign_rotary_suffix(keys[None], old, new, theta, {})[0]
+    theta, heads, d, unit, kept, prompt = 1e6, 8, 128, 97, 120, 300
+    g = torch.Generator().manual_seed(3)
+    keys, query = torch.randn(unit, heads, d, generator=g), torch.randn(1, heads, d, generator=g)
     inv = 1.0 / theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
-    mine = turned(keys.transpose(0, 1), old, new, inv).transpose(0, 1)
-    assert torch.equal(mine, theirs)
+    # The oldest unit kept, computed when the window was full, and every unit since forgotten after it; the
+    # query, of the newest.  To the vendor: at prompt.. now, kept units on when computed; to trio, an hour's
+    # units further on still.
+    now = torch.arange(prompt, prompt + unit)
+    asked = torch.tensor([prompt + (kept + 1) * unit])
+    hour = 3600 * unit
+
+    def exact(x, positions):
+        a = positions.double()[:, None] * inv.double()[None, :]
+        cos, sin = a.cos()[:, None], a.sin()[:, None]
+        x1, x2 = x.double().chunk(2, dim=-1)
+        return torch.cat((x1 * cos - x2 * sin, x2 * cos + x1 * sin), dim=-1)
+
+    def scores(q, k):
+        return torch.einsum("qhd,khd->hqk", q.double(), k.double())
+
+    want = scores(exact(query, asked), exact(keys, now))
+    table = torch.arange(40960, dtype=torch.float32)[:, None] * inv[None, :]
+    ours = SimpleNamespace(cos=table.cos(), sin=table.sin(), inv=inv.double())
+
+    def turned(x, positions):  # as trio turns a query or a key: the rope kernel's reference
+        cos, sin = Llama.rotary(ours, positions)
+        return reference.rope(x.to(dtype), x[:, :0].to(dtype), cos, sin)[0]
+
+    mine = scores(turned(query, asked + hour), turned(keys, now + hour))
+    # Computed kept units on, turned exactly and rounded once (nearer than transformers turns them), then turned
+    # back a unit at a time.
+    theirs = exact(keys, now + kept * unit).to(dtype).transpose(0, 1)[None]
+    for k in range(kept, 0, -1):
+        theirs = utils.realign_rotary_suffix(theirs, now + k * unit, now + (k - 1) * unit, theta, {})
+    theirs = scores(exact(query, asked).to(dtype), theirs[0].transpose(0, 1))
+    off = lambda got: (got - want).abs().mean().item()  # noqa: E731
+    assert off(mine) <= off(theirs)
 
 
 def test_a_task_is_what_is_said_between_its_marks_or_to_the_end_of_its_turn():

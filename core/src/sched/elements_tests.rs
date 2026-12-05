@@ -1,4 +1,4 @@
-//! A node that keeps a window of the elements it reads: the oldest stretch goes, and what came after moves down.
+//! A node that keeps a window of the elements it reads: the oldest stretch is forgotten where it is.
 
 use super::*;
 use crate::page::Arena;
@@ -78,7 +78,7 @@ struct Script {
     beside: Vec<bool>,
 }
 
-type Read = (u64, Vec<(u64, u64)>, usize);
+type Read = (u64, (u64, u64), usize);
 
 impl Script {
     fn answer(&mut self, pages: ClassId, stepper: StepperId, kind: &StepKind) -> StepOutput {
@@ -115,18 +115,17 @@ impl Script {
                 StepKind::Autoregressive {
                     tokens,
                     start,
-                    forget,
+                    forgot,
                     pages,
                     beside,
                     ..
                 },
             ) => {
                 if tokens.iter().any(|&t| t < 0) {
-                    self.read.push((*start, forget.clone(), pages.len()));
+                    self.read.push((*start, *forgot, pages.len()));
                     self.beside.push(*beside);
                     StepOutput::token(7)
                 } else {
-                    assert!(forget.is_empty(), "told once, by the step that reads");
                     StepOutput::token(0)
                 }
             }
@@ -157,30 +156,34 @@ fn lm(s: &Scheduler) -> &Autoregressive {
 }
 
 #[test]
-fn past_its_window_the_oldest_stretch_goes_and_what_came_after_moves_down() {
+fn past_its_window_the_oldest_stretch_is_forgotten_where_it_is_and_its_pages_go() {
     let (mut s, pages, mic, _) = call(2);
     let mut script = Script::default();
+    let mut held = Vec::new();
     for _ in 0..5 {
+        held = lm(&s).pages.clone();
         s.append(1, mic, &[(Payload::Bytes(vec![1; 4]), 4)], 0)
             .unwrap();
         script.run(&mut s, pages);
     }
     // A stretch is the token waited on, an element's four, and the 7 said of it: the first begins with the
-    // prompt's last token.  Two are kept, and the third read beside them; the fourth is read where the first
-    // was forgotten, at what was position 19, and so is every one after it.
+    // prompt's last token.  Two are kept, and the third read beside them; the fourth is read where the
+    // third ended, with the first forgotten, and the fifth with the second too.
     let starts: Vec<u64> = script.read.iter().map(|r| r.0).collect();
-    assert_eq!(starts, vec![2, 7, 13, 13, 13]);
-    let forgot: Vec<Vec<(u64, u64)>> = script.read.iter().map(|r| r.1.clone()).collect();
-    assert_eq!(
-        forgot,
-        vec![vec![], vec![], vec![], vec![(1, 6)], vec![(1, 6)]]
-    );
-    // The step that is told has the pages of what it moves down: positions to 19, and then its own.
-    assert_eq!(script.read[3].2, 19usize.div_ceil(4));
-    // Once its stepper has moved them, the pages they left go back: it holds its positions and no more.
+    assert_eq!(starts, vec![2, 7, 13, 19, 25]);
+    let forgot: Vec<(u64, u64)> = script.read.iter().map(|r| r.1).collect();
+    assert_eq!(forgot, vec![(0, 0), (0, 0), (0, 0), (1, 6), (1, 12)]);
+    // The first stretch [1, 7) leaves no page wholly its own: the fourth's table is every page to its own.
+    assert_eq!(script.read[3].2, 23usize.div_ceil(4));
+    // The two [1, 13) do: positions 4 to 11 go back, and the table is the prompt's page and those after.
     let node = lm(&s);
-    assert_eq!(node.num_computed_tokens, 19);
-    assert_eq!(node.pages.len(), 19usize.div_ceil(4));
+    assert_eq!((node.num_computed_tokens, node.held()), (19, 31));
+    assert_eq!(node.base, 8);
+    assert_eq!(node.pages.len(), (31 - 8usize).div_ceil(4));
+    let kv = s.steppers[LM].spec.kv().0;
+    assert_eq!(&node.pages[..1], &held[..1]);
+    assert_eq!(&node.pages[1..5], &held[3..7]);
+    assert!(held[1..3].iter().all(|&p| s.arena.refcount(kv, p) == 0));
     assert_eq!(
         node.tokens[..2],
         [5, 0],
@@ -205,19 +208,18 @@ fn what_came_beside_widens_the_window_for_good_and_goes_as_the_oldest_does() {
     for _ in 0..4 {
         second(&mut s, &mut script);
     }
-    let read: Vec<(u64, Vec<(u64, u64)>)> =
-        script.read.iter().map(|r| (r.0, r.1.clone())).collect();
+    let read: Vec<(u64, (u64, u64))> = script.read.iter().map(|r| (r.0, r.1)).collect();
     // Stretches: the first [1, 7), what was told [7, 11), then a second each.  Three seconds and what was
     // told are kept before one goes; the oldest goes first, then what was told, then the seconds after it.
     assert_eq!(
         read,
         vec![
-            (2, vec![]),
-            (7, vec![]),
-            (11, vec![]),
-            (17, vec![]),
-            (17, vec![(1, 6)]),
-            (19, vec![(1, 4)]),
+            (2, (0, 0)),
+            (7, (0, 0)),
+            (11, (0, 0)),
+            (17, (0, 0)),
+            (23, (1, 6)),
+            (29, (1, 10)),
         ]
     );
     let r = lm(&s).reading.as_ref().unwrap();
@@ -230,11 +232,12 @@ fn what_came_beside_widens_the_window_for_good_and_goes_as_the_oldest_does() {
 fn the_door_books_a_window_of_elements_at_the_most_each_is_and_what_came_beside_on_top() {
     let (s, _, _, _) = call(2);
     let spec = s.steppers[LM].spec.clone();
-    // A prompt of two, three stretches of six (its window and the one it reads), a page of the newest.
+    // A prompt of two, three stretches of six (its window and the one it reads), a page of the newest, and
+    // the page that ends what it forgot.
     assert_eq!(kept(&spec, 2, 1000, 0, 0), Some(2 + 3 * 6));
     assert_eq!(
         kv_bound(&spec, 2, 1000, 0, 0),
-        Some(20usize.div_ceil(4) + 1)
+        Some(20usize.div_ceil(4) + 2)
     );
     // Told an element of two: a stretch more, of its two and as much as a stretch may be besides.
     assert_eq!(kept(&spec, 2, 1000, 1, 2), Some(2 + 4 * 6 + 2));
@@ -263,5 +266,5 @@ fn a_node_that_rests_has_its_whole_prompt_again() {
         node.num_computed_tokens, 2,
         "its prompt's last position is computed again, and nothing is said of it"
     );
-    assert!(r.kept.is_empty() && !r.moved);
+    assert!(r.kept.is_empty() && r.forgot == 0 && node.base == 0);
 }

@@ -304,9 +304,10 @@ pub(crate) struct Step {
     pub cut: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
-    /// Stretches of context forgotten since the node's last step, (from, len) each, in order: the KV of the
-    /// positions after each moves down by its length before the step computes (`Manifest.sliding_elements`).
-    pub forget: Vec<(u64, u64)>,
+    /// The positions the node has forgotten, (from, len), or (0, 0): their keys are in its pages, and no query
+    /// of the step sees them; a query sees the keys before `from` as from `len` positions sooner
+    /// (`Manifest.sliding_elements`).
+    pub forgot: (u64, u64),
     pub denoise_step: u32,
     pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
@@ -353,7 +354,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         last: false,
         cut: false,
         decode_steps: 0,
-        forget: Vec::new(),
+        forgot: (0, 0),
         denoise_step: 0,
         num_inference_steps: 0,
         cond: None,
@@ -372,14 +373,14 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             warmup,
             emit,
             decode_steps,
-            forget,
+            forgot,
             beside,
             context,
             last,
             cut,
             cond,
         } => {
-            step.forget = forget.clone();
+            step.forgot = *forgot;
             if *beside {
                 let first = tokens.iter().position(|&t| t < 0).unwrap_or(0) as u64;
                 step.beside = vec![(start + first, embeds.len() as u64, py.None())];

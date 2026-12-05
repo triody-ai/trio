@@ -122,26 +122,6 @@ def inv_freq(cfg: LlamaConfig, device: torch.device | None = None) -> torch.Tens
     return f
 
 
-def turned(keys: torch.Tensor, old: torch.Tensor, new: torch.Tensor, inv: torch.Tensor) -> torch.Tensor:
-    """Keys [n, ..., head_dim] turned by RoPE at positions `old` [n], turned at `new` instead: back by the
-    angles of `old` and on by those of `new`, each angle in float32 and its cos and sin in the keys' dtype."""
-
-    def cos_sin(pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        a = torch.einsum("i,j->ij", pos.to(torch.float32), inv)
-        shape = (len(pos),) + (1,) * (keys.dim() - 2) + (-1,)
-        cos, sin = (torch.cat([f, f], dim=-1).to(keys.dtype).view(shape) for f in (a.cos(), a.sin()))
-        return cos, sin
-
-    def half(x: torch.Tensor) -> torch.Tensor:
-        x1, x2 = x.chunk(2, dim=-1)
-        return torch.cat((-x2, x1), dim=-1)
-
-    cos, sin = cos_sin(old)
-    base = cos * keys - sin * half(keys)
-    cos, sin = cos_sin(new)
-    return cos * base + sin * half(base)
-
-
 class Llama(Stepper):
     #: Checkpoint name of the output projection.
     head = "lm_head.weight"
@@ -306,6 +286,7 @@ class Llama(Stepper):
         t = torch.arange(c.max_position, dtype=torch.float32)[:, None] * inv_freq(c)[None, :]
         self.cos = t.cos().to(b.device)
         self.sin = t.sin().to(b.device)
+        self.inv = inv_freq(c).double().to(b.device)
         self.scale = c.head_dim**-0.5
 
         self.rms_norm = select("rms_norm", b.device)
@@ -353,38 +334,17 @@ class Llama(Stepper):
         """What the decode graphs capture; subclasses that need more than logits widen it."""
         return self.forward(batch)
 
-    @torch.inference_mode()
-    def forget(self, steps: list) -> None:
-        """Each row's stretches of context forgotten (`step.forget`, `Manifest.sliding_elements`), out of its KV:
-        what came after each moves down by its length, its keys turned back by as many positions, and its values
-        as they were.  The keys are turned in their own dtype, an operation at a time, from angles in float32,
-        which is how Realtime-Venus's own loop turns them (`drop_tokens_from_cache`): a call kept to a window
-        says what that loop would only if its keys are rounded where that loop's are."""
-        for r in steps:
-            end = r.start + sum(n for _, n in r.forget)
-            for start, n in r.forget:
-                self._move(r, start + n, end, n)
-                end -= n
-
-    def _move(self, r, lo: int, hi: int, by: int) -> None:
-        """Positions [lo, hi) of row `r`'s KV, `by` positions down."""
-        if hi <= lo:
-            return
-        device = self.kv.device
-        src = torch.arange(lo, hi, device=device)
-        table = torch.tensor(r.pages, device=device)
-
-        def at(pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            page = table[(pos - r.base) // self.tpp]
-            return page // self.ppc, page % self.ppc, (pos - r.base) % self.tpp
-
-        kv = self.kv[at(src)[0], at(src)[1], :, :, at(src)[2]]  # [n, layers, 2, kv_heads, head_dim]
-        kv[:, :, 0] = turned(kv[:, :, 0], src, src - by, inv_freq(self.cfg, device))
-        self.kv[at(src - by)[0], at(src - by)[1], :, :, at(src - by)[2]] = kv
-
     def rotary(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """cos and sin [T, head_dim/2] of the tokens at `positions` [T]."""
-        return self.cos[positions], self.sin[positions]
+        """cos and sin [T, head_dim/2] of the tokens at `positions` [T]: the table's, as transformers makes it, as
+        far as the checkpoint's positions go; past them, of the angles in float64 less whole turns, so that a
+        call whose positions run on for hours is turned as exactly as at its first (an angle of float32 there
+        would be off by a tenth of a turn).  Relative positions are what a model is held to: none is past the
+        checkpoint's."""
+        n = self.cos.shape[0]
+        inside = (positions < n)[:, None]
+        at = positions.clamp(max=n - 1)
+        a = torch.remainder(positions.double()[:, None] * self.inv, 2 * math.pi).float()
+        return torch.where(inside, self.cos[at], a.cos()), torch.where(inside, self.sin[at], a.sin())
 
     def forward(self, batch: ArBatch, hidden: bool = False, embeds: torch.Tensor | None = None):
         """Logits [S, vocab] for the sampling rows; with `hidden`, also the normed residual of every position.
@@ -410,6 +370,9 @@ class Llama(Stepper):
         if self.trace is not None:
             self.trace.append(x.clone())
         cos, sin = self.rotary(batch.positions if batch.rope is None else batch.rope)
+        if batch.hole is not None:
+            # A row that forgot positions sees the keys before them from as many positions sooner (`attention`).
+            cos_before, sin_before = self.rotary(batch.before)
         q_dim, kv_dim = c.heads * c.head_dim, c.kv_heads * c.head_dim
         for i in range(c.layers):
             h = self.rms_norm(x, w[f"{i}.ln1"], c.eps)
@@ -421,6 +384,9 @@ class Llama(Stepper):
             if c.qk_norm:
                 q = self.rms_norm(q, w[f"{i}.q_norm"], c.eps)
                 k = self.rms_norm(k, w[f"{i}.k_norm"], c.eps)
+            before = None
+            if batch.hole is not None:
+                before, _ = self.rope(q.clone(), k.clone(), cos_before, sin_before)
             q, k = self.rope(q, k, cos, sin)
             self.write_kv(self.k_cache[i], self.v_cache[i], k, v, batch.slots)
             o = self.attention(
@@ -434,6 +400,9 @@ class Llama(Stepper):
                 self.scale,
                 batch.max_seqlen_q,
                 self.window,
+
+                hole=batch.hole,
+                q_before=before,
             )
             x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)

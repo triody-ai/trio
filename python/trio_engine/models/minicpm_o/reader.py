@@ -47,7 +47,8 @@ class Reader(Stepper):
             return
         scratch = b.arena.core.alloc(b.kv_class, 1)[0]
         max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-        self.graphs = DecodeGraphs(self._decode, b.device, rows, max_pages, lm.tpp, lm.ppc, scratch)
+        holes = self.manifest.sliding_elements > 0  # its calls forget seconds, and read on past them
+        self.graphs = DecodeGraphs(self._decode, b.device, rows, max_pages, lm.tpp, lm.ppc, scratch, holes=holes)
         self.graphs.capture()
         self.prefill = PrefillGraphs(
             self._prompt,
@@ -60,6 +61,7 @@ class Reader(Stepper):
             scratch,
             hidden=lm.cfg.hidden,
             dtype=self.dtype,
+            holes=holes,
         )
         self.prefill.capture()
 

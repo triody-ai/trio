@@ -151,9 +151,11 @@ grows a third as fast; SGLang-Omni lets every call in, and its worst is
 - **A long call forgets its beginning, not who it is.** The backbone
   keeps the last 120 seconds of a call: what it heard and saw of each and
   what it said of it. When it is to read a second more, the oldest goes,
-  and what came after moves down to where it was, so a call of an hour is
-  as few positions as one of two minutes. It keeps its system prompt and
-  its voice. What was said earlier in the call it no longer has.
+  and what came after is read as though it followed the prompt, so a call
+  of an hour holds and reads as much as one of two minutes. Nothing is
+  moved: what is kept stays where it was computed, and the call's queries
+  are turned to see it so. It keeps its system prompt and its voice. What
+  was said earlier in the call it no longer has.
   `--context N` keeps N positions instead, each where it was computed, as
   a server that keeps positions does: what the calls measured above were
   held to.

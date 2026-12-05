@@ -14,7 +14,7 @@ import math
 import numpy as np
 import torch
 
-from .batch import ArBatch, Sampling
+from .batch import ArBatch, Sampling, forgotten
 from .stepper import replaying
 
 #: How much more rows a captured program may run than the batch it is replayed for.  A batch is padded to the
@@ -90,12 +90,14 @@ class DecodeGraphs:
         scratch_page: int,
         pad_page: int | None = None,
         rope_axes: int = 0,
+        holes: bool = False,
     ):
         """`forward` returns a tensor or a tuple of tensors with one row per batch row.
 
         With `pad_page`, rows read pages: each carries the page of its input
         vector, and rows without one get the pad page.  With `rope_axes`,
         a row's RoPE positions are given apart from its slot, one per axis.
+        With `holes`, rows may have forgotten positions (`ArBatch.hole`).
         """
         self.forward = forward
         self.device = device
@@ -115,6 +117,8 @@ class DecodeGraphs:
         self.pad = pad_page
         self.feed = None if pad_page is None else torch.full((n,), pad_page, dtype=torch.int64, device=device)
         self.rope = None if not rope_axes else torch.zeros((rope_axes, n), dtype=torch.int64, device=device)
+        self.hole = torch.zeros((n, 2), dtype=torch.int32, device=device) if holes else None
+        self.before = torch.zeros(n, dtype=torch.int64, device=device) if holes else None
         # (graph, its outputs, its batch): the batch's index tensors must outlive the capture.
         self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], ArBatch]] = {}
         self.tuple = False
@@ -136,6 +140,8 @@ class DecodeGraphs:
             max_seqlen_k=1,
             feed=None if self.feed is None else self.feed[:n],
             rope=None if self.rope is None else self.rope[:, :n],
+            hole=None if self.hole is None else self.hole[:n],
+            before=None if self.before is None else self.before[:n],
         )
 
     @torch.inference_mode()
@@ -186,10 +192,15 @@ class DecodeGraphs:
         pos, lens, slots = dev(pos), dev(lens), dev(slots)
         self.input_ids[:n].copy_(torch.from_numpy(ids), non_blocking=True)
         self.block_tables[:n].copy_(torch.from_numpy(tables), non_blocking=True)
+        if self.hole is not None:
+            self.hole[:n].copy_(torch.from_numpy(forgotten(steps, n)), non_blocking=True)
+            gone = dev(np.array([r.forgot[1] for r in steps] + [0] * (n - B), dtype=np.int64))
         g, outs, _ = self.graphs[n]
         made = []
         for j in range(k):
             self.positions[:n].copy_(pos[j])
+            if self.hole is not None:
+                torch.sub(pos[j], gone, out=self.before[:n])
             self.seq_lens[:n].copy_(lens[j])
             self.slots[:n].copy_(slots[j])
             if j:
@@ -231,6 +242,10 @@ class DecodeGraphs:
                 [r.embeds[0] if r.embeds else self.pad for r in steps] + [self.pad] * (n - B), dtype=np.int64
             )
             self.feed[:n].copy_(torch.from_numpy(feed), non_blocking=True)
+        if self.hole is not None:
+            gone = np.array([r.forgot[1] for r in steps] + [0] * (n - B), dtype=np.int64)
+            self.hole[:n].copy_(torch.from_numpy(forgotten(steps, n)), non_blocking=True)
+            self.before[:n].copy_(torch.from_numpy(pos - gone), non_blocking=True)
         if self.rope is not None:
             axes = np.broadcast_to(pos, (self.rope.shape[0], n)).copy()
             if rope is not None:
@@ -267,9 +282,11 @@ class PrefillGraphs:
         scratch_page: int,
         hidden: int = 0,
         dtype: torch.dtype | None = None,
+        holes: bool = False,
     ):
         """`forward(batch, embeds)` returns a tensor or a tuple of tensors with one row per sampling row
-        (batch.logits_idx); with `hidden`, `run` takes the batch's input vectors [T, hidden] as `embeds`."""
+        (batch.logits_idx); with `hidden`, `run` takes the batch's input vectors [T, hidden] as `embeds`.  With
+        `holes`, rows may have forgotten positions (`ArBatch.hole`)."""
         self.forward = forward
         self.device = device
         # The padding's row holds up to a bucket of positions: a bucket fits the context's pages.
@@ -288,6 +305,8 @@ class PrefillGraphs:
         self.block_tables = torch.full((R, max_pages), scratch_page, dtype=torch.int32, device=device)
         self.logits_idx = torch.zeros(max_batch_size, dtype=torch.int64, device=device)
         self.embeds = torch.zeros(T, hidden, dtype=dtype, device=device) if hidden else None
+        self.hole = torch.zeros((R, 2), dtype=torch.int32, device=device) if holes else None
+        self.before = torch.zeros(T, dtype=torch.int64, device=device) if holes else None
         self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], ArBatch]] = {}
         self.tuple = False
 
@@ -304,6 +323,8 @@ class PrefillGraphs:
             sampling=Sampling([], empty, empty, empty, empty, [], [], True, False, 0, False),
             max_seqlen_q=n,
             max_seqlen_k=n,
+            hole=self.hole,
+            before=None if self.before is None else self.before[:n],
         )
 
     @torch.inference_mode()
@@ -371,6 +392,12 @@ class PrefillGraphs:
             (self.logits_idx, logits_idx),
         ):
             dst[: len(src)].copy_(torch.from_numpy(src), non_blocking=True)
+        if self.hole is not None:
+            before = pos.copy()
+            for i, r in enumerate(steps):
+                before[cu[i] : cu[i + 1]] -= r.forgot[1]
+            self.hole.copy_(torch.from_numpy(forgotten(steps, R)), non_blocking=True)
+            self.before[:n].copy_(torch.from_numpy(before), non_blocking=True)
         if embeds is not None:
             self.embeds[:T].copy_(embeds)
         g, outs, _ = self.graphs[n]
