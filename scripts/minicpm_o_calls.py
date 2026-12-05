@@ -99,6 +99,9 @@ class Heard(Stepper):
             emit_beside=told,
         )
 
+    def fork(self, session: int, source: int) -> None:
+        """A branch hears as its call does: this ear keeps nothing of a call to begin it from."""
+
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class
         self.pages = b.arena.pages(b.emit_class, (self.hidden,), self.dtype)
