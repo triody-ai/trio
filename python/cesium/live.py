@@ -1,7 +1,8 @@
 """Videos played as they are made: Self-Forcing behind OpenAI's Videos API, and a prompt that steers one.
 
-    POST   /v1/videos               a video: prompt, seconds, seed (and size, if said, the model's: 832x480).  It
-                                    starts playing as soon as its first block is made.
+    POST   /v1/videos               a video: prompt, seconds, seed (and size, if said, the server's: 832x480 unless
+                                    `cesium serve --size` says another).  It starts playing as soon as its first
+                                    block is made.
     GET    /v1/videos/{id}          the video: its status and progress, a block at a time.
     GET    /v1/videos/{id}/content  its mp4 as it plays: fragmented, a frame a fragment, that plays from its first
                                     bytes on.
@@ -102,7 +103,7 @@ class Live:
         first block is due.  Refused, if the door does not let it in."""
         H, W = self.decoder.height, self.decoder.width
         if size and size.lower() != f"{W}x{H}":
-            raise ValueError(f"this model makes {W}x{H}")
+            raise ValueError(f"this server makes {W}x{H}")
         seconds = 5.0 if seconds is None else seconds
         if seconds <= 0:
             raise ValueError("a video is longer than no time")
@@ -226,7 +227,11 @@ def serving(a) -> Iterator[tuple]:
     """Self-Forcing as `cesium serve` serves it: (the app, its engine).  A video starts playing a block's period
     after its first block would be made on an idle engine: a round of every other video's steps may be under way
     when it comes, and the door holds a round to a period."""
-    with engine(a) as (e, (_, _, decoder)):
+    shape = {}
+    if getattr(a, "size", None):
+        width, height = (int(n) for n in a.size.lower().split("x"))
+        shape = {"width": width, "height": height}
+    with engine(a, **shape) as (e, (_, _, decoder)):
         words = sf.Prompts(sf.BASE)
         _, rate = sf.playing(0.0, decoder.temporal)
         live = Live(e, words, decoder, first_block(e, words, decoder) + 1 / rate)

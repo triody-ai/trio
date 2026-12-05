@@ -72,6 +72,9 @@ class Wan:
             raise ValueError(f"{base} is not a text-to-video Wan2.1 this generator knows")
         if c["in_channels"] != c["out_channels"] or c["patch_size"][0] != 1:
             raise ValueError(f"{base} is not a Wan2.1 whose patch is a frame and whose flow is its latent's shape")
+        step = (spatial * c["patch_size"][1], spatial * c["patch_size"][2])
+        if height % step[0] or width % step[1]:
+            raise ValueError(f"a frame is a whole number of patches: {width}x{height} is not, in {step[1]}x{step[0]}")
         return cls(
             dim=c["num_attention_heads"] * c["attention_head_dim"],
             ffn=c["ffn_dim"],

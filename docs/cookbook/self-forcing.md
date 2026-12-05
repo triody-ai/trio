@@ -88,7 +88,7 @@ leaves unsaid:
 | Field | |
 |---|---|
 | `seconds` | As long as asked. The model was trained on five, and holds its window of seven blocks after that. |
-| `size` | The model's own, 832×480. |
+| `size` | The server's (`cesium serve --size`), 832×480 by default. |
 | `seed` | The noise of every block is a function of the seed, the block and the step, so a seed makes one video, alone or beside others. |
 
 ## How it was checked
@@ -124,4 +124,7 @@ own past does.
   made.
 - **Prompts given faster than blocks are made are each encoded**, in
   turn, and each steers a block: the encoder does not skip to the newest.
-- **One size**: 832×480 at 16 fps, what the model was distilled at.
+- **One size a server**, `cesium serve --size WIDTHxHEIGHT` (832×480 by
+  default, what the model was distilled at; any frame of whole 16-pixel
+  patches), always at the model's 16 fps. Only 832×480 is checked against
+  the vendor's loop.
