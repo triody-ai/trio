@@ -192,16 +192,18 @@ start() {
         setsid singularity exec -e --nv \
             --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
             --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs \
-            --env PYTHONPATH=$RV_SRC:$S/venvs/vendor-extra \
-            "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
+            "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA)
                 cd $RV_SRC
+                # The vendor's servers in the vendor's environment, the image's torch and the flash-attn built for
+                # it; the door, which only relays, in trio's.
                 for v in ${ports[*]}; do
-                    python -m demos.model.server --model-path $VENUS/Realtime-Venus-Omni --model-type omni --port \$v &
+                    PYTHONPATH=$RV_SRC:$S/venvs/vendor-extra $S/venvs/minicpmo/bin/python -m demos.model.server \\
+                        --model-path $VENUS/Realtime-Venus-Omni --model-type omni --port \$v &
                 done
                 for v in ${ports[*]}; do
                     until curl -sf http://127.0.0.1:\$v/healthz > /dev/null; do sleep 5; done
                 done
-                exec python $SNAP/scripts/realtime_venus_vendor_line.py --port $p ${ports[*]/#/--vendor }" > "$LOGF" 2>&1 &
+                exec $S/venvs/cesium/bin/python $SNAP/scripts/realtime_venus_vendor_line.py --port $p ${ports[*]/#/--vendor }" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
     sglang-omni@half|sglang-omni@venus)
         local weights=$MINICPM
@@ -226,6 +228,9 @@ start() {
     *) say "no system $1@$2"; return 1 ;;
     esac
     URL=ws://127.0.0.1:$p$WAY HTTP=http://127.0.0.1:$p
+
+    echo $PID > "$SERVING"
+    URL=ws://127.0.0.1:$p/v1/realtime HTTP=http://127.0.0.1:$p
     for _ in $(seq 1 360); do
         # shellcheck disable=SC2254  # UP is a pattern: what the server answers once it is up
         case $(curl -s -o /dev/null -w '%{http_code}' "$READY" 2> /dev/null) in $UP) say "$1@$2: up on $p"; return 0 ;; esac
@@ -236,16 +241,29 @@ start() {
     stop
     return 1
 }
-stop() {  # the server's own process group, and nobody else's
+quit() {  # a server's own process group, and nobody else's
     # The server first, which singularity hands the signal to: the group holds the mount of the image it runs
     # from too, and a server still ending (its atexit reads the image) when that went died of a bus error.
-    kill -TERM $PID 2> /dev/null
-    for _ in $(seq 1 30); do kill -0 $PID 2> /dev/null || break; sleep 2; done
-    kill -TERM -- -$PID 2> /dev/null
+    kill -TERM $1 2> /dev/null
+    for _ in $(seq 1 30); do kill -0 $1 2> /dev/null || break; sleep 2; done
+    kill -TERM -- -$1 2> /dev/null
     sleep 2
-    kill -KILL -- -$PID 2> /dev/null
+    kill -KILL -- -$1 2> /dev/null
+}
+stop() {
+    quit $PID
+    : > "$SERVING"
     sleep 20  # its ports and its memory back
 }
+# A server is a session of its own, which what ends this script (a cancel, the walltime) does not reach: a keeper,
+# a session of its own too, ends the one serving, if one is, once the script is gone.
+SERVING=$S/tmp/serving-$JOB
+: > "$SERVING"
+export -f quit
+setsid bash -c "while kill -0 $$ 2> /dev/null; do sleep 5; done
+    serving=\$(cat $SERVING 2> /dev/null)
+    [ -n \"\$serving\" ] && quit \$serving
+    rm -f $SERVING" < /dev/null > /dev/null 2>&1 &
 
 table() {  # load seed: the table every system of the line is driven by, made once, named by all it is made of
     local t
