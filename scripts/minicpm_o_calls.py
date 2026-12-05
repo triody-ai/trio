@@ -174,6 +174,16 @@ class Omni(mo.Omni):
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
         self.given: dict[int, int] = {}
+        self.held: dict[int, dict[int, tuple[int, int]]] = {}
+
+    def step(self, steps):
+        # What each call holds of the backbone's KV, minute by minute: the most positions and pages a step had.
+        minute = int(time.monotonic() // 60)
+        for r in steps:
+            held = self.held.setdefault(r.session, {})
+            was = held.get(minute, (0, 0))
+            held[minute] = (max(was[0], r.start + len(r.tokens)), max(was[1], len(r.pages)))
+        return super().step(steps)
 
     def _said(self, r, *args):
         said, closes = super()._said(r, *args)
@@ -636,6 +646,8 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
                 "codes": len(codes),
                 "spoken_units": sum(spoken for _, _, spoken in units),
                 "decoder_stops": len(stops),
+                # [minute of the call, the most positions, the most pages of KV] it held in it.
+                "held": [[k, *m] for k, (_, m) in enumerate(sorted(omni.held.get(c.session, {}).items()))],
             }
         )
     accepted = [c for c in calls if c.session is not None]
@@ -720,7 +732,7 @@ def run(a) -> None:
     period = like.get("period", a.period)
     a.period = period
     seconds = a.seconds or int(like.get("seconds", len(call["heard"])))
-    assert seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
+    assert a.mic or seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
     questions = like.get("questions") or [(k * period + 1.0, k * period + 1.0) for k in range(int(seconds // period))]
     t0 = time.perf_counter()
     # The server is made for the calls it lets in, not the calls that come: a slot of the ear and a turn of the
@@ -817,7 +829,9 @@ def main() -> None:
             "--voice", type=Path, help="the voice's reference, a wav; the checkpoint's HT_ref_audio.wav unless said"
         )
         s.add_argument(
-            "--context", type=int, default=8192, help="positions of a call the backbone keeps, and the door sets aside"
+            "--context",
+            type=int,
+            help="positions of a call the backbone keeps, and the door sets aside; without, it keeps its seconds",
         )
         s.add_argument("--out", type=Path)
     s.add_argument("--levels", default="8-16-32-64", help="calls at once, level after level: N-N-N")

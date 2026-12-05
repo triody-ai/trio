@@ -39,6 +39,7 @@
 # may be told one, by the vendor's demo loop and then by trio as the line tells them.
 # WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
 # examples/realtime.py: the first half minute of the microphone, and what came back (OUT/reply.wav).
+# CONTEXT: positions of a call the backbone keeps (8192 unless said); CONTEXT= keeps its last 120 seconds.
 # POLICY: how the scheduler sends batches (`Engine.policy`'s release: greedy, fifo); hold unless said.
 # EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most
 # serves them all, and holds for the most what a server keeps a call (the ear's state) whatever the level.
@@ -53,6 +54,9 @@ img=${IMAGE:-/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0
 REVISION=fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 export MODEL=${MODEL:-$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/$REVISION}
 export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT:-8192} WHAT=${WHAT:-vendor-check-calls}
+export OUT=${OUT:-$repo/bench/results/minicpm-o/trio} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
+
+export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT-8192} WHAT=${WHAT:-vendor-check-calls}
 export OUT=${OUT:-$repo/bench/results/minicpm-o/trio} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
 export CALL=${CALL:-$WORK/call.pt} LIKE=${LIKE:-} MIC=${MIC:-} REPO=$repo
 
@@ -111,6 +115,9 @@ case $WHAT in *calls*)
     [ -n "$EACH" ] && runs=${LEVELS//-/ }
     for levels in $runs; do
         python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" --context "$CONTEXT" \
+            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
+
+        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} \
             ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
             | grep --line-buffered -v "Warning\|warn("
     done ;;
