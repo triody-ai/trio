@@ -183,7 +183,7 @@ class Omni(mo.Omni):
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self.units: dict[int, int] = {}
+        self.whole: dict[int, int] = {}
         self.given: dict[int, list[int]] = {}
         self.held: dict[int, dict[int, tuple[int, int]]] = {}
 
@@ -198,8 +198,8 @@ class Omni(mo.Omni):
 
     def _said(self, r, *args):
         said, closes = super()._said(r, *args)
-        k = self.units.get(r.session, 0)
-        self.units[r.session] = k + 1
+        k = self.whole.get(r.session, 0)
+        self.whole[r.session] = k + 1
         if said:
             self.given.setdefault(r.session, []).append(k)
         return said, closes
@@ -735,14 +735,22 @@ def level(
     expected = seconds * len(accepted)
     late = expected - len(lags) + sum(lag > UNIT for lag in lags)
     said = words(a, omni, [x for _, x in tokens_of(accepted[0].events, "omni.text")]) if accepted else ""
+    dated = lambda v: sum(v["lateness"]["counts"])  # noqa: E731  positions the scheduler had a time for
     streams = {
-        s: {k: v[k] - before["streams"].get(s, {}).get(k, 0) for k in ("positions", "late")}
+        s: {
+            "positions": v["positions"] - before["streams"].get(s, {}).get("positions", 0),
+            "dated": dated(v) - (dated(before["streams"][s]) if s in before["streams"] else 0),
+            "late": v["late"] - before["streams"].get(s, {}).get("late", 0),
+        }
         for s, v in after["streams"].items()
     }
-    # A unit a second late had a position the scheduler handed over after its time: where the scheduler says none
-    # was, a unit read as late was misread here, and the reading is not one to keep.
-    agree = late == 0 or any(v["late"] for v in streams.values())
-    if not agree:
+    # A unit a second late had a position handed over after its time, if the scheduler gave its positions a time:
+    # MiniCPM-o's answer has no clock of its own (it is due when the microphone it was made of is), and then the
+    # scheduler counts nothing late, and there is nothing here to hold the reading to.
+    agree = (
+        None if not any(v["dated"] for v in streams.values()) else late == 0 or any(v["late"] for v in streams.values())
+    )
+    if agree is False:
         print(f"{late} units read as late, where the scheduler handed every position on time", flush=True)
     return {
         "engine": "trio",
@@ -771,6 +779,7 @@ def level(
             "answered": len(lags),
             "late": late,
             "late_fraction": late / max(1, expected),
+            "scheduler_dated": sum(v["dated"] for v in streams.values()),
             "scheduler_late": sum(v["late"] for v in streams.values()),
             "agree": agree,
         },
