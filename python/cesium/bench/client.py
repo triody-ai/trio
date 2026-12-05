@@ -39,6 +39,8 @@ class Run:
 
 
 def _body(w: Workload, model: str, s: Session) -> tuple[str, dict]:
+    if w.endpoint == "videos":
+        return "/v1/videos", {"model": model, "prompt": s.input, **w.request}
     if w.endpoint == "images":
         return "/v1/images/generations", {"model": model, "prompt": s.input, **w.request}
     if w.endpoint == "speech":
@@ -70,13 +72,64 @@ def _deltas(line: str) -> tuple[str, bytes]:
     return content or audio.get("transcript") or "", pcm[44:] if pcm[:4] == b"RIFF" else pcm
 
 
+class Frames:
+    """The frames a fragmented mp4 has brought so far, counted as its bytes come: a frame is played once the
+    fragment that holds it is whole, a moof (which counts its samples) and its mdat.  A server that puts several
+    frames in a fragment is counted as late as its viewer would see them."""
+
+    def __init__(self):
+        self.header = b""  # the next box's, as far as it has come
+        self.box, self.left = b"", 0  # the box being read, and how much of it is still to come
+        self.moof = b""
+        self.samples = 0  # the frames of the fragment whose mdat comes next
+
+    def __call__(self, data: bytes) -> int:
+        done = 0
+        while data:
+            if not self.left:
+                take = data[: 8 - len(self.header)]
+                self.header, data = self.header + take, data[len(take) :]
+                if len(self.header) < 8:
+                    break
+                self.left, self.box = int.from_bytes(self.header[:4], "big") - 8, self.header[4:]
+                self.header, self.moof = b"", b""
+                continue
+            take = data[: self.left]
+            data, self.left = data[len(take) :], self.left - len(take)
+            if self.box == b"moof":
+                self.moof += take
+            if self.left:
+                continue
+            if self.box == b"moof":
+                at = self.moof.find(b"trun")  # its type, flags, then its sample count
+                self.samples = int.from_bytes(self.moof[at + 8 : at + 12], "big") if at >= 0 else 1
+            elif self.box == b"mdat":
+                done, self.samples = done + self.samples, 0
+        return done
+
+
+async def video(client: httpx.AsyncClient, url: str, body: dict, arrived, s: Session, opened: float, run: Run, i: int):
+    """A video asked for, then its mp4 read as it plays: every frame a position of `video` when its fragment is
+    whole."""
+    r = await client.post(url + "/v1/videos", json=body, timeout=600)
+    r.raise_for_status()
+    frames = Frames()
+    async with client.stream("GET", f"{url}/v1/videos/{r.json()['id']}/content", timeout=600) as r:
+        r.raise_for_status()
+        async for piece in r.aiter_bytes():
+            if s.truncate is not None and time.perf_counter() - opened >= s.truncate:
+                run.truncated[i] = time.perf_counter() - opened
+                break
+            arrived("video", frames(piece))
+
+
 async def session(
     client: httpx.AsyncClient, url: str, model: str, w: Workload, i: int, s: Session, t0: float, run: Run
 ) -> None:
     await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
     path, body = _body(w, model, s)
     opened = time.perf_counter()
-    pos = {"text": 0, "audio": 0, "image": 0}
+    pos = {"text": 0, "audio": 0, "image": 0, "video": 0}
     said: list[str] = []
 
     def arrived(stream: str, n: int) -> None:
@@ -85,6 +138,8 @@ async def session(
             pos[stream] += n
 
     try:
+        if w.endpoint == "videos":
+            return await video(client, url, body, arrived, s, opened, run, i)
         async with client.stream("POST", url + path, json=body, timeout=600) as r:
             r.raise_for_status()
             if w.endpoint == "images":  # whole or not at all: one position, due when its clock starts
