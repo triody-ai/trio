@@ -225,9 +225,16 @@ impl Window {
             .unwrap_or(0)
     }
 
-    /// The position of its output that position `pos` of its input goes into.
-    pub(super) fn out_of(&self, out: &Stream, stride: u64, pos: u64) -> u64 {
-        (pos / stride) * self.rate(out, stride)
+    /// The position of its output that position `pos` of its input goes into.  Before its first step, at
+    /// the rate its stepper's steps made in other sessions (`elsewhere`): taken as none, every position
+    /// of its input went to its first output, and was due with it.  A video's second block was then due
+    /// before the frames of its first, made first, and the first frames came a block later.
+    pub(super) fn out_of(&self, out: &Stream, stride: u64, pos: u64, elsewhere: u64) -> u64 {
+        let rate = match self.rate(out, stride) {
+            0 => elsewhere,
+            rate => rate,
+        };
+        (pos / stride) * rate
     }
 
     /// The position of its input that its step making output position `pos` consumes: `out_of` the other

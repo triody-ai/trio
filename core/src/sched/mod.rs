@@ -624,6 +624,9 @@ struct StepperState {
     waited: VecDeque<f64>,
     /// Under `Release::Window`: when the stepper last had a step to take and sent nothing.
     gathering: Option<u64>,
+    /// Output positions its last step made, of whatever session: a window's rate in a session where it has
+    /// made none yet (`Window::out_of`).
+    made: u64,
 }
 
 impl StepperState {
@@ -879,6 +882,7 @@ impl Scheduler {
             busy: false,
             knobs,
             gathering: None,
+            made: 0,
         });
         id
     }

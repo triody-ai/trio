@@ -426,3 +426,73 @@ fn a_block_is_not_held_before_its_guard_is_known() {
         "with no batch yet missed by, the second goes now"
     );
 }
+
+#[test]
+fn of_two_steppers_on_one_worker_the_batch_due_first_goes_first() {
+    // prompt -> gen -> latents -> dec -> frames, a block a second; gen and dec share a worker, gen
+    // registered first.
+    let (mut s, _, latents, _) = setup();
+    let frames = s.arena.class("frames", 64 * 1024);
+    s.register(
+        Manifest {
+            name: "dec".into(),
+            advance: Advance::Window {
+                stride: 1,
+                lookback: 0,
+                first: 0,
+            },
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            emit: Some(frames),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
+    let mut p = Pipeline::default();
+    let given = p.input("prompt");
+    let made = p.add("gen", "gen", Some(given), &["blocks", "latents"], 4);
+    p.outputs = p.add("dec", "dec", Some(made[1]), &["frames"], 4);
+    let clock = |start_ns| {
+        HashMap::from([(
+            p.outputs[0],
+            Clock {
+                start_ns,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        )])
+    };
+    // A video of a block, decoded: what a step of dec makes is seen.
+    open(&mut s, &p, 1, 1, clock(1_000_000_000));
+    s.append(1, 0, &prompt(7), 0).unwrap();
+    block(&mut s, latents);
+    let decoded = s.schedule(0);
+    let StepKind::Window { emit, .. } = &decoded[0].steps[0].kind else {
+        panic!("a step of dec")
+    };
+    let page = Payload::Pages {
+        class: frames,
+        pages: vec![emit[0]],
+    };
+    s.complete(
+        decoded[0].id,
+        vec![StepOutput::elements(vec![(page, 1)])],
+        0.001,
+    )
+    .unwrap();
+    // The next video's first block is due at 10 s, its second a second later, though its own dec has made
+    // nothing yet: its first block's frames are decoded first.
+    open(&mut s, &p, 2, 4, clock(10_000_000_000));
+    s.append(2, 0, &prompt(7), 0).unwrap();
+    block(&mut s, latents);
+    let batches = s.schedule(0);
+    let order: Vec<_> = batches
+        .iter()
+        .map(|b| s.steppers[b.stepper].spec.name.clone())
+        .collect();
+    assert_eq!(order, ["dec", "gen"], "{batches:?}");
+    assert!(batches[0].due_ns < batches[1].due_ns);
+}

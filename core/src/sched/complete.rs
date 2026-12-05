@@ -51,6 +51,9 @@ impl Scheduler {
         ran.seconds.observe(elapsed_s);
         ran.rows.observe(l.steps.len() as f64);
         let emit_class = self.steppers[l.stepper].spec.emit;
+        if let Some(out) = outputs.iter().find(|o| !o.elements.is_empty()) {
+            self.steppers[l.stepper].made = out.elements.iter().map(|&(_, len)| len).sum();
+        }
         for (step, out) in l.steps.into_iter().zip(outputs) {
             let lives = |s: &Session| s.lives[step.node] == step.life;
             if !self.sessions.get(&step.session).is_some_and(lives) {

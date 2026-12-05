@@ -70,9 +70,9 @@ impl Scheduler {
 
     /// Position of reader `m`'s outputs that position `pos` of its input goes into.
     fn out_of(&self, session: &Session, m: usize, pos: u64) -> u64 {
-        let spec = &self.steppers[session.steppers[m]].spec;
+        let stepper = &self.steppers[session.steppers[m]];
         let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
-        session.nodes[m].out_of(spec, main, pos)
+        session.nodes[m].out_of(&stepper.spec, main, pos, stepper.made)
     }
 
     /// Position of node `n`'s input that its step producing output position `pos` consumes.

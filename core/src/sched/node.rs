@@ -296,7 +296,7 @@ impl NodeState {
     /// input is cut back to there.  A window says; any other begins again.
     pub(super) fn made_from(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
         self.window()
-            .map_or(0, |node| node.out_of(main, spec.advance.stride(), pos))
+            .map_or(0, |node| node.out_of(main, spec.advance.stride(), pos, 0))
     }
 
     /// Rolled back: its first output now ends at `head`, and of a window's input what is left was made of
@@ -332,10 +332,10 @@ impl NodeState {
 
     /// The position of the node's outputs (they advance together) that position `pos` of its input goes
     /// into; `main` is its first output.
-    pub(super) fn out_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+    pub(super) fn out_of(&self, spec: &Manifest, main: &Stream, pos: u64, elsewhere: u64) -> u64 {
         match &self.0 {
             Way::Autoregressive(node) => node.out_of(spec, main, pos),
-            Way::Window(node) => node.out_of(main, spec.advance.stride(), pos),
+            Way::Window(node) => node.out_of(main, spec.advance.stride(), pos, elsewhere),
             Way::Denoise(_) => 0,
         }
     }
