@@ -111,13 +111,16 @@ own past does.
 
 ## Limits
 
-- **One video an H200.** A block at a full window is 0.47 s of the
-  generator and 0.29 s of the decoder running beside it, 0.74 s a block for
-  0.75 s of video. Two videos batched are 0.92 s of the generator a block:
-  its attention is FlashAttention-3 near the card's peak, so a batch saves
-  nothing over the two one after the other. The vendor's own loop on the
-  same card makes a block at a full window in 0.52 s and decodes it in
-  0.25 s, one after the other: 0.77 s a block, slower than it plays.
+- **One video an H200.** A block at a full window is 0.46 s of the
+  generator and 0.17 s of the decoder, one after the other on the card:
+  0.63 s a block for 0.75 s of video. Two videos are 0.81 s of the
+  generator and 0.36 s of the decoder a block, 1.17 s: the generator's
+  attention and the decoder's convolutions are bound by the card's
+  arithmetic, so a batch saves little over the videos one after the other,
+  and the decoder run beside the generator on a worker of its own takes
+  from it what it gives (0.64 s and 0.21 s a block, no sooner in all). The
+  vendor's own loop on the same card makes a block at a full window in
+  0.52 s and decodes it in 0.25 s: 0.77 s a block, slower than it plays.
 - **A prompt steers the third block from now.** The generator makes a
   block while the decoder decodes the one before, so it stays up to two
   blocks ahead of what plays, and a block it has made plays as it was

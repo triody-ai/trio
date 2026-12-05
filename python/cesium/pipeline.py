@@ -236,8 +236,8 @@ def self_forcing(encoder: str = "umt5", generator: str = "generator", decoder: s
     # The page the generator is conditioned on stays in the stream until a newer one is there: room for it and
     # the next prompt's.
     text = p.add(encoder, p.input("prompt"), outputs=("text",), buffer=2)
-    # Room for the block being decoded and the next: the decoder's worker is its own, and a block stays in the
-    # stream until it is decoded, so with room for one the generator would wait out every decode.
+    # Room for the block being decoded and the next: a block stays in the stream until it is decoded, so with room
+    # for one a decoder on a worker of its own would hold the generator up for every decode.
     blocks, latents = p.add(generator, text, outputs=("blocks", "latents"), buffer=2)
     p.output(blocks, p.add(decoder, latents, outputs=("frames",)))
     return p

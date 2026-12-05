@@ -81,7 +81,7 @@ class VideoDecoder(Stepper):
         dtype: torch.dtype | None = None,
         name: str = "wan_vae",
         frames_per_call: int | None = None,
-        own_worker: bool = True,
+        own_worker: bool = False,
         **shape,
     ):
         from diffusers import AutoencoderKLWan
@@ -101,9 +101,12 @@ class VideoDecoder(Stepper):
         # Latent frames one call decodes, of all its rows: what a video's block is by default, the activations of
         # which the device has room for beside the generator's.
         self.most = frames_per_call or self.block[1]
-        # A worker of its own: a block decodes while the generator makes the next, where the two one after the
-        # other leave nothing of the 0.75 s a block plays.  Its steps hold their sessions' pages of state; the page
-        # of latents each reads it only reads, and one freed under a step (an abort) is read for a video gone.
+        # On the generator's worker by default: both are bound by the device's arithmetic, so beside the
+        # generator a block decodes no sooner in all (what each takes on the one device adds up) and a block's
+        # frames come later, the decode stretched over the next block's generation; one after the other, what the
+        # door counts of a worker is what the device takes.  A worker of its own (`own_worker`) is for a decoder
+        # on a device of its own.  Its steps hold their sessions' pages of state; the page of latents each reads
+        # it only reads, and one freed under a step (an abort) is read for a video gone.
         self.manifest = Manifest(name=name, stride=1, state_pages=(page, n), own_worker=own_worker)
 
     def frames(self, block: int) -> int:
