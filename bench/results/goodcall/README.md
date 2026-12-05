@@ -60,6 +60,12 @@ its worst call dotted, a rule where more than 1 % of calls first fail.
 - SGLang-Omni lets everyone in, and its latency climbs: its worst call is
   5.8 s at 64.
 
+Realtime-Venus, MiniCPM-o trained to hand tasks off, served at 96 slots
+the same way (trio alone: nothing else serves it), its calls asked tasks
+and telling no results: 143, 274, 338, 374, 398 and 421 ms at 1, 32, 48,
+56, 64 and 72 calls, every call let in and whole; C(B) 36 at 300 ms and at
+least 72 from 500 (`../realtime-venus/README.md`).
+
 ## C(B)
 
 `personaplex.svg`, `minicpm-o.svg`; the tables in `personaplex.txt`,

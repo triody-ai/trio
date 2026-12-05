@@ -326,3 +326,36 @@
 15:19:41 [750660.hopper-m-02] kyutai@pytorch load 0 seed 1
 15:32:18 [750660.hopper-m-02]   kyutai pytorch load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 20 ms; caller p99 0.9 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
 15:32:50 [750660.hopper-m-02] done
+
+14:53:02 [750661.hopper-m-02] on hopper-22 (NVIDIA H200), commit da0d4bb, plan trio@realtime-venus96:0-32-48-56-64-72
+14:54:50 [750661.hopper-m-02] trio@realtime-venus96: up on 41765
+14:56:56 [750661.hopper-m-02] caller check: 321 calls, peak 88, median p50 19.9 ms of 20, caller p99 1.3 ms, loop p99 0.74 ms: ok
+14:58:33 [750661.hopper-m-02] trio@realtime-venus96 load 0 seed 1
+15:05:10 [750661.hopper-m-02]   trio realtime-venus96 load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 142 ms; caller p99 0.7 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+15:05:20 [750661.hopper-m-02] trio@realtime-venus96 load 32 seed 1
+15:13:51 [750661.hopper-m-02]   trio realtime-venus96 load 32.0: 189 measured, 189 in, 185 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 280 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.693 500:0.979
+15:14:01 [750661.hopper-m-02] trio@realtime-venus96 load 48 seed 1
+15:22:37 [750661.hopper-m-02]   trio realtime-venus96 load 48.0: 297 measured, 297 in, 290 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 338 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.000 300:0.219 500:0.973
+15:22:47 [750661.hopper-m-02] trio@realtime-venus96 load 56 seed 1
+15:31:24 [750661.hopper-m-02]   trio realtime-venus96 load 56.0: 349 measured, 349 in, 340 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 373 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.000 300:0.097 500:0.951
+15:31:34 [750661.hopper-m-02] trio@realtime-venus96 load 64 seed 1
+15:39:53 [750661.hopper-m-02]   trio realtime-venus96 load 64.0: 397 measured, 397 in, 385 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 405 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.033 500:0.932
+15:40:03 [750661.hopper-m-02] trio@realtime-venus96 load 72 seed 1
+15:48:40 [750661.hopper-m-02]   trio realtime-venus96 load 72.0: 453 measured, 453 in, 446 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 414 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.015 500:0.936
+15:49:12 [750661.hopper-m-02] done
+20:02:06 [750977.hopper-m-02] on hopper-22 (NVIDIA H200), commit deff640, plan trio@realtime-venus96:0-32-48-56-64-72
+20:03:18 [750977.hopper-m-02] trio@realtime-venus96: up on 41767
+20:05:24 [750977.hopper-m-02] caller check: 321 calls, peak 88, median p50 19.9 ms of 20, caller p99 1.3 ms, loop p99 0.75 ms: ok
+20:07:01 [750977.hopper-m-02] trio@realtime-venus96 load 0 seed 1
+20:13:39 [750977.hopper-m-02]   trio realtime-venus96 load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 143 ms; caller p99 0.7 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+20:13:49 [750977.hopper-m-02] trio@realtime-venus96 load 32 seed 1
+20:22:20 [750977.hopper-m-02]   trio realtime-venus96 load 32.0: 189 measured, 189 in, 189 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 275 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.000 300:0.725 500:1.000
+20:22:31 [750977.hopper-m-02] trio@realtime-venus96 load 48 seed 1
+20:31:06 [750977.hopper-m-02]   trio realtime-venus96 load 48.0: 297 measured, 297 in, 297 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 334 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.239 500:0.987
+20:31:17 [750977.hopper-m-02] trio@realtime-venus96 load 56 seed 1
+20:39:53 [750977.hopper-m-02]   trio realtime-venus96 load 56.0: 349 measured, 349 in, 349 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 372 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.000 300:0.115 500:0.971
+20:40:03 [750977.hopper-m-02] trio@realtime-venus96 load 64 seed 1
+20:48:23 [750977.hopper-m-02]   trio realtime-venus96 load 64.0: 397 measured, 397 in, 397 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 395 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.048 500:0.962
+20:48:33 [750977.hopper-m-02] trio@realtime-venus96 load 72 seed 1
+20:57:10 [750977.hopper-m-02]   trio realtime-venus96 load 72.0: 453 measured, 453 in, 453 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 419 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.022 500:0.934
+20:57:42 [750977.hopper-m-02] done
