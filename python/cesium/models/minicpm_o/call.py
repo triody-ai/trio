@@ -146,8 +146,7 @@ class Duplex:
         in order.  This is how scripts/minicpm_o_calls.py reads a unit's answer in process."""
         from collections import deque
 
-        t = self.omni.tokens
-        unit, gave = Unit(), [False]
+        given = _given(self.omni.tokens)
         spoken: deque[int] = deque()
         closed = [0]
 
@@ -156,15 +155,39 @@ class Duplex:
                 return [spoken.popleft()] if spoken else []
             done = []
             for token in data:
-                if token == t.unit:
-                    k, closed[0] = closed[0], closed[0] + 1
-                    (spoken if gave[0] else done).append(k)
-                    unit.begin()
+                if (unit := given(token)) is None:
                     continue
-                over, turn_over = unit.say(token, t)
-                if over:
-                    gave[0] = unit.gives(token, turn_over, t)[0] is not None
+                k, closed[0] = closed[0], closed[0] + 1
+                (spoken if unit[0] else done).append(k)
             return done
+
+        return read
+
+    def turns(self):
+        """A call's reader of where the model stops speaking: given each output as `units` is, whether what it
+        said is all handed over.  A stretch of speech ends at the unit that closes it (`Unit.gives`), and the
+        speech decoder takes a step for every unit given something and for that one, each a piece of sound;
+        when the last is out, so is the stretch: the end a client plays to."""
+        given = _given(self.omni.tokens)
+        owed, talking, closing = 0, False, False
+
+        def read(kind: str, data) -> bool:
+            nonlocal owed, talking, closing
+            if kind == "audio":
+                owed -= 1
+            else:
+                for token in data:
+                    if (unit := given(token)) is None:
+                        continue
+                    gave, closes = unit
+                    # A stretch that closes with nothing said was never begun, and is no step.
+                    owed += gave or (closes and talking)
+                    closing |= closes and (talking or gave)
+                    talking = (talking or gave) and not closes
+            if closing and owed <= 0:
+                owed, closing = 0, False
+                return True
+            return False
 
         return read
 
@@ -241,3 +264,22 @@ def _without(text: str, marks: list[str]) -> str:
     for mark in marks:
         text = text.replace(mark, "")
     return text
+
+
+def _given(t):
+    """What is read of the backbone's text a token at a time: nothing until a `<unit>` closes a unit, and then
+    whether the speech decoder was given any of it, and whether the stretch of speech closes with it, by the
+    rule the backbone gives by (`Unit.gives`); `t` is the backbone's tokens."""
+    unit, gives = Unit(), [(False, False)]
+
+    def read(token: int) -> tuple[bool, bool] | None:
+        if token == t.unit:
+            unit.begin()
+            return gives[0]
+        over, turn_over = unit.say(token, t)
+        if over:
+            kept, closes = unit.gives(token, turn_over, t)
+            gives[0] = (kept is not None, closes)
+        return None
+
+    return read

@@ -93,6 +93,8 @@ from the Hub now has its flow and vocoder's files. A task the model ends
 with the end of its turn, as the checkpoint as often does, is handed off
 as one ended by `</delegate>`, as the vendor's harness takes it; before,
 it was dropped, and so were most of what Realtime-Venus-Omni asked.
+MiniCPM-o says when a stretch of its speech is all sent
+(`response.output_audio.done`), where a client's playing of it ends.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its

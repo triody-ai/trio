@@ -542,6 +542,9 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
     # answered, as SGLang-Omni's `sglang.unit.done` does: what a client times the server by when the model
     # listens and says nothing.  The unit is the server's, counted from the silence `audio_start_ms` put first.
     units = duplex.units() if hasattr(duplex, "units") else None
+    # And when it has stopped speaking, as OpenAI's Realtime API says a response's audio is done: where a client's
+    # playing of a turn ends, when nothing more of it is coming.
+    turns = duplex.turns() if hasattr(duplex, "turns") else None
     try:
         async for e in call:
             if e.kind == "output":
@@ -559,10 +562,12 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
                         await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})
                         )
+                kind = "audio" if e.stream == audio else "text" if e.stream == text else None
                 if units is not None:
-                    kind = "audio" if e.stream == audio else "text" if e.stream == text else None
                     for k in units(kind, e.data) if kind else ():
                         await wire.send_text(json.dumps({"type": "cesium.unit.done", "unit": k}))
+                if turns is not None and kind and turns(kind, e.data):
+                    await wire.send_text(json.dumps({"type": "response.output_audio.done"}))
             elif e.kind == "failed":
                 await wire.send_text(json.dumps(_error("failed", e.reason)))
                 await wire.send_text(json.dumps({"type": "response.done"}))
