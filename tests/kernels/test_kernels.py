@@ -349,6 +349,31 @@ def test_wan_passes_fused_make_what_the_unfused_ones_do():
         assert not pages[0][[1, 3]].any()  # pages no run names are not written
 
 
+@pytest.mark.parametrize("channels", [16, 96, 384])
+def test_wans_vae_norm_fused_makes_what_its_passes_do(channels):
+    """Wan's VAE norm over channels-last frames and its SiLU, written behind a convolution's kept frames: an ulp
+    from the passes, where a sum adds in another order; the kept frames untouched."""
+    from cesium.kernels import vae
+
+    g = torch.Generator(device="cuda").manual_seed(3)
+    b, t, h, w = 2, 1 + channels % 3, 6, 10  # a frame alone too, whose stride is anything
+    x = (3 * torch.randn(b, channels, t, h, w, device="cuda", generator=g)).bfloat16()
+    x = x.contiguous(memory_format=torch.channels_last_3d)
+    gamma = (1 + 0.2 * torch.randn(channels, device="cuda", generator=g)).bfloat16()
+    for silu in (True, False):
+        outs = [
+            torch.zeros(b, channels, 2 + t, h, w, device="cuda", dtype=torch.bfloat16).contiguous(
+                memory_format=torch.channels_last_3d
+            )
+            for _ in range(2)
+        ]
+        vae.normed_channels(x, gamma, channels**0.5, silu, outs[0][:, :, 2:])
+        reference.normed_channels(x, gamma, channels**0.5, silu, outs[1][:, :, 2:])
+        torch.testing.assert_close(outs[0], outs[1], atol=2**-6, rtol=2**-7)
+        assert (outs[0] != outs[1]).float().mean() < 0.02
+        assert not outs[0][:, :, :2].any()
+
+
 @pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])
 def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
     from cesium.kernels import dit

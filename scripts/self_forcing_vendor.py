@@ -61,7 +61,8 @@ def cesium(a) -> None:
     dtype = getattr(torch, a.dtype)
     shape = dict(height=a.height, width=a.width)
     enc = sf.TextEncoder(a.base, dtype)
-    gen, dec = sf.Generator(a.model, a.base, dtype, **shape), sf.VideoDecoder(a.base, dtype, **shape)
+    gen = sf.Generator(a.model, a.base, dtype, **shape)
+    dec = sf.VideoDecoder(a.base, dtype, own_worker=not a.serial, **shape)
     e = Engine(START, a.device, memory(a.memory), chunk_bytes=chunk_for([gen]), overlap=a.overlap)
     for s in (enc, gen, dec):
         e.add(s)
@@ -296,6 +297,7 @@ def main() -> None:
     c.add_argument("--width", type=int, default=832)
     c.add_argument("--timed", action="store_true", help="each step's time, its stream waited on")
     c.add_argument("--overlap", action="store_true", help="the steppers on workers, as a server runs them")
+    c.add_argument("--serial", action="store_true", help="the decoder on the generator's worker, not one beside it")
     c.add_argument("--profile", type=int, default=0, help="each stepper's step of this number, kernel by kernel")
     c.add_argument("--cudnn", action="store_true", help="cuDNN's convolutions benchmarked")
     c.add_argument("--out", type=Path, required=True)

@@ -230,21 +230,27 @@ class Given(Stepper):
         return [(0, [(("pages", self.b.emit_class, [r.emit[0]]), 1)]) for r in steps]
 
 
-def test_frames_are_the_vaes_decode_of_the_whole_video(tmp_path):
-    """Three blocks of two sessions decoded a block a step, each session's causal state its own: the frames are
-    the VAE's of the whole video, 9 the first block and 12 each after."""
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("most", [None, 6])
+def test_frames_are_the_vaes_decode_of_the_whole_video(tmp_path, most, device, monkeypatch):
+    """Three blocks of three sessions decoded a block a step, the third begun as the others play, so that a step
+    decodes first blocks and later ones, in calls of a block's latent frames or of several sessions' together;
+    each session's causal state its own: the frames are the VAE's of the whole video, 9 the first block and 12
+    each after.  On CUDA too, where the norm is a kernel of its own and cuDNN lays out what it makes."""
     _, vae, _ = make(tmp_path)
     torch.manual_seed(1)
     latents = {}
-    e = Engine(START, "cpu", memory=64 * MB)
-    decoder = sf.VideoDecoder(str(tmp_path), dtype=torch.float32, slots=4, height=H, width=W)
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    e = Engine(START, device, memory=64 * MB, overlap=False)
+    decoder = sf.VideoDecoder(str(tmp_path), dtype=torch.float32, height=H, width=W, frames_per_call=most)
     given = Given(latents)
     e.add(Text())
     e.add(given)
     e.add(decoder)
     events = []
     p = pipeline.self_forcing(encoder="text", generator="generator", decoder="wan_vae")
-    for _ in range(2):
+
+    def video():
         session = e.open(
             p,
             {"generator": ("tokens", [0])},
@@ -253,6 +259,12 @@ def test_frames_are_the_vaes_decode_of_the_whole_video(tmp_path):
             on_event=events.append,
         )
         latents[session] = [torch.randn(BLOCK) for _ in range(3)]
+
+    video()
+    video()
+    while not any(ev.kind == "output" and ev.stream == "wan_vae.frames" for ev in events):
+        e.step()
+    video()
     while e.step():
         pass
     mean = torch.tensor(vae.config.latents_mean).view(1, CH, 1, 1, 1)
@@ -270,7 +282,6 @@ def test_frames_are_the_vaes_decode_of_the_whole_video(tmp_path):
         want = (255.0 * (video * 0.5 + 0.5).clamp(0, 1)).to(torch.uint8).permute(1, 2, 3, 0).numpy()
         got = np.concatenate(frames)
         assert np.abs(got.astype(int) - want.astype(int)).max() <= 1
-    assert not decoder.states, "a session's state goes with it"
 
 
 def test_the_encoders_page_is_umt5s_hidden_states(tmp_path):

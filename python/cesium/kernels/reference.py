@@ -272,6 +272,14 @@ def normed_rows(
     out[page.long()] = y.view(len(page), out.shape[1], out.shape[2])
 
 
+@register("normed_channels", always)
+def normed_channels(x: torch.Tensor, gamma: torch.Tensor, scale: float, silu: bool, out: torch.Tensor) -> None:
+    """Wan's VAE norm, into out: x [B, C, ...] normed over its channels in float32 (F.normalize), rounded to x's
+    dtype, times `scale` and gamma [C]; the SiLU of that where `silu`."""
+    y = F.normalize(x.float(), dim=1).to(x.dtype) * scale * gamma.view(-1, *[1] * (x.dim() - 2))
+    out.copy_(F.silu(y) if silu else y)
+
+
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """Rotate-half RoPE of x [S, H, D] over its first 2 r channels by cos and sin [S, r]; the rest pass through."""
     r = cos.shape[-1]

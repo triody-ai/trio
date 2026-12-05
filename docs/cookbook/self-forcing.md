@@ -124,6 +124,4 @@ own past does.
   made.
 - **Prompts given faster than blocks are made are each encoded**, in
   turn, and each steers a block: the encoder does not skip to the newest.
-- **The decoder's causal state is outside the arena**, a slot a video
-  (`--sessions`), and its blocks are decoded a video at a time.
 - **One size**: 832×480 at 16 fps, what the model was distilled at.

@@ -193,7 +193,7 @@ def engine(a, base: str = sf.BASE, **shape) -> Iterator[tuple]:
     encoder = sf.TextEncoder(base, dtype, **text_len)
     generator = sf.Generator(a.model, base, dtype, **shape)
     picture = {k: v for k, v in shape.items() if k in ("height", "width")}
-    decoder = sf.VideoDecoder(base, dtype, **({"slots": sessions} if sessions else {}), **picture)
+    decoder = sf.VideoDecoder(base, dtype, **picture)
     with Engine(
         recipe.find("self-forcing", recipe.card(devices), sessions), devices, memory(a.memory), chunk_for([generator])
     ) as e:

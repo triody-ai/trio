@@ -13,7 +13,7 @@ __all__ = ["always", "cuda", "register", "select"]
 # The order of these is the order of preference: an implementation registers as its module is imported.
 # isort: off
 try:
-    from . import dit, moe, paged, sparse  # noqa: F401  (Triton, registers first)
+    from . import dit, moe, paged, sparse, vae  # noqa: F401  (Triton, registers first)
 except ImportError:
     pass
 from . import flash  # noqa: F401  (FlashAttention-3 on Hopper, before torch's)
