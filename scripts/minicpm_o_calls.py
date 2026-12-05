@@ -778,8 +778,9 @@ def level(
     )
     if agree is False:
         print(f"{late} units read as late, where the scheduler handed every position on time", flush=True)
-    # The door's round set beside the beat as it ran: what it foresaw each stepper's step of all the calls in
-    # would take (the median of its samples) and how much of each second the stepper ran.
+    # The door's round set beside the beat as it ran: what it foresaw each stepper's beat of all the calls in
+    # would take (the median of its samples: a batch of a step each, and `then` batches of a position each
+    # after it) and how much of each second the stepper ran.
     names = engine.core.names()
     span = max(1e-9, hi - lo)
     ran = waits(engine.core)
@@ -791,11 +792,12 @@ def level(
                 "rows": rows,
                 "tokens": tokens,
                 "tokens_ctx": ctx,
-                "foreseen_ms": round(1e3 * statistics.median(f[1][k][4] for f in foreseen), 2),
-                "jitter_ms": round(1e3 * statistics.median(f[1][k][5] for f in foreseen), 2),
+                "then": then,
+                "foreseen_ms": round(1e3 * statistics.median(f[1][k][5] for f in foreseen), 2),
+                "jitter_ms": round(1e3 * statistics.median(f[1][k][6] for f in foreseen), 2),
                 "ran_ms_a_second": round(1e3 * ran.get(names[s], {}).get("running", 0.0), 1),
             }
-            for k, (s, rows, tokens, ctx, _, _) in enumerate(foreseen[-1][1])
+            for k, (s, rows, tokens, ctx, then, _, _) in enumerate(foreseen[-1][1])
         }
         if foreseen
         else {},

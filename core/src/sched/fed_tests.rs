@@ -1870,7 +1870,7 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     let seen: Vec<(StepperId, u64, f64)> = late
         .steppers
         .iter()
-        .map(|&(st, r, t, _)| (st, r.rows, t))
+        .map(|b| (b.stepper, b.once.rows, b.seconds))
         .collect();
     assert_eq!(seen.len(), 2);
     assert!(seen.iter().all(|&(_, rows, _)| rows == 2));
@@ -1881,7 +1881,7 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     // Asked of the call that is open, the door foresees the round as it is: that call's rows, once.
     let now = s.foreseen(1).unwrap();
     assert_eq!(now.beat_ns, 90_000_000);
-    assert!(now.steppers.iter().all(|&(_, r, _, _)| r.rows == 1));
+    assert!(now.steppers.iter().all(|b| b.once.rows == 1 && b.then == 0));
     assert!(s.foreseen(2).is_none());
     // Measured without the door's foresight, it is let in, and is let go of again for what follows.
     s.turn(|k| k.admit_late = true);

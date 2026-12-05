@@ -74,6 +74,8 @@ impl Denoise {
             free(pages, spec, arena);
         }
         Ok(Applied {
+            read: None,
+            said: None,
             consumed_input: None,
             consumed_beside: None,
             finished,

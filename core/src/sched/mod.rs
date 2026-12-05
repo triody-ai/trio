@@ -569,6 +569,10 @@ impl Reading {
 /// reads one as it goes, and whether it is done.
 struct Applied {
     consumed_input: Option<u64>,
+    /// Of a node that takes an element whole and says a piece of it: the positions of the step, where it read
+    /// one, and the positions it has said of the element it read last (`Seen`).
+    read: Option<u64>,
+    said: Option<u64>,
     /// How far a window's step read the stream beside it, if it took anything of it.
     consumed_beside: Option<u64>,
     finished: bool,
@@ -695,6 +699,19 @@ struct StepperState {
     /// Output positions its last step made, of whatever session: a window's rate in a session where it has
     /// made none yet (`Window::out_of`).
     made: u64,
+
+    /// What its nodes that read an element and say a piece of it were seen to do with one (`Seen`).
+    seen: Seen,
+}
+
+/// What the nodes of a stepper that take an element whole and say a piece of it (`per_element` other than 1)
+/// were seen to do with one, the most of each since the stepper came: the positions of the step that read it,
+/// and the positions said of it.  What the door books a beat of such a node at (`Scheduler::foresee`): the
+/// model's to say, as it runs, and no manifest's.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    read: u64,
+    said: u64,
 }
 
 impl StepperState {
@@ -879,13 +896,26 @@ pub struct Scheduler {
     late: Option<Foreseen>,
 }
 
-/// A round as the door foresaw it, for a session it refused for time: the beat it had to fit in, and of
-/// each stepper the session runs through, the rows of the round, what they were predicted to take and the
-/// jitter allowed over that, in seconds.  Why a session was refused, where it was not for want of time.
+/// A round as the door foresaw it, for a session it refused for time: the beat it had to fit in, and what a
+/// beat is of each stepper the session runs through.  Why a session was refused, where it was not for want of
+/// time.
 #[derive(Clone, Debug)]
 pub struct Foreseen {
     pub beat_ns: u64,
-    pub steppers: Vec<(StepperId, Resource, f64, f64)>,
+    pub steppers: Vec<Beat>,
+}
+
+/// A beat of a stepper as the door foresees it: a batch of every step its nodes take once a beat (`once`),
+/// then `then` batches of a position of every node that says a piece of what it read (`each`); and what
+/// those are predicted to take and the jitter allowed over that, in seconds.
+#[derive(Clone, Copy, Debug)]
+pub struct Beat {
+    pub stepper: StepperId,
+    pub once: Resource,
+    pub each: Resource,
+    pub then: u64,
+    pub seconds: f64,
+    pub jitter: f64,
 }
 
 impl Scheduler {
@@ -951,6 +981,8 @@ impl Scheduler {
             knobs,
             gathering: None,
             made: 0,
+
+            seen: Seen::default(),
         });
         id
     }
@@ -1152,12 +1184,7 @@ fn a_step(spec: &Manifest, context: u64) -> Resource {
             tokens: stride,
             ..Default::default()
         },
-        Advance::Autoregressive => Resource {
-            rows: 1,
-            tokens: 1,
-            tokens_ctx: context,
-            state_bytes: spec.state_bytes_per_token * context,
-        },
+        Advance::Autoregressive => positions(spec, 1, context),
         Advance::Denoise { .. } => Resource {
             rows: 1,
             tokens: 1,
@@ -1173,9 +1200,14 @@ fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Box<Reading>>) -> 
         .map_or(tokens.len() - generated as usize, |r| r.prompt)
 }
 
-/// What a step of a node costs once its session is under way: with all the context it will ever keep.
-fn steady(spec: &Manifest, node: &NodeState) -> Resource {
-    a_step(spec, node.kept_context(spec))
+/// A row of `positions` positions of a conversation with `context` positions behind it.
+fn positions(spec: &Manifest, positions: u64, context: u64) -> Resource {
+    Resource {
+        rows: 1,
+        tokens: positions,
+        tokens_ctx: positions * context,
+        state_bytes: spec.state_bytes_per_token * context,
+    }
 }
 
 /// Positions of context a node keeps at most, when its stepper keeps a window of it: the window, or all it

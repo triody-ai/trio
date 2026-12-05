@@ -268,3 +268,50 @@ fn a_node_that_rests_has_its_whole_prompt_again() {
     );
     assert!(r.kept.is_empty() && r.forgot == 0 && node.base == 0);
 }
+
+#[test]
+fn the_door_books_an_element_read_as_a_batch_and_each_position_said_after_it_as_another() {
+    let (mut s, pages, mic, _) = call(2);
+    let clock = Clock {
+        start_ns: 0,
+        rate: 1.0,
+        lead_ns: 0,
+    };
+    s.clock(1, mic, clock).unwrap();
+    let mut script = Script::default();
+    for _ in 0..3 {
+        s.append(1, mic, &[(Payload::Bytes(vec![1; 4]), 4)], 0)
+            .unwrap();
+        script.run(&mut s, pages);
+    }
+    for stepper in [HEAR, LM] {
+        for k in 1..=8u64 {
+            for t in [k, 4 * k] {
+                let r = Resource {
+                    rows: k,
+                    tokens: t,
+                    tokens_ctx: 20 * t,
+                    state_bytes: 0,
+                };
+                s.steppers[stepper].cost.update(r, 0.001 * (k + t) as f64);
+            }
+        }
+    }
+    // An element of four and the token waited on it are read in one step, which says the 7; the 0 is a
+    // step of a position after it.  A beat of the lm is the one, and one of the other.
+    let foreseen = s.foreseen(1).unwrap();
+    let beat = foreseen.steppers.iter().find(|b| b.stepper == LM).unwrap();
+    assert_eq!((beat.once.rows, beat.once.tokens), (1, 5));
+    assert_eq!((beat.each.rows, beat.each.tokens), (1, 1));
+    assert_eq!(beat.then, 1);
+    let state = &s.steppers[LM];
+    let seconds = state.predict(beat.once).unwrap() + state.predict(beat.each).unwrap();
+    assert!((beat.seconds - seconds).abs() < 1e-12);
+    // The encoder steps once a beat, whatever it says.
+    let hear = foreseen
+        .steppers
+        .iter()
+        .find(|b| b.stepper == HEAR)
+        .unwrap();
+    assert_eq!((hear.once.rows, hear.then), (1, 0));
+}

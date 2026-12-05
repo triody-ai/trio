@@ -21,9 +21,9 @@ use crate::sched::{
 };
 use crate::stream::{Clock, Element, Payload};
 
-/// A round the door foresaw (`PyScheduler::late`): the beat, and by stepper its rows, tokens, positions of
-/// context, predicted seconds and jitter.
-type Foresight = (f64, Vec<(usize, u64, u64, u64, f64, f64)>);
+/// A round the door foresaw (`PyScheduler::late`): the beat, and by stepper the rows, tokens and positions of
+/// context of a beat's batch of steps, the batches of a position after it, predicted seconds and jitter.
+type Foresight = (f64, Vec<(usize, u64, u64, u64, u64, f64, f64)>);
 
 /// Knobs, from any object that says what `trio_engine.recipe.Knobs` says, by the same names; each is read here by
 /// its name and nowhere else.  `release` is "hold", "greedy", "fifo" or "window" (with `window_ms`); `guard_ms`
@@ -675,12 +675,23 @@ impl PyScheduler {
     }
 
     /// What the door foresaw of the last session it refused for time: (the beat in seconds, and of each stepper
-    /// the session runs through [(stepper, rows, tokens, tokens_ctx, predicted seconds, jitter seconds)]); None
-    /// if it has refused none for time.
+    /// the session runs through [(stepper, rows, tokens, tokens_ctx, then, predicted seconds, jitter seconds)]:
+    /// the batch of a beat's steps, and how many of a position after it, `Beat`); None if it has refused none
+    /// for time.
     fn late(&self) -> Option<Foresight> {
         self.inner.late().map(|f| {
             let steppers = f.steppers.iter();
-            let steppers = steppers.map(|&(s, r, t, j)| (s, r.rows, r.tokens, r.tokens_ctx, t, j));
+            let steppers = steppers.map(|b| {
+                (
+                    b.stepper,
+                    b.once.rows,
+                    b.once.tokens,
+                    b.once.tokens_ctx,
+                    b.then,
+                    b.seconds,
+                    b.jitter,
+                )
+            });
             (f.beat_ns as f64 / 1e9, steppers.collect())
         })
     }
@@ -690,7 +701,17 @@ impl PyScheduler {
     fn foreseen(&self, id: u64) -> Option<Foresight> {
         self.inner.foreseen(id).map(|f| {
             let steppers = f.steppers.iter();
-            let steppers = steppers.map(|&(s, r, t, j)| (s, r.rows, r.tokens, r.tokens_ctx, t, j));
+            let steppers = steppers.map(|b| {
+                (
+                    b.stepper,
+                    b.once.rows,
+                    b.once.tokens,
+                    b.once.tokens_ctx,
+                    b.then,
+                    b.seconds,
+                    b.jitter,
+                )
+            });
             (f.beat_ns as f64 / 1e9, steppers.collect())
         })
     }

@@ -131,6 +131,13 @@ impl Autoregressive {
             _ => (true, true),
         };
         let through = (self.say(sampled, spec, &mut streams[main])? || silent) && drained;
+        // What it did with an element, if it takes one whole and says a piece of it: before a rest forgets it.
+        let pieces = self.reading.as_ref().filter(|_| spec.per_element != 1);
+        let read = pieces.and(match embeds.is_empty() {
+            true => None,
+            false => Some(chunk.len() as u64),
+        });
+        let said = pieces.map(|r| u64::from(r.said));
         // A node asked for no tokens is over once its whole prompt has run.
         let over = (through && ended)
             || (self.sampling.max_new > 0 && self.generated >= self.sampling.max_new)
@@ -152,6 +159,8 @@ impl Autoregressive {
         self.release(spec, arena);
         Ok(Applied {
             consumed_input,
+            read,
+            said,
             consumed_beside: None,
             finished,
             cut: told,

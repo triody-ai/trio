@@ -119,6 +119,13 @@ H200, the call's whole window each time. What the call attends to is the
 vendor's (token for token in float32), and nearer exact in bfloat16,
 since nothing is turned again.
 
+The door books a beat of a node that reads an element whole and says a
+piece of it (MiniCPM-o's backbone, its speech decoder) as the batches it
+runs: one of every call's step that reads an element, then one of every
+call's position after it for as many positions as the stepper was seen to
+say of one. It booked a beat as one batch of a position a call, and let in
+calls whose seconds took longer than a second.
+
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.

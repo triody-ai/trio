@@ -77,6 +77,8 @@ impl Window {
             }
         }
         Ok(Applied {
+            read: None,
+            said: None,
             consumed_input: Some(*to),
             consumed_beside,
             finished,
