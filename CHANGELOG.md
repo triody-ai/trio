@@ -101,6 +101,11 @@ A node that reads a stream may keep a window of the elements it reads
 is forgotten and what came after moves down, its stepper told to move
 the KV with it (`step.forget`), so its positions stay as few as it keeps.
 The door books it at its window, each element at its longest.
+A MiniCPM-o or Realtime-Venus call keeps its last 120 seconds so, as the
+vendor's loop keeps them, token for token, the keys moved down turned as
+the vendor turns them; a call holds no more however long it runs, and the
+door books 2.3 GB of it. `trio serve --context N` keeps N positions as
+before.
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its

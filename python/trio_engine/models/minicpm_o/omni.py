@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from ...batch import Sampling
 from ...stepper import Binding
 from .. import loader
-from .layout import SAMPLING, UNIT_TOKENS, Tokens, Unit, decide
+from .layout import SAMPLING, UNIT_TOKENS, UNITS, Tokens, Unit, decide
 from .reader import Reader, Trunk, pages
 
 
@@ -35,10 +35,17 @@ class Omni(Reader):
         tokens_per_page: int = 16,
         max_num_batched_tokens: int = 4096,
         max_batch_size: int = 64,
-        context: int = 8192,
+        units: int = UNITS,
+        second: int = 76,
+        context: int | None = None,
     ):
-        """`context`: positions of the call the backbone keeps.  A call that runs past them goes on with its
-        prompt, who it is and the voice it answers in, and the latest positions of `context` the prompt leaves."""
+        """`units`: the seconds of a call the backbone keeps.  A call that runs past them goes on with its prompt,
+        who it is and the voice it answers in, and the units of its last `units` seconds: when it is to read a
+        second more, the oldest unit goes, and those after it move down to where it was (`sliding_elements`), as
+        the vendor's own loop keeps Realtime-Venus's.  What it was told between seconds it keeps on top.
+        `second`: the most positions a second is to it, a frame's and the ear's.  `context`: positions of the
+        call it keeps instead, the latest of them the prompt leaves, each where it was computed
+        (`sliding_window`): what another server that keeps positions is held to."""
         self.path = loader.resolve(model)
         c = loader.config(self.path)
         self.hear = hear
@@ -62,8 +69,12 @@ class Omni(Reader):
             # A unit's text and the vector after it, written with the token that ends them.
             emit=self.speech_hidden * (4 if dtype == torch.float32 else 2),
             emit_extra=UNIT_TOKENS - 2,
-            sliding_window=min(context, self.lm.cfg.max_position),
-            keep_prompt=True,
+            **(
+                {"sliding_window": min(context, self.lm.cfg.max_position), "keep_prompt": True}
+                if context
+                # A unit: `<unit>`, what it read, what it says and `</unit>`.
+                else {"sliding_elements": units, "element_context": 1 + second + UNIT_TOKENS + 1}
+            ),
         )
         #: Where each session is in the unit it is saying, and the vectors of the unit's text so far.
         self.units: dict[int, Unit] = {}
@@ -153,6 +164,7 @@ class Omni(Reader):
     @torch.inference_mode()
     def step(self, steps: list) -> list:
         t = self.tokens
+        self.lm.forget(steps)
         logits, hidden, s = self.forward(steps, self._inputs(steps))
         outs: list = [None] * len(steps)
         for r in steps:

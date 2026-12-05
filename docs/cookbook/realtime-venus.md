@@ -29,6 +29,11 @@ has MiniCPM-o's layout, eye included. Either is served by its folder.
   What a call sets aside is MiniCPM-o's, about 1.7 GB on the backbone's
   8192 positions, and 4 MB more: the room the ear sets aside to read a
   result. Smaller cards were not measured.
+
+  ([bench/results/realtime-venus](https://github.com/justkyriecai/trio/tree/main/bench/results/realtime-venus)).
+  What a call sets aside is MiniCPM-o's, about 2.3 GB, and 4 MB more:
+  the room the ear sets aside to read a result. A result the call is
+  told is kept on top of its two minutes. Smaller cards were not measured.
 - **The `minicpm-o` extra**, as for MiniCPM-o:
 
     ```bash
@@ -188,8 +193,13 @@ this model more than one call a card.
   and calls with the camera on were not measured. In bf16, the
   precision it is served in, its text parts from the vendor's float32 at
   the 42nd token of the call held to it, as a greedy decoder's does.
-- The checkpoint's long-video memory (`memory_adapter`) is not served:
-  a call is held in the backbone's 8192 positions, as MiniCPM-o's is.
+- **Of the checkpoint's long-video memory (`memory_adapter`), the window
+  is served.** A call keeps its last 120 seconds as the vendor's loop
+  keeps them, token for token: the oldest unit goes, a second's or a
+  result's, and every result it was told keeps the window a unit longer.
+  What that loop also keeps, the units it let go (forty minutes of them,
+  some 27 GB a call on the card) to answer a question asked about the
+  past, is not: its demo never asks one.
 - What is said of MiniCPM-o's [limits](minicpm-o.md#limits) holds here:
   a long call forgets its beginning, and a voice is one of the
   checkpoint's.

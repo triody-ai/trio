@@ -96,9 +96,9 @@ class LlamaConfig:
         )
 
 
-def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
+def inv_freq(cfg: LlamaConfig, device: torch.device | None = None) -> torch.Tensor:
     d = cfg.head_dim
-    f = 1.0 / cfg.rope_theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
+    f = 1.0 / cfg.rope_theta ** (torch.arange(0, d, 2, dtype=torch.float32, device=device) / d)
     rs = cfg.rope_scaling or {}
     kind = rs.get("rope_type", rs.get("type", "default"))
     if kind == "llama3":
@@ -120,6 +120,26 @@ def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
         # Qwen3-VL's says "default" with its sections beside it).
         raise NotImplementedError(f"rope scaling {kind}")
     return f
+
+
+def turned(keys: torch.Tensor, old: torch.Tensor, new: torch.Tensor, inv: torch.Tensor) -> torch.Tensor:
+    """Keys [n, ..., head_dim] turned by RoPE at positions `old` [n], turned at `new` instead: back by the
+    angles of `old` and on by those of `new`, each angle in float32 and its cos and sin in the keys' dtype."""
+
+    def cos_sin(pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        a = torch.einsum("i,j->ij", pos.to(torch.float32), inv)
+        shape = (len(pos),) + (1,) * (keys.dim() - 2) + (-1,)
+        cos, sin = (torch.cat([f, f], dim=-1).to(keys.dtype).view(shape) for f in (a.cos(), a.sin()))
+        return cos, sin
+
+    def half(x: torch.Tensor) -> torch.Tensor:
+        x1, x2 = x.chunk(2, dim=-1)
+        return torch.cat((-x2, x1), dim=-1)
+
+    cos, sin = cos_sin(old)
+    base = cos * keys - sin * half(keys)
+    cos, sin = cos_sin(new)
+    return cos * base + sin * half(base)
 
 
 class Llama(Stepper):
@@ -278,6 +298,7 @@ class Llama(Stepper):
             self.w["lm_head"] = self.w["embed"]
 
         kv = b.arena.pages(b.kv_class, (c.layers, 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
+        self.kv = kv
         self.ppc = kv.shape[1]
         self.k_cache = [kv[:, :, i, 0] for i in range(c.layers)]
         self.v_cache = [kv[:, :, i, 1] for i in range(c.layers)]
@@ -331,6 +352,35 @@ class Llama(Stepper):
     def decode_forward(self, batch: ArBatch):
         """What the decode graphs capture; subclasses that need more than logits widen it."""
         return self.forward(batch)
+
+    @torch.inference_mode()
+    def forget(self, steps: list) -> None:
+        """Each row's stretches of context forgotten (`step.forget`, `Manifest.sliding_elements`), out of its KV:
+        what came after each moves down by its length, its keys turned back by as many positions, and its values
+        as they were.  The keys are turned in their own dtype, an operation at a time, from angles in float32,
+        which is how Realtime-Venus's own loop turns them (`drop_tokens_from_cache`): a call kept to a window
+        says what that loop would only if its keys are rounded where that loop's are."""
+        for r in steps:
+            end = r.start + sum(n for _, n in r.forget)
+            for start, n in r.forget:
+                self._move(r, start + n, end, n)
+                end -= n
+
+    def _move(self, r, lo: int, hi: int, by: int) -> None:
+        """Positions [lo, hi) of row `r`'s KV, `by` positions down."""
+        if hi <= lo:
+            return
+        device = self.kv.device
+        src = torch.arange(lo, hi, device=device)
+        table = torch.tensor(r.pages, device=device)
+
+        def at(pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            page = table[(pos - r.base) // self.tpp]
+            return page // self.ppc, page % self.ppc, (pos - r.base) % self.tpp
+
+        kv = self.kv[at(src)[0], at(src)[1], :, :, at(src)[2]]  # [n, layers, 2, kv_heads, head_dim]
+        kv[:, :, 0] = turned(kv[:, :, 0], src, src - by, inv_freq(self.cfg, device))
+        self.kv[at(src - by)[0], at(src - by)[1], :, :, at(src - by)[2]] = kv
 
     def rotary(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """cos and sin [T, head_dim/2] of the tokens at `positions` [T]."""

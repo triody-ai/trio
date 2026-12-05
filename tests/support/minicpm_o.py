@@ -6,6 +6,12 @@ and `.decode` of its `utils.py`, over transformers' own Qwen3 and Llama: what th
 order it computes it, a position at a time.  Where it draws from a distribution the reference takes the largest,
 as the vendor's `decode_mode="greedy"` does for the backbone.
 
+`Reference(window=W)` keeps the backbone's cache as Realtime-Venus's `use_memory` loop does: after the `</unit>` of a
+second, while the seconds it keeps span `W` or more, the oldest unit it keeps (a second's or a result's) is
+dropped, and the keys after it are turned back to where they now are (`utils.drop_tokens_from_cache`,
+`realign_rotary_suffix`, `register_unit_start`/`_end` and `_drop_next_unit` of the checkpoint's `utils.py`;
+`enforce_online_context_window` of its `memory_adapter`).
+
 `Reference(venus=True)` is Realtime-Venus's loop, which is MiniCPM-o's but in three places: text the call is told
 is read before the backbone draws, after a second's audio or as a unit of its own (`streaming_prefill`), what the backbone hands off is
 never spoken, and a unit of nothing but that ends the speech decoder's turn (`streaming_generate`,
@@ -458,9 +464,14 @@ class Reference:
 
     UNIT_TOKENS, RATE = 20, 25
 
-    def __init__(self, llm, tts, emb_text, emb_code, head_code, projector_semantic, venus: bool = False):
+    def __init__(
+        self, llm, tts, emb_text, emb_code, head_code, projector_semantic, venus: bool = False, window: int = 0
+    ):
         self.llm, self.tts = llm, tts
         self.venus = venus
+        #: The backbone's units, (unit, length) each, the system prompt's length before them; the seconds of them
+        #: it keeps; and how many it has dropped.
+        self.window, self.history, self.seconds, self.preserve, self.dropped = window, [], [], 0, 0
         self.handing = False  # `_delegate_tts_skip`
         self.flushed = False  # `_delegate_turn_preflushed`
         #: Turns of speech the speech decoder has ended: a stretch of its stream each; and of them, those a
@@ -511,6 +522,7 @@ class Reference:
             self.feed(voice)
         for token in after:
             self.feed(self.embed(token))
+        self.preserve = self.cache.get_seq_length()  # register_system_prompt
 
     def unit(
         self, heard: torch.Tensor | None, seen: torch.Tensor | None = None, told: list[int] | None = None
@@ -520,6 +532,7 @@ class Reference:
         text read after the second's audio, or alone (`heard` None), as Realtime-Venus's demo reads a result
         (`streaming_prefill(None, None, [text])`, its TEXT mode): the backbone draws after them."""
         # streaming_prefill
+        start = self.cache.get_seq_length()  # register_unit_start
         self.feed(self.embed(UNIT))
         if seen is not None:
             self.feed(self.embed(IMAGE))
@@ -551,6 +564,14 @@ class Reference:
             if j:
                 spoken.append((token, hidden[0]))
         self.feed(self.embed(UNIT_END))
+        self.history.append(self.cache.get_seq_length() - start)  # register_unit_end
+        if self.window and heard is not None:
+            # enforce_online_context_window: the seconds kept, each a second after the one before it.
+            self.seconds.append(len(self.seconds) + self.dropped)
+            while self.seconds[-1] - self.seconds[0] >= self.window:
+                self.drop(self.history.pop(0))  # _drop_next_unit: the oldest unit, whatever it was of
+                self.seconds.pop(0)
+                self.dropped += 1
         ids += [UNIT_END, UNIT]
         if ids[-3] == LISTEN and not spoken:
             # Nothing to speak.  A turn that ended with a first token and no word ends for the decoder too.
@@ -592,6 +613,40 @@ class Reference:
         else:
             self.tts_pos += len(condition) + len(codes)
         return ids, codes, end_of_turn
+
+    def drop(self, length: int) -> None:
+        """`drop_tokens_from_cache`: the `length` positions after the system prompt out of every layer, and the
+        keys after them turned to where they now are (`realign_rotary_suffix`)."""
+        preserve, total = self.preserve, self.cache.get_seq_length()
+        old = torch.arange(preserve + length, total)
+        new = torch.arange(preserve, total - length)
+        for layer in self.cache.layers:
+            k, v = layer.keys, layer.values
+            suffix = k[:, :, preserve + length :]
+            if suffix.numel():
+                suffix = self.realign(suffix, old, new)
+            layer.keys = torch.cat([k[:, :, :preserve], suffix], dim=-2).contiguous()
+            layer.values = torch.cat([v[:, :, :preserve], v[:, :, preserve + length :]], dim=-2).contiguous()
+
+    def realign(self, keys: torch.Tensor, old: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
+        """`realign_rotary_suffix`, with `get_rotary_cos_sin` and `rotate_half`."""
+        c = self.llm.config
+        theta, d = float(getattr(c, "rope_theta", None) or c.rope_parameters["rope_theta"]), keys.shape[-1]
+
+        def cos_sin(positions):
+            inv_freq = 1.0 / (theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d))
+            angles = torch.einsum("i,j->ij", positions.to(torch.float32), inv_freq)
+            cos = torch.cat([torch.cos(angles)] * 2, dim=-1).to(dtype=keys.dtype)[None, None]
+            sin = torch.cat([torch.sin(angles)] * 2, dim=-1).to(dtype=keys.dtype)[None, None]
+            return cos, sin
+
+        def rotate_half(x):
+            return torch.cat((-x[..., d // 2 :], x[..., : d // 2]), dim=-1)
+
+        cos_old, sin_old = cos_sin(old)
+        base = cos_old * keys - sin_old * rotate_half(keys)
+        cos_new, sin_new = cos_sin(new)
+        return cos_new * base + sin_new * rotate_half(base)
 
     def delegated(self, tokens: list[int]) -> tuple[list[int], bool]:
         """Realtime-Venus's `_convert_results_to_tts_input`: which of a unit's tokens are spoken, and whether a

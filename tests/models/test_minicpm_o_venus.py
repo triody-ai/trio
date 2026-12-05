@@ -43,9 +43,10 @@ def reference_voice() -> torch.Tensor:
     return torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
 
 
-def served(path, told: int):
-    """An engine over the checkpoint's ear, backbone and speech decoder; the codes are the output."""
-    omni = mo.Omni(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4, context=4096)
+def served(path, told: int, **kept):
+    """An engine over the checkpoint's ear, backbone and speech decoder; the codes are the output.  `kept`: what
+    the backbone keeps of a call (`Omni`'s `units` or `context`)."""
+    omni = mo.Omni(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4, **kept)
     speech = mo.Speech(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4)
     senses = mo.Sense(str(path), dtype=torch.float32, slots=4, told=told)
     steppers = [senses, omni, speech]
@@ -65,11 +66,11 @@ def told(modules, tokens: list[int]) -> bytes:
     return modules["llm"].model.embed_tokens.weight[tokens].detach().float().contiguous().numpy().tobytes()
 
 
-def run(path, modules, pcm: torch.Tensor, results: dict, told_most: int = mo.UNIT_TOKENS * 4):
+def run(path, modules, pcm: torch.Tensor, results: dict, told_most: int = mo.UNIT_TOKENS * 4, **kept):
     """A call of `pcm` through the engine, a tenth at a time; `results` {(second, tenth): tokens} is what the
     call tells it after that tenth, and the engine runs until it can do no more before the next.  Its events,
     and of each result how much of the backbone's text had come by the tenth after it."""
-    engine, p, omni, speech, senses = served(path, told_most)
+    engine, p, omni, speech, senses = served(path, told_most, **kept)
     events = []
     tokens, cond = omni.prompt(BEFORE, "TEST", AFTER)
     session = engine.open(
@@ -170,6 +171,58 @@ def test_a_result_is_read_at_once_as_the_vendors_demo_reads_it(tmp_path):
     assert said(events, "speech.s3") == [code for _, codes, _ in units for code in codes or []]
     # Each was read, and drawn after, by the time the tenth it came after was all the call had given.
     assert by == read_by
+
+
+@pytest.mark.parametrize("units", [2, 3])
+def test_a_call_longer_than_the_seconds_kept_is_the_vendors_token_for_token(tmp_path, units):
+    """A call that outlasts the seconds the backbone keeps, told results in it: after each second past them the
+    oldest unit kept goes, a second's or a result's, and the units after it are where it was, their keys turned
+    back as the vendor's loop turns them.  A result kept widens what is kept by a unit for good.  What the
+    backbone says and its speech decoder says are the vendor's with its window of seconds (`use_memory`)."""
+    modules = make(tmp_path, eager=2.5, delegating=2.0)
+    seconds = 12
+    pcm = a_voice(seconds, seed=6)
+    results = {(1, 3): [BACKEND, 20, 21, 22, BACKEND_END], (6, 5): [BACKEND, 30, BACKEND_END]}
+    ear = Ear(tmp_path)
+    reference = Reference(**modules, venus=True, window=units)
+    reference.prepare(BEFORE, reference_voice(), AFTER)
+    said_units = []
+    for k in range(seconds):
+        for tenth in range(10):
+            if (k, tenth) in results:
+                said_units.append(reference.unit(None, told=results[k, tenth]))
+        said_units.append(reference.unit(ear.second(pcm[k * 16000 : (k + 1) * 16000] / 32768)))
+    # The window moved past both results' units.
+    assert reference.dropped == seconds - units and len(reference.history) == units + len(results)
+
+    events, _ = run(tmp_path, modules, pcm, results, told_most=5, units=units)
+    assert said(events, "omni.text") == [token for ids, _, _ in said_units for token in ids]
+    assert said(events, "speech.s3") == [code for _, codes, _ in said_units for code in codes or []]
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_keys_moved_down_are_turned_bit_for_bit_as_the_vendors_loop_turns_them(dtype):
+    """The keys after a unit dropped are turned back to where they now are (`llama.turned`), each operation
+    rounded in the keys' dtype as the vendor's `realign_rotary_suffix` rounds it: a call's keys, turned once a
+    second for an hour, are what that loop's would be.  Held to the vendor's own function, from the checkpoint."""
+    import importlib.util
+
+    from huggingface_hub import hf_hub_download
+
+    from trio_engine.models.llama import turned
+
+    path = hf_hub_download("inclusionAI/Realtime-Venus", "Realtime-Venus-Omni/utils.py")
+    spec = importlib.util.spec_from_file_location("venus_utils", path)
+    utils = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(utils)
+    theta, heads, d, n = 1e6, 8, 128, 300
+    keys = torch.randn(heads, n, d, generator=torch.Generator().manual_seed(3)).to(dtype)
+    old, new = torch.arange(9000, 9000 + n), torch.arange(1234, 1234 + n)
+    theirs = utils.realign_rotary_suffix(keys[None], old, new, theta, {})[0]
+    inv = 1.0 / theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
+    mine = turned(keys.transpose(0, 1), old, new, inv).transpose(0, 1)
+    assert torch.equal(mine, theirs)
 
 
 def test_a_task_is_what_is_said_between_its_marks_or_to_the_end_of_its_turn():
