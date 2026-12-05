@@ -2,12 +2,15 @@
 loop (`support.minicpm_o.Reference(venus=True)`), on a tiny random checkpoint with the tokens that frame a task
 and a result: what the backbone says of every second, and what its speech decoder says, token for token."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import minicpm_o as mo
+from cesium.models.minicpm_o.call import Duplex
 from cesium.models.minicpm_o.layout import Tasks, Unit
 from cesium.models.minicpm_o.see import HEADER
 from cesium.recipe import START
@@ -118,6 +121,18 @@ def test_a_call_that_hands_tasks_off_is_the_vendors_token_for_token(tmp_path, ea
     assert sum(ids.count(DELEGATE) for ids in text) > 1
     assert any(DELEGATE in ids and DELEGATE_END not in ids[ids.index(DELEGATE) :] for ids in text)
     assert reference.flushes
+
+    # The line's reader of which seconds are answered reads the same rule: a second the speech decoder was given
+    # nothing of is answered with its text, every other when its sound is handed over, a second or two later.
+    read = Duplex.units(SimpleNamespace(omni=SimpleNamespace(tokens=mo.Tokens.of(tmp_path))))
+    answered, heard = {}, 0
+    spoken = [k for k, (_, codes, _) in enumerate(units) if codes is not None]
+    for k, (ids, _, _) in enumerate(units + [([], None, False)] * 2):
+        answered.update({j: "text" for j in read("text", ids)})
+        while heard < len(spoken) and spoken[heard] <= k - 2:
+            answered.update({j: "audio" for j in read("audio", b"")})
+            heard += 1
+    assert answered == {k: "text" if codes is None else "audio" for k, (_, codes, _) in enumerate(units)}
 
 
 def test_a_result_is_read_after_the_second_it_comes_with(tmp_path):

@@ -70,9 +70,17 @@ def main() -> None:
     model.init_tts = lambda *args, **kw: None  # the waveform's models: the vendor's package, not needed here
     duplex = model.as_duplex()
     print(f"loaded in {time.perf_counter() - t0:.0f}s", flush=True)
+    # How near each greedy draw of the speech decoder was: its two likeliest codes and their probabilities, so
+    # that a code drawn otherwise elsewhere can be told a tie from a difference.
+    nearest: list[tuple[int, float, int, float]] = []
     if a.greedy:
         # The speech decoder draws with this and nothing else; the backbone has a mode of its own.
-        torch.multinomial = lambda scores, num_samples=1, **kw: scores.argmax(dim=-1, keepdim=True)
+        def multinomial(scores, num_samples=1, **kw):
+            p, i = scores.float().topk(2, dim=-1)  # already probabilities
+            nearest.append((int(i[0, 0]), float(p[0, 0]), int(i[0, 1]), float(p[0, 1])))
+            return scores.argmax(dim=-1, keepdim=True)
+
+        torch.multinomial = multinomial
 
     # Everything the backbone is given goes through its decoder's `feed`: a token's embedding, or vectors.
     fed: list = []
@@ -98,9 +106,13 @@ def main() -> None:
     codes: list[list[int]] = []
     generate_chunk = model.tts.generate_chunk
 
+    draws: list[list] = []
+
     def generate_chunk_(*args, **kw):
+        n = len(nearest)
         new, kv = generate_chunk(*args, **kw)
         codes.append(new.reshape(-1).tolist())
+        draws.append(nearest[n:])
         return new, kv
 
     model.tts.generate_chunk = generate_chunk_
@@ -155,6 +167,7 @@ def main() -> None:
             **({"seen": torch.stack(seen), "frames": [str(path) for path in a.frames]} if pictures else {}),
             "units": units,
             "told": told,
+            "draws": draws,
             "seconds_a_unit": sorted(costs)[len(costs) // 2],
         },
         a.out,

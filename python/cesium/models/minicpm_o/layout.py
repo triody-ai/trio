@@ -188,6 +188,31 @@ class Unit:
             self.handing = False
         return kept, True
 
+    def gives(self, token: int, turn_over: bool, t: Tokens) -> tuple[list[int] | None, bool]:
+        """The unit's text is whole, ended by `token`: which of it the speech decoder is given, by index, before
+        the vector that tells it to begin (None: nothing at all), and whether the turn of speech ends with it.
+        Of a unit that only listened it is given nothing; nor of one whose listener wanted no more of it; nor of
+        a task (`spoken`).  A unit that was nothing but a task, in a turn of speech, ends that turn: the decoder
+        is given the vector alone, says what is left of the turn, and stops; and the unit that then ends the
+        model's turn, with no word of its own, has nothing left to close.  The last two are Realtime-Venus's
+        `streaming_generate`.  The backbone (`Omni`) and whoever counts what a call was answered with ask this
+        one rule."""
+        if self.hushed or (token == t.listen and not self.text):
+            self.speaking &= not turn_over
+            return None, turn_over
+        kept, handed = self.spoken(t)
+        if handed and not kept:
+            flush = self.speaking
+            if flush or turn_over:
+                self.flushed = flush and not turn_over
+            self.speaking = False
+            return ([] if flush else None), flush or turn_over
+        if turn_over and self.flushed and all(x in t.special for x in self.text):
+            self.flushed = self.speaking = False
+            return None, True
+        self.flushed, self.speaking = False, not turn_over
+        return kept, turn_over
+
     def say(self, token: int, t: Tokens) -> tuple[bool, bool]:
         """`token` is said next.  Whether it ends the unit's text, and, if it does, whether the turn ends with it:
         the last token of text was `<|turn_eos|>`."""
