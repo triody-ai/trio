@@ -90,6 +90,10 @@ MiniCPM-o says when a stretch of its speech is all sent
 an error that answers an event with an `event_id` carries it back, as
 OpenAI's Realtime API does.
 
+`scripts/realtime_delegate.py` drives a call that hands a task off as a
+client does: a line said, the task taken, the result told, and what the
+model says of it heard and timed.
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats
