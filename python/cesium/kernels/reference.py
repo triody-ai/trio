@@ -242,6 +242,36 @@ def gated_add(x: torch.Tensor, h: torch.Tensor, gate: torch.Tensor, which: torch
     x += (h if alpha == 1.0 else (h.float() * alpha).to(h.dtype)) * gate[which]
 
 
+@register("modulated_layer_norm", always)
+def modulated_layer_norm(
+    x: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor, which: torch.Tensor
+) -> torch.Tensor:
+    """AdaLN over a LayerNorm of no weight (Wan's): layer_norm(x [n, hidden]) * (1 + scale) + shift, row i by row
+    which[i] of shift and scale [K, hidden]."""
+    return F.layer_norm(x, (x.shape[-1],), eps=eps) * (1.0 + scale)[which.long()] + shift[which.long()]
+
+
+@register("normed_rows", always)
+def normed_rows(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float,
+    rot: torch.Tensor | None,
+    out: torch.Tensor,
+    page: torch.Tensor,
+) -> None:
+    """Rows x [n, width] RMS-normed over the whole width in float32, rounded to x's dtype, times weight (Wan's q
+    and k); with `rot` [n, pairs] complex128, each head's channels taken as pairs (2i, 2i + 1) and turned in
+    float64 as complex numbers.  Written to out [pages, tokens, width] (pages at any stride): the rows in runs of
+    `tokens`, run j to page page[j]."""
+    xf = x.float()
+    y = (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)).to(x.dtype) * weight
+    if rot is not None:
+        z = torch.view_as_complex(y.double().unflatten(-1, (-1, rot.shape[-1], 2)))
+        y = torch.view_as_real(z * rot[:, None]).flatten(1).to(x.dtype)
+    out[page.long()] = y.view(len(page), out.shape[1], out.shape[2])
+
+
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """Rotate-half RoPE of x [S, H, D] over its first 2 r channels by cos and sin [S, r]; the rest pass through."""
     r = cos.shape[-1]

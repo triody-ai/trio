@@ -157,12 +157,6 @@ def rotations(cfg: Wan, first: torch.Tensor) -> torch.Tensor:
     return torch.polar(torch.ones_like(angles), angles).flatten(1, 3)[:, :, None]
 
 
-def rotate(x: torch.Tensor, rot: torch.Tensor) -> torch.Tensor:
-    """x [N, tokens, heads, head_dim] turned by `rot`, in float64 as Wan does, back in x's dtype."""
-    z = torch.view_as_complex(x.double().unflatten(-1, (-1, 2)))
-    return torch.view_as_real(z * rot).flatten(-2).to(x.dtype)
-
-
 def layer_norm(x: torch.Tensor, eps: float, weight=None, bias=None) -> torch.Tensor:
     return F.layer_norm(x, (x.shape[-1],), weight, bias, eps)
 
@@ -196,9 +190,12 @@ def shapes(cfg: Wan) -> list[tuple[str, tuple[int, ...]]]:
     for i in range(cfg.layers):
         b = f"blocks.{i}."
         out.append((b + "modulation", (1, 6, d)))
+        # Self-attention's q, k and v are one projection: one GEMM of three times the width.
+        out += [(b + "self_attn.qkv.weight", (3 * d, d)), (b + "self_attn.qkv.bias", (3 * d,))]
+        out += [(b + "self_attn.o.weight", (d, d)), (b + "self_attn.o.bias", (d,))]
+        for p in "qkvo":
+            out += [(f"{b}cross_attn.{p}.weight", (d, d)), (f"{b}cross_attn.{p}.bias", (d,))]
         for attn in ("self_attn", "cross_attn"):
-            for p in "qkvo":
-                out += [(f"{b}{attn}.{p}.weight", (d, d)), (f"{b}{attn}.{p}.bias", (d,))]
             out += [(f"{b}{attn}.norm_q.weight", (d,)), (f"{b}{attn}.norm_k.weight", (d,))]
         out += [
             (b + "norm3.weight", (d,)),
@@ -271,7 +268,11 @@ class Generator(Stepper):
         state = torch.load(checkpoint(self.model), map_location="cpu", weights_only=True, mmap=True)
         state = state.get("generator_ema", state)
         for n, t in self.w.items():
-            t.copy_(state[f"model.{n}"].to(self.dtype))
+            if ".qkv." in n:
+                parts = [state[f"model.{n.replace('.qkv.', f'.{p}.')}"] for p in "qkv"]
+                t.copy_(torch.cat(parts).to(self.dtype))
+            else:
+                t.copy_(state[f"model.{n}"].to(self.dtype))
         del state
         kv = b.arena.pages(b.kv_class, c.kv_shape(), self.dtype)
         # A page id is a place in one run of pages: the arena's chunks are whole pages of this class.
@@ -281,6 +282,9 @@ class Generator(Stepper):
         self.latents = b.arena.pages(b.emit_class, c.block_shape(), self.dtype)
         self.text = None  # the encoder's pages, viewed at the first step: their class is the prompt's
         self.attend = select("prefix_attention", b.device)
+        self.modulated = select("modulated_layer_norm", b.device)
+        self.normed = select("normed_rows", b.device)
+        self.gated = select("gated_add", b.device)
         self.graphs: dict[int, Captured] = {}
         self.programs: list[tuple[tuple[int, int, int], float]] = []
         if b.device.type == "cuda":
@@ -294,10 +298,6 @@ class Generator(Stepper):
                 b.arena.core.free(b.kv_class, [scratch])
 
     # The forward.
-
-    def _modulate(self, x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        """norm(x) * (1 + scale) + shift, a row's shift and scale over all its tokens."""
-        return layer_norm(x, self.cfg.eps) * (1 + scale[:, None]) + shift[:, None]
 
     def text_kv(self, text: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
         """Each layer's keys and values of the prompts' hidden states [N, text_len, text_dim]: a step's, for all
@@ -328,9 +328,9 @@ class Generator(Stepper):
         `page` at every layer and attended to with the row's pages before it.  `head`: whether to make the flow,
         or only the keys and values (the pass at t = 0)."""
         w, c = self.w, self.cfg
-        N, H, D = x.shape[0], c.heads, c.head_dim
+        N, H, D, T, d = x.shape[0], c.heads, c.head_dim, c.block_tokens, c.dim
         h = F.conv3d(x, w["patch_embedding.weight"], w["patch_embedding.bias"], stride=c.patch)
-        h = h.flatten(2).transpose(1, 2)
+        h = h.flatten(2).transpose(1, 2).reshape(N * T, d)  # a row a token, a row's tokens one run
         e = sinusoid(c.freq_dim, torch.full((N,), t, device=x.device)).to(self.dtype)
         e = F.linear(
             F.silu(F.linear(e, w["time_embedding.0.weight"], w["time_embedding.0.bias"])),
@@ -338,36 +338,34 @@ class Generator(Stepper):
             w["time_embedding.2.bias"],
         )
         e0 = F.linear(F.silu(e), w["time_projection.1.weight"], w["time_projection.1.bias"]).unflatten(1, (6, c.dim))
+        which = torch.arange(N, device=x.device, dtype=torch.int32).repeat_interleave(T)  # each token's row
+        rows = torch.arange(N, device=x.device, dtype=torch.int32)
+        rot = rot.reshape(N * T, -1)
+        q = torch.empty(N, T, d, device=x.device, dtype=self.dtype)
         last = c.layers - 1
         for i in range(c.layers):
             b = f"blocks.{i}."
             a = b + "self_attn."
             m = (w[b + "modulation"] + e0).unbind(1)
-            y = self._modulate(h, m[0], m[1])
-            q = rms_norm(F.linear(y, w[a + "q.weight"], w[a + "q.bias"]), w[a + "norm_q.weight"], c.eps)
-            k = rms_norm(F.linear(y, w[a + "k.weight"], w[a + "k.bias"]), w[a + "norm_k.weight"], c.eps)
-            v = F.linear(y, w[a + "v.weight"], w[a + "v.bias"]).unflatten(-1, (H, D))
-            k = rotate(k.unflatten(-1, (H, D)), rot)
-            self.kv[page, i, 0] = k
-            self.kv[page, i, 1] = v
+            qkv = F.linear(self.modulated(h, c.eps, m[0], m[1], which), w[a + "qkv.weight"], w[a + "qkv.bias"])
+            self.normed(qkv[:, d : 2 * d], w[a + "norm_k.weight"], c.eps, rot, self.kv[:, i, 0].flatten(2), page)
+            self.kv[page, i, 1] = qkv[:, 2 * d :].view(N, T, H, D)
             if i == last and not head:
                 return None  # what the blocks after it attend to is written: nothing after this layer is
-            q = rotate(q.unflatten(-1, (H, D)), rot)
-            y = self.attend(q, self.kv[:, i, 0], self.kv[:, i, 1], seq_lens, table).flatten(2)
-            h = h + F.linear(y, w[a + "o.weight"], w[a + "o.bias"]) * m[2][:, None]
+            self.normed(qkv[:, :d], w[a + "norm_q.weight"], c.eps, rot, q, rows)
+            y = self.attend(q.view(N, T, H, D), self.kv[:, i, 0], self.kv[:, i, 1], seq_lens, table)
+            self.gated(h, F.linear(y.reshape(N * T, d), w[a + "o.weight"], w[a + "o.bias"]), m[2], which)
             a = b + "cross_attn."
             y = layer_norm(h, c.eps, w[b + "norm3.weight"], w[b + "norm3.bias"])
-            q = rms_norm(F.linear(y, w[a + "q.weight"], w[a + "q.bias"]), w[a + "norm_q.weight"], c.eps)
+            self.normed(F.linear(y, w[a + "q.weight"], w[a + "q.bias"]), w[a + "norm_q.weight"], c.eps, None, q, rows)
             k, v = text[i]
-            y = F.scaled_dot_product_attention(
-                q.unflatten(-1, (H, D)).transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
-            )
-            h = h + F.linear(y.transpose(1, 2).flatten(2), w[a + "o.weight"], w[a + "o.bias"])
-            y = self._modulate(h, m[3], m[4])
+            y = F.scaled_dot_product_attention(q.view(N, T, H, D).transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
+            h += F.linear(y.transpose(1, 2).reshape(N * T, d), w[a + "o.weight"], w[a + "o.bias"])
+            y = self.modulated(h, c.eps, m[3], m[4], which)
             y = F.gelu(F.linear(y, w[b + "ffn.0.weight"], w[b + "ffn.0.bias"]), approximate="tanh")
-            h = h + F.linear(y, w[b + "ffn.2.weight"], w[b + "ffn.2.bias"]) * m[5][:, None]
+            self.gated(h, F.linear(y, w[b + "ffn.2.weight"], w[b + "ffn.2.bias"]), m[5], which)
         m = (w["head.modulation"] + e[:, None]).unbind(1)
-        y = F.linear(self._modulate(h, m[0], m[1]), w["head.head.weight"], w["head.head.bias"])
+        y = F.linear(self.modulated(h, c.eps, m[0], m[1], which), w["head.head.weight"], w["head.head.bias"])
         _, ph, pw = c.patch
         y = y.view(N, FRAMES_PER_BLOCK, c.height // ph, c.width // pw, ph, pw, c.channels)
         return torch.einsum("nfhwpqc->ncfhpwq", y).reshape(N, *c.block_shape())

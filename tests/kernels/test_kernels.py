@@ -320,6 +320,35 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do():
         assert torch.equal(x, want)
 
 
+def test_wan_passes_fused_make_what_the_unfused_ones_do():
+    """Wan's AdaLN over a LayerNorm of no weight, and its q and k normed over the whole width and turned in
+    float64, written into pages: an ulp from the passes, where a sum adds in another order."""
+    from cesium.kernels import dit
+
+    x, _, mod, which = dit_case()
+    got = dit.modulated_layer_norm(x, 1e-6, mod[:, 0], mod[:, 1], which)
+    want = reference.modulated_layer_norm(x, 1e-6, mod[:, 0], mod[:, 1], which)
+    torch.testing.assert_close(got, want, atol=2**-6, rtol=2**-7)
+    assert (got != want).float().mean() < 0.02
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    runs, tokens, heads, d = 3, 40, 4, 64
+    rows = (2 * torch.randn(runs * tokens, 3 * heads * d, device="cuda", generator=g)).bfloat16()
+    weight = (1 + 0.2 * torch.randn(heads * d, device="cuda", generator=g)).bfloat16()
+    angles = torch.rand(runs * tokens, d // 2, device="cuda", generator=g, dtype=torch.float64) * 100
+    rot = torch.polar(torch.ones_like(angles), angles)
+    page = torch.tensor([4, 0, 2], device="cuda", dtype=torch.int32)
+    for turned in (rot, None):
+        # Pages strided as the arena's KV pages are: a page holds every layer, the rows written one layer's.
+        pages = [torch.zeros(5, 2, tokens, heads * d, device="cuda", dtype=torch.bfloat16)[:, 1] for _ in range(2)]
+        x = rows[:, heads * d : 2 * heads * d]  # a column slice, as of a fused projection
+        dit.normed_rows(x, weight, 1e-6, turned, pages[0], page)
+        reference.normed_rows(x, weight, 1e-6, turned, pages[1], page)
+        torch.testing.assert_close(pages[0], pages[1], atol=2**-6, rtol=2**-7)
+        assert (pages[0] != pages[1]).float().mean() < 0.02
+        assert not pages[0][[1, 3]].any()  # pages no run names are not written
+
+
 @pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])
 def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
     from cesium.kernels import dit
