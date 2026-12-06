@@ -122,6 +122,10 @@ sessions is [`GET /ready`](api.md#ready), a readiness probe. A full
 server is alive and not ready: it is not restarted, it is sent no one,
 and the calls it has go on. A server whose engine has stopped also ends
 its own process, with a status that is not 0 and a line that says why.
+A step that fails fails the sessions it was for, and the server goes on;
+one that leaves the GPU able to run nothing more (an illegal address, a
+failed assertion in a kernel) stops the engine, since every step after
+it would fail.
 
 The server listens only once the model is loaded and warm, which takes
 from seconds to minutes: give a startup probe that long.

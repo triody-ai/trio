@@ -426,6 +426,71 @@ def test_a_failing_stepper_fails_only_its_requests():
     assert len(engine) == 0
 
 
+def test_a_stepper_that_takes_the_device_breaks_the_engine(monkeypatch):
+    """A step that fails and leaves the device able to run nothing more fails every step after it: the engine
+    is broken, and opens nothing, rather than let calls in to fail."""
+    import cesium.engine
+
+    engine = Engine(START, "cpu", memory=8 * MB)
+    engine.add(Counter())
+    engine.add(Broken())
+    monkeypatch.setattr(cesium.engine, "_lost", lambda devices: "cuda:0 can run nothing more: an illegal address")
+    events = []
+    engine.open(
+        pipeline.llm("broken"),
+        {"broken": ("tokens", [1, 2])},
+        {"broken": {"max_new": 2, "eos": []}},
+        on_event=events.append,
+    )
+    with pytest.raises(RuntimeError, match="broken failed, and cuda:0 can run nothing more"):
+        drive(engine)
+    assert engine.broken == "broken failed, and cuda:0 can run nothing more: an illegal address"
+    with pytest.raises(Refused) as refused:
+        engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])})
+    assert refused.value.args == ("broken",) and engine.room() == 0
+
+
+FAULT = """
+import torch
+from cesium import pipeline
+from cesium.engine import Engine
+from cesium.recipe import START
+from cesium.stepper import Manifest, Stepper
+
+class Fault(Stepper):
+    manifest = Manifest(name="fault", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4,
+                        kv_page_bytes=1024, tokens_per_page=4)
+    def bind(self, binding):
+        self.x = torch.zeros(4, device=binding.device)
+    def step(self, steps):
+        self.x[torch.tensor([1 << 40], device=self.x.device)] = 1  # a device-side assertion: the context is gone
+        torch.cuda.synchronize()
+
+engine = Engine(START, "cuda", memory=64 << 20)
+engine.add(Fault())
+engine.open(pipeline.llm("fault"), {"fault": ("tokens", [1, 2])}, {"fault": {"max_new": 2, "eos": []}})
+try:
+    while engine.step():
+        pass
+except RuntimeError:
+    pass
+print(engine.broken)
+"""
+
+
+@pytest.mark.gpu
+def test_a_kernel_that_faults_breaks_the_engine():
+    """A real fault, in a process of its own: what it leaves of the CUDA context is what the engine finds."""
+    import subprocess
+    import sys
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    done = subprocess.run([sys.executable, "-c", FAULT], capture_output=True, text=True, timeout=300)
+    assert done.stdout.startswith("fault failed, and cuda"), done.stdout + done.stderr
+    assert "can run nothing more: AcceleratorError: CUDA error: device-side assert triggered\n" in done.stdout
+
+
 def test_explain_is_readable():
     """A pipeline prints what each node reads and writes; the engine adds how its stepper advances it."""
     assert pipeline.orpheus().explain() == "\n".join(

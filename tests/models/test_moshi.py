@@ -17,7 +17,7 @@ from moshi.models import lm as kyutai
 
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
-from cesium.graph import position_rows
+from cesium.graph import ladder, position_rows
 from cesium.models import moshi as pp
 from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
@@ -413,33 +413,43 @@ def test_mimi_steppers_stream_as_kyutai_does():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not MIMI or not torch.cuda.is_available(), reason="Mimi's weights, on a GPU")
-def test_mimi_graphs_hear_as_kyutai_does_whatever_is_allocated_after_them(monkeypatch):
-    """Mimi's encoder as its graphs, with memory taken after their capture as the steppers bound after it take
-    it, against kyutai's own Mimi frame for frame.  A graph reads the tensors it was captured with: a state the
-    package set anew (the resampler's `first`) left it reading freed bytes, and a call was heard, from its second
-    frame on, as whatever had taken them.  TF32 is off on both sides, where two orders of summation part a code."""
+@pytest.mark.parametrize("live", [1, 24])
+def test_mimi_graphs_hear_as_kyutai_does_whatever_is_allocated_after_them(live, monkeypatch):
+    """Mimi's encoder as its graphs, with the memory freed after their capture given back to the driver and the
+    rest taken as the steppers bound after it take it, against kyutai's own Mimi at the same batch, frame for
+    frame: on the smallest rung, and on the largest, the first captured.  A graph reads the tensors it was
+    captured with: a state the package set anew (the resampler's `first`) left it reading freed bytes, and a
+    call was heard, from its second frame on, as whatever had taken them; where nothing had, the graph faulted
+    (an illegal address, at the first batch of 177 calls on a server of 256 slots).  TF32 is off on both sides,
+    where two orders of summation part a code."""
     from moshi.models import loaders
 
+    # kyutai's Mimi eagerly, as `_Slots` has the package run: its own capture, outside inference mode, fails on
+    # the generator's state when a test before it first captured inside, and leaves the generator capturing.
+    monkeypatch.setenv("NO_CUDA_GRAPH", "1")
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    frames = 25
+    frames, slots = 25, 24
     g = torch.Generator().manual_seed(0)
     t = torch.arange(frames * pp.FRAME, dtype=torch.float32) / pp.SAMPLE_RATE
     wave = (0.3 * torch.sin(2 * np.pi * 220 * t) + 0.05 * torch.randn(t.numel(), generator=g)).clamp(-1, 1)
     chunks = [wave[i * pp.FRAME : (i + 1) * pp.FRAME] for i in range(frames)]
 
     mimi = loaders.get_mimi(MIMI, device="cuda")
-    with torch.no_grad(), mimi.streaming(1):
-        want = [mimi.encode(c.cuda().view(1, 1, -1))[0, :, 0].tolist() for c in chunks]
+    with torch.no_grad(), mimi.streaming(live):
+        want = [mimi.encode(c.cuda().view(1, 1, -1).expand(live, 1, -1))[:, :, 0].tolist() for c in chunks]
     del mimi
 
-    slots = pp._Slots(Path(MIMI), 4, torch.device("cuda"), "encode")
+    batch = pp._Slots(Path(MIMI), slots, torch.device("cuda"), "encode")
+    assert batch.sizes[0] == 1 and batch.sizes[-1] == slots
+    torch.cuda.empty_cache()
     taken = [torch.full((n,), 255, dtype=torch.uint8, device="cuda") for n in range(1, 4097)]
-    x = torch.zeros(4, 1, pp.FRAME)
+    x = torch.zeros(slots, 1, pp.FRAME)
     heard = []
     for c in chunks:
-        x[0, 0] = c
-        heard.append(slots.run(x, [0])[0, :, 0].tolist())
+        x[:, 0] = c
+        heard.append(batch.run(x, list(range(live)))[:live, :, 0].tolist())
+    torch.cuda.synchronize()
     del taken
     assert heard == want
 
@@ -448,12 +458,15 @@ def test_mimi_graphs_hear_as_kyutai_does_whatever_is_allocated_after_them(monkey
 @pytest.mark.skipif(not MIMI or not torch.cuda.is_available(), reason="Mimi's weights, on a GPU")
 @pytest.mark.parametrize("side", ["encode", "decode"])
 def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatch):
-    """A Mimi of 40 slots runs passes over 16, 32 or all 40, the fewest that hold the live slots, each pass's
-    state a view of the whole's.  The same frames, call for call, through it and through one that runs all 40
-    every pass: three calls, one past the first 16 slots, and one that hangs up and leaves its slot to a new call
-    (reset, and the new call takes the lowest slot)."""
+    """A Mimi of 40 slots runs passes over a rung of the ladder (1, 2, 4, 8, 16, 24, 32, 40), the fewest slots
+    that hold the live ones, each pass's state a view of the whole's.  The same frames, call for call, through it
+    and through one that runs all 40 every pass: three calls, one past the first 16 slots, and one that hangs up
+    and leaves its slot to a new call (reset, and the new call takes the lowest slot).  TF32 is off: under it two
+    batches of a rung and of 40 rows are tiled otherwise, and their samples part by five steps."""
     from pathlib import Path
 
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     torch.manual_seed(0)
     frames = 4
     if side == "encode":
@@ -461,8 +474,8 @@ def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatc
     else:
         given = [torch.randint(0, 2048, (frames, pp.CODEBOOKS, 1)) for _ in range(3)]
 
-    def through(sizes):
-        monkeypatch.setattr(pp, "SLOT_SIZES", sizes)
+    def through(rungs):
+        monkeypatch.setattr(pp, "ladder", rungs)
         m = pp._Slots(Path(MIMI), 40, torch.device("cuda"), side)
         for filler in range(100, 118):  # calls that never speak, in slots 0 to 17
             m.slot(filler)
@@ -487,15 +500,15 @@ def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatc
             frame(k, [(1, b), (2, c)])
         return (a, b, c), got
 
-    every, every_got = through(())
-    fewest, fewest_got = through(pp.SLOT_SIZES)
+    every, every_got = through(lambda most: (most,))
+    fewest, fewest_got = through(ladder)
     assert every == fewest == (18, 0, 1)
     for k, (e, f) in enumerate(zip(every_got, fewest_got)):
         for row_e, row_f in zip(e, f):
             if side == "encode":
                 assert torch.equal(row_e, row_f), f"frame {k}: codes differ"
             else:
-                # float32 over 32 rows or 40, summed in another order: a sample a step off at most.
+                # float32 over a rung's rows or all 40, summed in another order: a sample a step off at most.
                 d = ((row_e.clamp(-1, 1) - row_f.clamp(-1, 1)) * 32767).abs().max().item()
                 assert d <= 2, f"frame {k}: pcm differs by {d:.1f}"
 

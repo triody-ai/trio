@@ -32,6 +32,14 @@ Mimi does only until another stepper was bound after it: from a call's
 second frame on, PersonaPlex and Moshi were given codes that half the
 time differed from what was said. Mimi's graphs read freed memory where
 the package set a state anew; its state is now always written in place.
+Where nothing had taken that memory, the graph faulted instead: a
+server of 256 sessions with its door's time test off faulted at its
+177th call, the first batch past 176.
+
+A step whose fault leaves the GPU able to run nothing more stops the
+engine, and the server ends with a status that is not 0, to be
+restarted. It went on before, every step failing and every call let in
+failing with them.
 
 cesium serves Hibiki-Zero, kyutai's simultaneous translator from French,
 Spanish, Portuguese and German into English (`kyutai/hibiki-zero-3b-pytorch-bf16`),
