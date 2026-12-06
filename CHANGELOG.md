@@ -19,6 +19,11 @@ Where nothing had taken that memory, the graph faulted instead: a
 server of 256 sessions with its door's time test off faulted at its
 177th call, the first batch past 176.
 
+A step whose fault leaves the GPU able to run nothing more stops the
+engine, and the server ends with a status that is not 0, to be
+restarted. It went on before, every step failing and every call let in
+failing with them.
+
 cesium serves Hibiki-Zero, kyutai's simultaneous translator from French,
 Spanish, Portuguese and German into English (`kyutai/hibiki-zero-3b-pytorch-bf16`),
 as calls on `/v1/realtime`: every call's frame of a beat is one batch

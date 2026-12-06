@@ -74,6 +74,24 @@ def _on(device: torch.device):
     return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
 
 
+def _lost(devices: list[torch.device]) -> str | None:
+    """Why one of `devices` can run nothing more, or None.  A kernel that faults (an illegal address, a failed
+    assertion) leaves its CUDA context failing every call after, whichever stepper makes it: every step of
+    every session would fail from then on, and the door would let calls in to fail with them."""
+    for d in devices:
+        if d.type != "cuda":
+            continue
+        try:
+            with torch.cuda.device(d):
+                torch.cuda.synchronize(d)
+                torch.ones(1, device=d).add_(1).item()
+        except torch.OutOfMemoryError:
+            continue  # memory short now is short for a step, not for good
+        except RuntimeError as e:  # torch.AcceleratorError among them
+            return f"{d} can run nothing more: {type(e).__name__}: {str(e).splitlines()[0]}"
+    return None
+
+
 @contextlib.contextmanager
 def _unstopped():
     """While an engine runs, the interpreter does not stop its threads for what can wait, and is as it was after.
@@ -575,6 +593,10 @@ class Engine:
         except Exception as e:  # a model bug must not take the engine down
             log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e
+            # Unless it took the device: then the engine is broken, and the server leaves to be restarted.
+            lost = _lost(self.devices)
+            if lost:
+                self._break(f"{stepper.manifest.name} failed, and {lost}")
         self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None, started=started)
 
     def _report(self, batch, outputs, elapsed: float, worker: bool = True, started: int | None = None) -> None:
