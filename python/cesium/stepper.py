@@ -47,7 +47,8 @@ class Manifest:
     tokens_per_page: int = 16
     #: Bytes of state read per token of context, for the cost model.
     state_bytes_per_token: int = 0
-    #: (bytes per page, pages per session) of resident state (latents).
+    #: (bytes per page, pages per session) of resident state: a denoiser's latents, a window's state between
+    #: its steps (a causal decoder's caches), taken at the session's first step and kept to its end.
     state_pages: tuple[int, int] | None = None
     #: Seconds between the steps it is promised: a real-time reservation.
     #: Deadlines inherit through it in place of the measured step time.
@@ -83,6 +84,14 @@ class Manifest:
     #: step's table with the window's after them, and are of the window: the window keeps what they leave of
     #: it.  A call that outlasts its window still has what it was told, and holds no more than its window.
     keep_prompt: bool = False
+    #: An autoregressive node that reads its input for what conditions it, not for positions to advance over: each
+    #: step is handed the newest element the input has (`step.cond`), and the node goes on without waiting for
+    #: another; it waits only for the first.  A prompt changed while a video plays conditions the next step on.
+    #: Dated, a step after the first is held until it has to start while the world still gives what the input is
+    #: made of (a recipe's `release = "hold"`), so that what is given until then conditions it.
+    #: What it read before the newest is gone, so the node cannot start over from its prompt; it can be rolled back
+    #: over the positions it keeps, and says them again on what conditions it then.
+    reads_newest: bool = False
     #: A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes (a captured
     #: graph a size): a batch of chunks is at most `chunk_rows` of them, run as the smallest of `chunk_tokens`
     #: that holds the batch's.  The scheduler then never makes one batch of both kinds, where every row would
@@ -98,8 +107,8 @@ class Manifest:
     #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose steps hold no arena
-    #: pages: a page can be freed under a step in flight (an abort), and the
-    #: device's other worker could have it.
+    #: pages a session frees under a step in flight (an abort), which the
+    #: device's other worker could have; a window's state pages its steps hold.
     own_worker: bool = False
     #: Sessions it has room for at once, where it keeps a session's state in a slot of its own and not in pages
     #: (a codec's streaming state, a table a row a call): the door holds no more than the fewest of an engine's
@@ -115,6 +124,8 @@ class Manifest:
             raise ValueError(f"{self.name} must advance one way: autoregressive, a stride or steps")
         if (self.lookback or self.first) and not self.stride:
             raise ValueError(f"{self.name} has a lookback or a first step but no stride")
+        if self.reads_newest and not self.autoregressive:
+            raise ValueError(f"{self.name} reads the newest of its input, which only an autoregressive node does")
         if self.first > self.stride:
             raise ValueError(f"{self.name}'s first step ({self.first}) is longer than its stride ({self.stride})")
 

@@ -101,21 +101,23 @@ def _unstopped():
 
 
 class Worker:
-    """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
+    """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, one at a
+    time, the one due first first (`Batch.due_ns`).
 
     The steppers of a device share its worker, so a page freed under a step in flight is not reused before
-    the step is done; a stepper whose steps hold no pages may have a worker of its own (`Manifest.own_worker`).
+    the step is done; a stepper whose steps hold what pages they read may have a worker of its own
+    (`Manifest.own_worker`).
     """
 
     def __init__(self, engine: Engine, name: str):
         self.engine = engine
         self.name = name
         self.cuda_streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
-        self.batches: queue.SimpleQueue = queue.SimpleQueue()
+        self.batches: queue.PriorityQueue = queue.PriorityQueue()
         threading.Thread(target=self._loop, name=f"cesium-{name}", daemon=True).start()
 
     def put(self, batch) -> None:
-        self.batches.put(batch)
+        self.batches.put((batch.due_ns, batch.id, batch))
 
     def _loop(self) -> None:
         with contextlib.ExitStack() as current:
@@ -128,7 +130,7 @@ class Worker:
                 torch.cuda.synchronize(s.device)
             try:
                 while True:
-                    self.engine._run(self.batches.get(), self.cuda_streams)
+                    self.engine._run(self.batches.get()[2], self.cuda_streams)
             except BaseException as e:
                 # A stepper that fails is reported with its batch (`_run`).  What comes out here is the engine's
                 # own, and the batch this thread held never lands: nothing waiting on it would ever go on.
@@ -275,7 +277,7 @@ class Engine:
                 log.info("%s timed: %s", m.name, ", ".join(f"{r}x{c // r}: {s * 1e3:.1f} ms" for (r, _, c), s in timed))
         if self.overlap:
             if m.own_worker:
-                if m.kv_page_bytes or m.state_pages or m.emit:
+                if m.kv_page_bytes or m.emit or (m.state_pages and (m.autoregressive or m.num_inference_steps)):
                     raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
                 self.workers[sid] = Worker(self, name)
             else:

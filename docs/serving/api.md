@@ -18,13 +18,14 @@ A server serves one model. The `model` field of a request is not read.
 | [`POST /v1/completions`](#v1completions) | the same |
 | [`POST /v1/audio/speech`](#v1audiospeech) | Orpheus |
 | [`POST /v1/images/generations`](#v1imagesgenerations) | DiT |
-| [`/v1/videos`](#v1videos) | MiniMax-H3 |
+| [`/v1/videos`](#v1videos) | MiniMax-H3, Self-Forcing |
 | [`WS /v1/realtime`](#v1realtime) | PersonaPlex, MiniCPM-o |
 | [`POST /v1/realtime/calls`](#v1realtimecalls) | PersonaPlex, MiniCPM-o |
 
 A server asked for what its model does not make says so, in each
 endpoint's refusals below. A MiniMax-H3 server has its own endpoints and
-the first row, and no others: the rest are a plain 404 there.
+the first row, and no others: the rest are a plain 404 there. So has a
+Self-Forcing server.
 
 The server serves the API and nothing else. The pages for a browser are
 the [playground](../get_started/playground.md), a client of this API like
@@ -63,7 +64,7 @@ clients try a 503 again on their own.
 |---|---|
 | `sessions` | As many sessions are open as the server holds (`--sessions`). |
 | `memory` | A call: the server has no memory for it beside the calls that are open. |
-| `late` | A call: with it, the calls that are open would be late; or it was let in, and the server found no time to read its prompt while a line may ring. |
+| `late` | A call, or a video played as it is made: with it, the ones that are open would be late; or a call was let in, and the server found no time to read its prompt while a line may ring. |
 | `closing` | The server is shutting down. |
 | `broken` | The server's engine has stopped. |
 
@@ -339,6 +340,22 @@ the video is posted. A failed or cancelled video is a 409.
 
 Cancels the video at its next step, and every draw made with it. Answers
 with the video.
+
+### Self-Forcing
+
+A Self-Forcing video plays as it is made, and is steered as it plays. Its
+`POST /v1/videos` takes `prompt`, `seconds` (5 unless said; as long as
+asked, a block of 0.75 s at a time), `seed`, and `size` only as the
+model's own, `"832x480"`. It is refused at the door (503, `late`) when
+the videos the server is making would no longer play on time with it.
+Its `progress` goes a block at a time, and `prompts` counts the prompts
+it was given. Its mp4 is fragmented a frame at a time.
+
+#### POST /v1/videos/{id}/prompt
+
+`{"prompt": "..."}`: the blocks made after it are made of the new
+prompt, over what the video has played so far. Answers with the video.
+A video made whole, failed or cancelled has nothing left to steer: a 409.
 
 ## /v1/realtime
 

@@ -1,0 +1,14 @@
+{
+  "name": "video",
+  "about": "A video watched as it is made: its first frame within two seconds of asking, then sixteen a second, never stalling: thirty seconds of it, as a block made slower than it plays shows only once the start's lead is spent.",
+  "endpoint": "videos",
+  "streams": {"video": {"start": 2.0, "rate": 16, "tolerance": [0.05, 0.1, 0.2]}},
+  "request": {"seconds": 30},
+  "within": 2.0,
+  "inputs": [
+    "A lighthouse at dusk, waves breaking on the rocks below.",
+    "A litter of golden retriever puppies playing in the snow.",
+    "A stylish woman walks down a Tokyo street filled with warm glowing neon.",
+    "An astronaut rides a horse across the surface of the moon, dust rising."
+  ]
+}

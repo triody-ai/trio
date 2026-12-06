@@ -136,10 +136,10 @@ COMPONENTS = (
     ),
     Component(
         "videos",
-        "the MiniMax-H3 server, on the same front",
-        modules("videos"),
+        "the video servers, MiniMax-H3's and Self-Forcing's, on the same front",
+        modules("videos", "live"),
         ("structures", "models", "engine", "catalog", "serving"),
-        ("tests/serving/test_videos.py",),
+        ("tests/serving/test_videos.py", "tests/serving/test_live.py"),
     ),
     Component(
         "bench",

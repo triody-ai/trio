@@ -21,11 +21,34 @@ SDPA = [SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION, SDPBackend.EFFIC
 
 @register("full_attention", always)
 def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Every query over every key, no mask: q, k, v [S, H, D] -> [S, H, D]."""
-    # Four dimensions, [1, H, S, D]: with three the fused kernels refuse, and the math one would need S x S scores.
-    q, k, v = (x.transpose(0, 1)[None] for x in (q, k, v))
+    """Every query over every key, no mask: q, k, v [S, H, D] -> [S, H, D], or a batch of them [B, S, H, D]."""
+    # Four dimensions, [B, H, S, D]: with three the fused kernels refuse, and the math one would need S x S scores.
+    one = q.dim() == 3
+    q, k, v = ((x[None] if one else x).transpose(1, 2) for x in (q, k, v))
     with sdpa_kernel(SDPA, set_priority=True):
-        return F.scaled_dot_product_attention(q, k, v)[0].transpose(0, 1)
+        o = F.scaled_dot_product_attention(q, k, v).transpose(1, 2)
+    return o[0] if one else o
+
+
+@register("window_attention", always)
+def window_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, start: torch.Tensor) -> torch.Tensor:
+    """Each row's queries over its keys from `start` on, unmasked among them: a block of a video over its window,
+    the blocks before it and itself last.  q [B, n, H, D]; k, v [B, S, H, D], a row at any stride; start [B] int32,
+    the keys before it a row does not have."""
+    keep = torch.arange(k.shape[1], device=q.device) >= start[:, None].to(q.device)
+    with sdpa_kernel(SDPA[1:], set_priority=True):
+        o = F.scaled_dot_product_attention(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attn_mask=keep[:, None, None, :]
+        )
+    return o.transpose(1, 2)
+
+
+@register("gather_pages", always)
+def gather_pages(src: torch.Tensor, pages: torch.Tensor, out: torch.Tensor) -> None:
+    """Each row's pages laid one after another, run by run: out [N, runs, W, C][n, r, s] = src [pages, runs,
+    C][pages[n, s], r].  A page's runs are a layer's keys and values, so a row's are each one run of W pages."""
+    for s in range(out.shape[2]):
+        out[:, :, s] = src[pages[:, s].long()]
 
 
 def _tile_of(starts: torch.Tensor) -> torch.Tensor:
@@ -228,6 +251,44 @@ def gated_add(x: torch.Tensor, h: torch.Tensor, gate: torch.Tensor, which: torch
     """The gated residual, into x [n, hidden]: x += h * gate, row i by row which[i] of gate [K, hidden]; h
     times `alpha` first, where it is a GEMM's output short of its weight's scale (NVFP4)."""
     x += (h if alpha == 1.0 else (h.float() * alpha).to(h.dtype)) * gate[which]
+
+
+@register("modulated_layer_norm", always)
+def modulated_layer_norm(
+    x: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor, which: torch.Tensor
+) -> torch.Tensor:
+    """AdaLN over a LayerNorm of no weight (Wan's): layer_norm(x [n, hidden]) * (1 + scale) + shift, row i by row
+    which[i] of shift and scale [K, hidden]."""
+    return F.layer_norm(x, (x.shape[-1],), eps=eps) * (1.0 + scale)[which.long()] + shift[which.long()]
+
+
+@register("normed_rows", always)
+def normed_rows(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float,
+    rot: torch.Tensor | None,
+    out: torch.Tensor,
+    page: torch.Tensor,
+) -> None:
+    """Rows x [n, width] RMS-normed over the whole width in float32, rounded to x's dtype, times weight (Wan's q
+    and k); with `rot` [n, pairs] complex128, each head's channels taken as pairs (2i, 2i + 1) and turned in
+    float64 as complex numbers.  Written to out [pages, tokens, width] (pages at any stride): the rows in runs of
+    `tokens`, run j to page page[j]."""
+    xf = x.float()
+    y = (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)).to(x.dtype) * weight
+    if rot is not None:
+        z = torch.view_as_complex(y.double().unflatten(-1, (-1, rot.shape[-1], 2)))
+        y = torch.view_as_real(z * rot[:, None]).flatten(1).to(x.dtype)
+    out[page.long()] = y.view(len(page), out.shape[1], out.shape[2])
+
+
+@register("normed_channels", always)
+def normed_channels(x: torch.Tensor, gamma: torch.Tensor, scale: float, silu: bool, out: torch.Tensor) -> None:
+    """Wan's VAE norm, into out: x [B, C, ...] normed over its channels in float32 (F.normalize), rounded to x's
+    dtype, times `scale` and gamma [C]; the SiLU of that where `silu`."""
+    y = F.normalize(x.float(), dim=1).to(x.dtype) * scale * gamma.view(-1, *[1] * (x.dim() - 2))
+    out.copy_(F.silu(y) if silu else y)
 
 
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:

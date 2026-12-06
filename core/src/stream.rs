@@ -199,6 +199,11 @@ impl Stream {
             .filter(move |e| e.end() > from && e.pos < to)
     }
 
+    /// The last element there is, whoever has read it.
+    pub fn newest(&self) -> Option<&Element> {
+        self.buf.back()
+    }
+
     /// Oldest buffered position (lookback limit).
     pub fn oldest(&self) -> u64 {
         self.buf.front().map_or(self.head, |e| e.pos)

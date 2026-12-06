@@ -275,6 +275,53 @@ def test_full_attention_on_hopper_matches_reference(rows):
     torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+def test_full_attention_of_a_batch_on_hopper_matches_reference():
+    """Two blocks of a video's 4680 queries, each over its own prompt's 512 keys: Self-Forcing's cross-attention."""
+    from cesium.kernels import flash
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    q = torch.randn(2, 4680, 12, 128, device="cuda", dtype=torch.bfloat16, generator=g)
+    k, v = (torch.randn(2, 512, 12, 128, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+@pytest.mark.parametrize("starts", [(0,), (28080, 0), (18720, 32760 - 4680, 9360)])
+def test_window_attention_on_hopper_matches_reference(starts):
+    """A block of 4680 queries a row over a window of seven blocks' keys, as Self-Forcing lays them: a row's keys
+    a layer of a run that holds every layer's, those before its start none of its."""
+    from cesium.kernels import flash
+
+    assert select("window_attention", torch.device("cuda")) is flash.window_attention
+    g = torch.Generator(device="cuda").manual_seed(len(starts))
+    S, H, D = 32760, 12, 128
+    runs = torch.randn(len(starts), 3, 2, S, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    k, v = runs[:, 1, 0], runs[:, 1, 1]
+    start = torch.tensor(starts, device="cuda", dtype=torch.int32)
+    q = torch.randn(len(starts), 4680, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    torch.testing.assert_close(
+        flash.window_attention(q, k, v, start), reference.window_attention(q, k, v, start), atol=2e-2, rtol=2e-2
+    )
+
+
+def test_gather_pages_lays_a_rows_pages_one_after_another():
+    """Pages of three runs (a layer's keys and values, say) at the arena's stride, longer than a page, gathered
+    for two rows of a window of four, a page more than once: the fast kernel moves the reference's bytes."""
+    from cesium.kernels import paged
+
+    assert select("gather_pages", torch.device("cuda")) is paged.gather_pages
+    g = torch.Generator(device="cuda").manual_seed(0)
+    arena = torch.randn(9, 3 * 5000 + 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    src = arena[:, : 3 * 5000].view(9, 3, 5000)
+    pages = torch.tensor([[4, 4, 0, 7], [8, 2, 2, 1]], device="cuda", dtype=torch.int32)
+    out = [torch.zeros(2, 3, 4, 5000, device="cuda", dtype=torch.bfloat16) for _ in range(2)]
+    paged.gather_pages(src, pages, out[0])
+    reference.gather_pages(src, pages, out[1])
+    assert torch.equal(out[0], out[1])
+    assert torch.equal(out[0][1, 2, 3], src[1, 2])
+
+
 def dit_case(n=301, hidden=640, seed=0):
     """Residual rows and a block's modulations, as an H3 forward has them: rows in runs, each run its own row of the
     table, as [text | audio | video] lay them out or a session's conditions interleave them."""
@@ -312,6 +359,60 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do():
         reference.gated_add(want, h, mod[:, 2], which.long(), alpha)
         dit.gated_add(x, h, mod[:, 2], which, alpha)
         assert torch.equal(x, want)
+
+
+def test_wan_passes_fused_make_what_the_unfused_ones_do():
+    """Wan's AdaLN over a LayerNorm of no weight, and its q and k normed over the whole width and turned in
+    float64, written into pages: an ulp from the passes, where a sum adds in another order."""
+    from cesium.kernels import dit
+
+    x, _, mod, which = dit_case()
+    got = dit.modulated_layer_norm(x, 1e-6, mod[:, 0], mod[:, 1], which)
+    want = reference.modulated_layer_norm(x, 1e-6, mod[:, 0], mod[:, 1], which)
+    torch.testing.assert_close(got, want, atol=2**-6, rtol=2**-7)
+    assert (got != want).float().mean() < 0.02
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    runs, tokens, heads, d = 3, 40, 4, 64
+    rows = (2 * torch.randn(runs * tokens, 3 * heads * d, device="cuda", generator=g)).bfloat16()
+    weight = (1 + 0.2 * torch.randn(heads * d, device="cuda", generator=g)).bfloat16()
+    angles = torch.rand(runs * tokens, d // 2, device="cuda", generator=g, dtype=torch.float64) * 100
+    rot = torch.polar(torch.ones_like(angles), angles)
+    page = torch.tensor([4, 0, 2], device="cuda", dtype=torch.int32)
+    for turned in (rot, None):
+        # Pages strided as the arena's KV pages are: a page holds every layer, the rows written one layer's.
+        pages = [torch.zeros(5, 2, tokens, heads * d, device="cuda", dtype=torch.bfloat16)[:, 1] for _ in range(2)]
+        x = rows[:, heads * d : 2 * heads * d]  # a column slice, as of a fused projection
+        dit.normed_rows(x, weight, 1e-6, turned, pages[0], page)
+        reference.normed_rows(x, weight, 1e-6, turned, pages[1], page)
+        torch.testing.assert_close(pages[0], pages[1], atol=2**-6, rtol=2**-7)
+        assert (pages[0] != pages[1]).float().mean() < 0.02
+        assert not pages[0][[1, 3]].any()  # pages no run names are not written
+
+
+@pytest.mark.parametrize("channels", [16, 96, 384])
+def test_wans_vae_norm_fused_makes_what_its_passes_do(channels):
+    """Wan's VAE norm over channels-last frames and its SiLU, written behind a convolution's kept frames: an ulp
+    from the passes, where a sum adds in another order; the kept frames untouched."""
+    from cesium.kernels import vae
+
+    g = torch.Generator(device="cuda").manual_seed(3)
+    b, t, h, w = 2, 1 + channels % 3, 6, 10  # a frame alone too, whose stride is anything
+    x = (3 * torch.randn(b, channels, t, h, w, device="cuda", generator=g)).bfloat16()
+    x = x.contiguous(memory_format=torch.channels_last_3d)
+    gamma = (1 + 0.2 * torch.randn(channels, device="cuda", generator=g)).bfloat16()
+    for silu in (True, False):
+        outs = [
+            torch.zeros(b, channels, 2 + t, h, w, device="cuda", dtype=torch.bfloat16).contiguous(
+                memory_format=torch.channels_last_3d
+            )
+            for _ in range(2)
+        ]
+        vae.normed_channels(x, gamma, channels**0.5, silu, outs[0][:, :, 2:])
+        reference.normed_channels(x, gamma, channels**0.5, silu, outs[1][:, :, 2:])
+        torch.testing.assert_close(outs[0], outs[1], atol=2**-6, rtol=2**-7)
+        assert (outs[0] != outs[1]).float().mean() < 0.02
+        assert not outs[0][:, :, :2].any()
 
 
 @pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])

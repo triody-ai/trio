@@ -46,6 +46,11 @@ impl Scheduler {
                 batches.push(l);
             }
         }
+        // Steppers of one worker take turns, in the order their batches are handed over: in the order of the
+        // steppers, a video's next block was made before the frames of the block before it, which were due
+        // first and came a block late (0.64 s to a fresh server's first frame, where 0.39 once a block was
+        // held for its prompt).
+        batches.sort_by_key(|b| b.due_ns);
         batches
     }
 
@@ -301,9 +306,18 @@ impl Scheduler {
         // beat gave all of this beat's, and a call that gave none this beat (picked up and not yet talking,
         // done talking and not yet gone, a frame late) gives at the next beat at the soonest.  Held for it,
         // every call of the beat waited for the batch's deadline for nothing: 40 ms on one beat in thirteen,
-        // for sixty-four PersonaPlex calls on an H200.
+        // for sixty-four PersonaPlex calls on an H200.  A batch of steps the world may still steer (`steered`)
+        // waits the same way, for what the world may still give them: a video's next block made as soon as it
+        // could be was made of the prompt there was then, and a prompt given after it was seen only once the
+        // blocks made ahead of it had played, the more of them the longer the video (4.6 s of blocks ahead at
+        // the median of 40, on an H200 that makes a block in 0.63 s of the 0.75 s it plays).
+        let steered = || {
+            steps
+                .iter()
+                .all(|s| self.steered(&self.sessions[&s.session], s.node))
+        };
         let go = match self.steppers[stepper].knobs.release {
-            Release::Hold if all_dated && self.world_coming(stepper) => self
+            Release::Hold if all_dated && (self.world_coming(stepper) || steered()) => self
                 .starts_by(stepper, total, earliest)
                 .filter(|&go| go > self.quiet_ns),
             Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
@@ -323,9 +337,11 @@ impl Scheduler {
             steps,
             resource: total,
             made_ns: now_ns,
+            due_ns: earliest,
         };
         self.next_batch += 1;
         self.steppers[stepper].busy = true;
+        self.hold_state(&batch, true);
         self.batches.insert(batch.id, batch.clone());
         Some(batch)
     }
@@ -376,6 +392,19 @@ impl Scheduler {
             && !self.runnable(session, n)
             && fed_by_world(session, n)
             && dated_by_world(session, n)
+    }
+
+    /// Whether node `n` of `session` makes what the world may still steer: it is conditioned on the newest of its
+    /// input (`Manifest::reads_newest`), the world still gives what that input is made of, and it has made a
+    /// position already.  Its first is made of what the client has just given, and the client waits for it.
+    /// Nor is a step held for it before its stepper's guard is known: held with none, the blocks of a server's
+    /// first video came up to a quarter of a second late.
+    fn steered(&self, session: &Session, n: usize) -> bool {
+        let stepper = &self.steppers[session.steppers[n]];
+        stepper.spec.reads_newest
+            && stepper.guarded()
+            && fed_by_world(session, n)
+            && session.streams[session.pipeline.nodes[n].outputs[0]].head() > 0
     }
 
     /// Whether a batch of `stepper` has steps still to come from the world, which it may wait for.
@@ -432,10 +461,24 @@ impl Scheduler {
         Some((due, go))
     }
 
-    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.
+    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.  A node
+    /// conditioned on the newest of its input waits, besides, while the node that writes it has a newer one to
+    /// make or is making it: a prompt given as a video plays steers the very next block, which would otherwise
+    /// be made in the round the prompt is encoded in, on the page before it.  Not where the writer can make
+    /// nothing (its output full): that waits for this node.
     fn runnable(&self, session: &Session, n: usize) -> bool {
         let spec = &self.steppers[session.steppers[n]].spec;
-        session.nodes[n].runnable(spec, session, n)
+        if !session.nodes[n].runnable(spec, session, n) {
+            return false;
+        }
+        if !spec.reads_newest {
+            return true;
+        }
+        let (_, s) = input_reader(&session.pipeline, n);
+        !session
+            .pipeline
+            .writer(s)
+            .is_some_and(|w| self.runnable(session, w))
     }
 
     /// Node `n`'s next step, of at most `room` positions, with its pages taken from the arena; None if the

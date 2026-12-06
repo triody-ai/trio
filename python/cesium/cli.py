@@ -385,6 +385,11 @@ def main(argv: list[str] | None = None) -> None:
         "as many as come; of calls, 64, each of which has a slot set aside at startup",
     )
     s.add_argument(
+        "--size",
+        help="a video's frames, WIDTHxHEIGHT, where the model makes others than its own (self-forcing: 832x480 "
+        "unless said, whole patches of 16 pixels); every video the server makes is of it",
+    )
+    s.add_argument(
         "--api-key",
         default=os.environ.get("CESIUM_API_KEY"),
         help="a key every request under /v1 must carry (Authorization: Bearer <key>); $CESIUM_API_KEY unless "

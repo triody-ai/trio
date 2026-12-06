@@ -185,6 +185,11 @@ pub struct Manifest {
     /// step attends to them and then to its window.  A call that outlasts its window still knows what it was
     /// told it is.
     pub keep_prompt: bool,
+    /// An autoregressive node that reads its input for what conditions it, not for positions to advance over:
+    /// each step is handed the newest element the input has (as the step's `cond`), and the node goes on without
+    /// waiting for another; it waits only for the first.  What it reads is gone once a newer one comes, so it
+    /// cannot start over from its prompt; it can be rolled back over the positions it still keeps.
+    pub reads_newest: bool,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
     /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
@@ -281,6 +286,8 @@ pub enum StepKind {
         emit: Vec<PageId>,
         last: bool,
         cond: Option<Payload>,
+        /// The node's resident state, where its stepper keeps one: the same pages every step.
+        state: Vec<PageId>,
     },
     Denoise {
         denoise_step: u32,
@@ -310,6 +317,9 @@ pub struct Batch {
     pub resource: Resource,
     /// When it was made (the tick's clock): what it waited after that to start is the engine's, not the batch's.
     pub made_ns: u64,
+    /// The earliest deadline of its steps (`u64::MAX`: none).  Of the batches waiting for one worker, the one
+    /// due first runs first.
+    pub due_ns: u64,
 }
 
 /// What a step made, whatever way its node advances: the positions it sampled, and the elements it made.
@@ -524,6 +534,8 @@ struct Autoregressive {
     /// Its second output was closed by its reader, which its next step tells its stepper.
     cut: bool,
     cond: Option<Payload>,
+    /// It reads the newest element of its input as its cond (`Manifest::reads_newest`).
+    newest: bool,
     done: bool,
 }
 
@@ -537,6 +549,9 @@ struct Window {
     start: u64,
     cond: Option<Payload>,
     done: bool,
+    /// Its resident state, where its stepper keeps one (`Manifest.state_pages`): taken at its first step, held
+    /// to its end.
+    state: Vec<PageId>,
 }
 
 /// A node that denoises its state a fixed number of times: which step it is at, and the state's pages.
@@ -609,6 +624,9 @@ struct StepperState {
     waited: VecDeque<f64>,
     /// Under `Release::Window`: when the stepper last had a step to take and sent nothing.
     gathering: Option<u64>,
+    /// Output positions its last step made, of whatever session: a window's rate in a session where it has
+    /// made none yet (`Window::out_of`).
+    made: u64,
 }
 
 impl StepperState {
@@ -667,6 +685,11 @@ impl StepperState {
             + self
                 .quantile(&self.waited, self.knobs.quantile)
                 .unwrap_or(0.0)
+    }
+
+    /// Whether its guard is known: set by the knobs, or measured of enough batches (`Knobs::least`).
+    fn guarded(&self) -> bool {
+        self.knobs.guard_ns.is_some() || self.missed.len() >= self.knobs.least
     }
 
     /// A batch made at `made_ns` started at `started_ns`.
@@ -859,6 +882,7 @@ impl Scheduler {
             busy: false,
             knobs,
             gathering: None,
+            made: 0,
         });
         id
     }
@@ -1224,6 +1248,8 @@ mod denoise_reads_tests;
 mod fed_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod newest_tests;
 #[cfg(test)]
 mod stateful_tests;
 #[cfg(test)]

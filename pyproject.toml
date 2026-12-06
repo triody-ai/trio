@@ -36,6 +36,9 @@ duplex = ["moshi>=0.2.13", "sentencepiece>=0.2", "aiortc>=1.9,<2", "python-multi
 # filterbanks; its calls come over the same wires as any call's.
 minicpm-o = ["onnxruntime>=1.17", "torchaudio", "transformers>=4.45", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]
 h3 = ["diffusers>=0.42.1", "accelerate", "av", "transformers>=5", "python-multipart>=0.0.9"]
+# Self-Forcing's VAE is diffusers', its text encoder transformers' umT5, a prompt cleaned as Wan's tokenizer
+# cleans it (ftfy), and the video sent as an mp4 (av).
+self-forcing = ["diffusers>=0.42.1", "transformers>=4.45", "av", "ftfy"]
 
 [project.scripts]
 cesium = "cesium.cli:main"

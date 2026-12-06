@@ -1,4 +1,4 @@
-"""MP4: frames and a soundtrack, muxed into one file in memory, a piece at a time.
+"""MP4: frames and perhaps a soundtrack, muxed into one file in memory, a piece at a time.
 
 The file is fragmented (an empty moov, then a moof and mdat a fragment): every chunk `Writer` hands back plays
 after the ones before it, so a client can start before the last frame is made.  Its sound goes in with the first
@@ -14,32 +14,39 @@ import numpy as np
 
 class Writer:
     """An mp4 written as its frames come: `frames` takes the next frames and gives the bytes they completed,
-    `close` the rest.  H.264 (yuv420p, so height and width even) and AAC; a keyframe every `gop` frames, which is
-    where a fragment may end.  `preset`: x264's, how hard it works for the same quality; on H3's 124 frames of
-    1344x768, veryfast writes the same 18 MiB as medium in half the time (1.65 s, 3.1)."""
+    `close` the rest.  H.264 (yuv420p, so height and width even) and, with `audio`, AAC; a keyframe every `gop`
+    frames, which is where a fragment may end.  `preset`: x264's, how hard it works for the same quality; on H3's
+    124 frames of 1344x768, veryfast writes the same 18 MiB as medium in half the time (1.65 s, 3.1).
+
+    `live`: a video watched as it is made, whose frames are worth sending the moment they are.  x264 then holds
+    no frame back to look ahead (zerolatency), and every frame is a fragment of its own, where a fragment would
+    otherwise end only at the next keyframe, `gop` frames later.  A fragment is written when the next frame comes
+    (the muxer learns a frame's duration from it): the last frame given waits for the next, or for `close`."""
 
     def __init__(
         self,
         width: int,
         height: int,
         fps: int,
-        audio: np.ndarray,
-        rate: int,
+        audio: np.ndarray | None = None,
+        rate: int | None = None,
         gop: int = 24,
         crf: int = 18,
         preset: str = "veryfast",
+        live: bool = False,
     ):
         import av
 
         self.out = io.BytesIO()
         self.sent = 0
-        self.box = av.open(
-            self.out, "w", format="mp4", options={"movflags": "frag_keyframe+empty_moov+default_base_moof"}
-        )
+        flags = "frag_every_frame" if live else "frag_keyframe"
+        self.box = av.open(self.out, "w", format="mp4", options={"movflags": f"{flags}+empty_moov+default_base_moof"})
         self.v = self.box.add_stream("libx264", rate=fps)
         self.v.width, self.v.height, self.v.pix_fmt = width, height, "yuv420p"
         self.v.codec_context.gop_size = gop
-        self.v.options = {"crf": str(crf), "preset": preset}
+        self.v.options = {"crf": str(crf), "preset": preset, **({"tune": "zerolatency"} if live else {})}
+        if audio is None:
+            return
         self.a = self.box.add_stream("aac", rate=rate, layout={1: "mono", 2: "stereo"}[audio.shape[0]])
         sound = av.AudioFrame.from_ndarray(
             np.ascontiguousarray(audio, dtype=np.float32), format="fltp", layout=self.a.layout.name

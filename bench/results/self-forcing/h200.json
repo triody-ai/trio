@@ -1,0 +1,528 @@
+{
+ "pipeline": "self-forcing",
+ "model": "gdhe17/Self-Forcing",
+ "hardware": "1x NVIDIA H200",
+ "commit": null,
+ "workload": {
+  "name": "video",
+  "hash": "3a21b2867367a0d4",
+  "nonce": "bc79d78b70e84ff38a2d855f66017f4d"
+ },
+ "capacity": {
+  "tight": 1,
+  "target": 1,
+  "loose": 1
+ },
+ "runs": [
+  {
+   "sessions": 1,
+   "on_time": [
+    1,
+    1,
+    1
+   ],
+   "repeats": [
+    [
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     1,
+     1
+    ]
+   ],
+   "lateness": {
+    "p50": -1.9594948999583721,
+    "p95": -1.6978168417699635,
+    "p99": -1.4325020471587777,
+    "max": -1.3849477460607886
+   },
+   "late": [
+    {
+     "arrivals": 167,
+     "late": 0,
+     "last": null,
+     "where": {}
+    },
+    {
+     "arrivals": 167,
+     "late": 0,
+     "last": null,
+     "where": {}
+    },
+    {
+     "arrivals": 167,
+     "late": 0,
+     "last": null,
+     "where": {}
+    }
+   ],
+   "each": [
+    {
+     "lateness": {
+      "p50": -1.9594948999583721,
+      "p95": -1.6978168417699635,
+      "p99": -1.4325020471587777,
+      "max": -1.3849477460607886
+     },
+     "late": [
+      {
+       "arrivals": 167,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 167,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 167,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "failed": 0
+    },
+    {
+     "lateness": {
+      "p50": -1.9408894320949912,
+      "p95": -1.6750666028819978,
+      "p99": -1.4342983891256154,
+      "max": -1.3778514959849417
+     },
+     "late": [
+      {
+       "arrivals": 159,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 159,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 159,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "failed": 0
+    },
+    {
+     "lateness": {
+      "p50": -1.9681724826805294,
+      "p95": -1.698759107850492,
+      "p99": -1.4114108788780868,
+      "max": -1.3780528400093317
+     },
+     "late": [
+      {
+       "arrivals": 172,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 172,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 172,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "failed": 0
+    }
+   ]
+  },
+  {
+   "sessions": 2,
+   "on_time": [
+    0,
+    0,
+    0
+   ],
+   "repeats": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   "lateness": {
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "late": [
+    {
+     "arrivals": 0,
+     "late": 0,
+     "last": null,
+     "where": {}
+    },
+    {
+     "arrivals": 0,
+     "late": 0,
+     "last": null,
+     "where": {}
+    },
+    {
+     "arrivals": 0,
+     "late": 0,
+     "last": null,
+     "where": {}
+    }
+   ],
+   "each": [
+    {
+     "lateness": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+     },
+     "late": [
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "failed": 2
+    },
+    {
+     "lateness": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+     },
+     "late": [
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "failed": 2
+    },
+    {
+     "lateness": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+     },
+     "late": [
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      },
+      {
+       "arrivals": 0,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "failed": 2
+    }
+   ]
+  }
+ ],
+ "n": 3,
+ "readings": {
+  "sessions": 1,
+  "on_time": [
+   1,
+   1,
+   1
+  ],
+  "lateness": {
+   "p50": -1.9594948999583721,
+   "p95": -1.6978168417699635,
+   "p99": -1.4325020471587777,
+   "max": -1.3849477460607886
+  },
+  "streams": {
+   "video": {
+    "ttft": {
+     "p50": 0.5674979528412223,
+     "p95": 0.5674979528412223,
+     "p99": 0.5674979528412223,
+     "max": 0.5674979528412223
+    },
+    "itl": {
+     "p50": 0.00012058019638061523,
+     "p95": 0.7546236640773714,
+     "p99": 0.7639110600575805,
+     "max": 0.7653847481124103
+    },
+    "tpot": {
+     "p50": 0.0603516453287381,
+     "p95": 0.0603516453287381,
+     "p99": 0.0603516453287381,
+     "max": 0.0603516453287381
+    },
+    "e2el": {
+     "p50": 30.019100873265415,
+     "p95": 30.019100873265415,
+     "p99": 30.019100873265415,
+     "max": 30.019100873265415
+    },
+    "positions": 489,
+    "per_second": 16.289628462373315,
+    "worst": [
+     -1.3849
+    ]
+   }
+  }
+ },
+ "failed": {
+  "2": {
+   "1": "HTTPStatusError: Server error '503 Service Unavailable' for url 'http://127.0.0.1:23352/v1/videos'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503",
+   "0": "HTTPStatusError: Server error '503 Service Unavailable' for url 'http://127.0.0.1:23352/v1/videos'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503"
+  }
+ },
+ "audit": {
+  "same_output": null,
+  "repeat_ttft_ratio": null,
+  "cache_ok": true
+ },
+ "budget": {
+  "startup_s": 31.92
+ },
+ "records": [
+{"session":0,"stream":"video","pos":0,"t":0.567498,"n":2},
+{"session":0,"stream":"video","pos":2,"t":0.567659,"n":4},
+{"session":0,"stream":"video","pos":6,"t":0.567713,"n":2},
+{"session":0,"stream":"video","pos":8,"t":1.115052,"n":3},
+{"session":0,"stream":"video","pos":11,"t":1.115176,"n":3},
+{"session":0,"stream":"video","pos":14,"t":1.11525,"n":2},
+{"session":0,"stream":"video","pos":16,"t":1.115317,"n":4},
+{"session":0,"stream":"video","pos":20,"t":1.71839,"n":3},
+{"session":0,"stream":"video","pos":23,"t":1.718532,"n":3},
+{"session":0,"stream":"video","pos":26,"t":1.718611,"n":3},
+{"session":0,"stream":"video","pos":29,"t":1.718669,"n":3},
+{"session":0,"stream":"video","pos":32,"t":2.362243},
+{"session":0,"stream":"video","pos":33,"t":2.362376,"n":4},
+{"session":0,"stream":"video","pos":37,"t":2.362453,"n":4},
+{"session":0,"stream":"video","pos":41,"t":2.362511,"n":3},
+{"session":0,"stream":"video","pos":44,"t":3.033515,"n":3},
+{"session":0,"stream":"video","pos":47,"t":3.033644,"n":2},
+{"session":0,"stream":"video","pos":49,"t":3.033723,"n":4},
+{"session":0,"stream":"video","pos":53,"t":3.033777,"n":3},
+{"session":0,"stream":"video","pos":56,"t":3.754299,"n":3},
+{"session":0,"stream":"video","pos":59,"t":3.754435,"n":4},
+{"session":0,"stream":"video","pos":63,"t":3.754502,"n":2},
+{"session":0,"stream":"video","pos":65,"t":3.754557,"n":3},
+{"session":0,"stream":"video","pos":68,"t":4.506697,"n":3},
+{"session":0,"stream":"video","pos":71,"t":4.506846,"n":4},
+{"session":0,"stream":"video","pos":75,"t":4.506936,"n":4},
+{"session":0,"stream":"video","pos":79,"t":4.506976},
+{"session":0,"stream":"video","pos":80,"t":5.259699},
+{"session":0,"stream":"video","pos":81,"t":5.259819,"n":2},
+{"session":0,"stream":"video","pos":83,"t":5.259898,"n":3},
+{"session":0,"stream":"video","pos":86,"t":5.259966,"n":3},
+{"session":0,"stream":"video","pos":89,"t":5.26009,"n":3},
+{"session":0,"stream":"video","pos":92,"t":6.004257,"n":3},
+{"session":0,"stream":"video","pos":95,"t":6.004374},
+{"session":0,"stream":"video","pos":96,"t":6.004461,"n":5},
+{"session":0,"stream":"video","pos":101,"t":6.004517,"n":3},
+{"session":0,"stream":"video","pos":104,"t":6.75914,"n":2},
+{"session":0,"stream":"video","pos":106,"t":6.75926},
+{"session":0,"stream":"video","pos":107,"t":6.759335,"n":3},
+{"session":0,"stream":"video","pos":110,"t":6.759403,"n":3},
+{"session":0,"stream":"video","pos":113,"t":6.759522,"n":3},
+{"session":0,"stream":"video","pos":116,"t":7.505334,"n":3},
+{"session":0,"stream":"video","pos":119,"t":7.505466,"n":3},
+{"session":0,"stream":"video","pos":122,"t":7.505546,"n":5},
+{"session":0,"stream":"video","pos":127,"t":7.505589},
+{"session":0,"stream":"video","pos":128,"t":8.254503,"n":4},
+{"session":0,"stream":"video","pos":132,"t":8.254652,"n":5},
+{"session":0,"stream":"video","pos":137,"t":8.254716},
+{"session":0,"stream":"video","pos":138,"t":8.254763,"n":2},
+{"session":0,"stream":"video","pos":140,"t":9.005696,"n":4},
+{"session":0,"stream":"video","pos":144,"t":9.005842,"n":4},
+{"session":0,"stream":"video","pos":148,"t":9.005912,"n":4},
+{"session":0,"stream":"video","pos":152,"t":9.757303,"n":2},
+{"session":0,"stream":"video","pos":154,"t":9.757443,"n":4},
+{"session":0,"stream":"video","pos":158,"t":9.757528,"n":5},
+{"session":0,"stream":"video","pos":163,"t":9.75757},
+{"session":0,"stream":"video","pos":164,"t":10.509514,"n":3},
+{"session":0,"stream":"video","pos":167,"t":10.509645,"n":3},
+{"session":0,"stream":"video","pos":170,"t":10.509726,"n":4},
+{"session":0,"stream":"video","pos":174,"t":10.509775,"n":2},
+{"session":0,"stream":"video","pos":176,"t":11.259511,"n":3},
+{"session":0,"stream":"video","pos":179,"t":11.25965,"n":5},
+{"session":0,"stream":"video","pos":184,"t":11.259723,"n":2},
+{"session":0,"stream":"video","pos":186,"t":11.259769,"n":2},
+{"session":0,"stream":"video","pos":188,"t":12.019825,"n":2},
+{"session":0,"stream":"video","pos":190,"t":12.019943},
+{"session":0,"stream":"video","pos":191,"t":12.020015,"n":2},
+{"session":0,"stream":"video","pos":193,"t":12.020079},
+{"session":0,"stream":"video","pos":194,"t":12.020233,"n":2},
+{"session":0,"stream":"video","pos":196,"t":12.020303,"n":3},
+{"session":0,"stream":"video","pos":199,"t":12.020343},
+{"session":0,"stream":"video","pos":200,"t":12.761358,"n":3},
+{"session":0,"stream":"video","pos":203,"t":12.761495,"n":4},
+{"session":0,"stream":"video","pos":207,"t":12.76157,"n":3},
+{"session":0,"stream":"video","pos":210,"t":12.761619,"n":2},
+{"session":0,"stream":"video","pos":212,"t":13.510067,"n":4},
+{"session":0,"stream":"video","pos":216,"t":13.510405,"n":4},
+{"session":0,"stream":"video","pos":220,"t":13.510616,"n":4},
+{"session":0,"stream":"video","pos":224,"t":14.260733,"n":2},
+{"session":0,"stream":"video","pos":226,"t":14.260877,"n":4},
+{"session":0,"stream":"video","pos":230,"t":14.260958,"n":4},
+{"session":0,"stream":"video","pos":234,"t":14.261005,"n":2},
+{"session":0,"stream":"video","pos":236,"t":15.009823,"n":4},
+{"session":0,"stream":"video","pos":240,"t":15.009945,"n":2},
+{"session":0,"stream":"video","pos":242,"t":15.010036,"n":5},
+{"session":0,"stream":"video","pos":247,"t":15.010077},
+{"session":0,"stream":"video","pos":248,"t":15.762832,"n":4},
+{"session":0,"stream":"video","pos":252,"t":15.762966,"n":4},
+{"session":0,"stream":"video","pos":256,"t":15.76305,"n":2},
+{"session":0,"stream":"video","pos":258,"t":15.763098,"n":2},
+{"session":0,"stream":"video","pos":260,"t":16.515156,"n":4},
+{"session":0,"stream":"video","pos":264,"t":16.515289,"n":4},
+{"session":0,"stream":"video","pos":268,"t":16.515363,"n":4},
+{"session":0,"stream":"video","pos":272,"t":17.279274},
+{"session":0,"stream":"video","pos":273,"t":17.279405,"n":2},
+{"session":0,"stream":"video","pos":275,"t":17.27948,"n":3},
+{"session":0,"stream":"video","pos":278,"t":17.279541,"n":3},
+{"session":0,"stream":"video","pos":281,"t":17.279665,"n":3},
+{"session":0,"stream":"video","pos":284,"t":18.025275,"n":3},
+{"session":0,"stream":"video","pos":287,"t":18.025409,"n":2},
+{"session":0,"stream":"video","pos":289,"t":18.025496,"n":5},
+{"session":0,"stream":"video","pos":294,"t":18.025542,"n":2},
+{"session":0,"stream":"video","pos":296,"t":18.777661,"n":4},
+{"session":0,"stream":"video","pos":300,"t":18.777799,"n":4},
+{"session":0,"stream":"video","pos":304,"t":18.777872,"n":2},
+{"session":0,"stream":"video","pos":306,"t":18.777918,"n":2},
+{"session":0,"stream":"video","pos":308,"t":19.528168,"n":4},
+{"session":0,"stream":"video","pos":312,"t":19.528282,"n":5},
+{"session":0,"stream":"video","pos":317,"t":19.528338,"n":3},
+{"session":0,"stream":"video","pos":320,"t":20.279391,"n":2},
+{"session":0,"stream":"video","pos":322,"t":20.279537,"n":5},
+{"session":0,"stream":"video","pos":327,"t":20.279613,"n":5},
+{"session":0,"stream":"video","pos":332,"t":21.040381,"n":4},
+{"session":0,"stream":"video","pos":336,"t":21.040505,"n":2},
+{"session":0,"stream":"video","pos":338,"t":21.040589,"n":5},
+{"session":0,"stream":"video","pos":343,"t":21.040629},
+{"session":0,"stream":"video","pos":344,"t":21.783089,"n":4},
+{"session":0,"stream":"video","pos":348,"t":21.783213,"n":4},
+{"session":0,"stream":"video","pos":352,"t":21.783282,"n":2},
+{"session":0,"stream":"video","pos":354,"t":21.783327,"n":2},
+{"session":0,"stream":"video","pos":356,"t":22.539184,"n":2},
+{"session":0,"stream":"video","pos":358,"t":22.539306,"n":4},
+{"session":0,"stream":"video","pos":362,"t":22.539377,"n":3},
+{"session":0,"stream":"video","pos":365,"t":22.539494,"n":3},
+{"session":0,"stream":"video","pos":368,"t":23.296199},
+{"session":0,"stream":"video","pos":369,"t":23.296309,"n":2},
+{"session":0,"stream":"video","pos":371,"t":23.296377,"n":2},
+{"session":0,"stream":"video","pos":373,"t":23.296538,"n":2},
+{"session":0,"stream":"video","pos":375,"t":23.296606,"n":2},
+{"session":0,"stream":"video","pos":377,"t":23.296664,"n":3},
+{"session":0,"stream":"video","pos":380,"t":24.052183,"n":3},
+{"session":0,"stream":"video","pos":383,"t":24.052321,"n":4},
+{"session":0,"stream":"video","pos":387,"t":24.052397,"n":4},
+{"session":0,"stream":"video","pos":391,"t":24.052439},
+{"session":0,"stream":"video","pos":392,"t":24.797562,"n":2},
+{"session":0,"stream":"video","pos":394,"t":24.797708,"n":5},
+{"session":0,"stream":"video","pos":399,"t":24.797795,"n":4},
+{"session":0,"stream":"video","pos":403,"t":24.797838},
+{"session":0,"stream":"video","pos":404,"t":25.549333,"n":3},
+{"session":0,"stream":"video","pos":407,"t":25.549459,"n":2},
+{"session":0,"stream":"video","pos":409,"t":25.549524,"n":3},
+{"session":0,"stream":"video","pos":412,"t":25.549658,"n":3},
+{"session":0,"stream":"video","pos":415,"t":25.549701},
+{"session":0,"stream":"video","pos":416,"t":26.297585,"n":4},
+{"session":0,"stream":"video","pos":420,"t":26.29772,"n":4},
+{"session":0,"stream":"video","pos":424,"t":26.297784},
+{"session":0,"stream":"video","pos":425,"t":26.29784,"n":3},
+{"session":0,"stream":"video","pos":428,"t":27.054654,"n":3},
+{"session":0,"stream":"video","pos":431,"t":27.054791,"n":4},
+{"session":0,"stream":"video","pos":435,"t":27.054862,"n":3},
+{"session":0,"stream":"video","pos":438,"t":27.054908,"n":2},
+{"session":0,"stream":"video","pos":440,"t":27.792597,"n":2},
+{"session":0,"stream":"video","pos":442,"t":27.792752,"n":5},
+{"session":0,"stream":"video","pos":447,"t":27.792826,"n":5},
+{"session":0,"stream":"video","pos":452,"t":28.545255,"n":4},
+{"session":0,"stream":"video","pos":456,"t":28.545382,"n":2},
+{"session":0,"stream":"video","pos":458,"t":28.545464,"n":6},
+{"session":0,"stream":"video","pos":464,"t":29.310849,"n":2},
+{"session":0,"stream":"video","pos":466,"t":29.310963},
+{"session":0,"stream":"video","pos":467,"t":29.311035,"n":2},
+{"session":0,"stream":"video","pos":469,"t":29.311094,"n":2},
+{"session":0,"stream":"video","pos":471,"t":29.311245,"n":2},
+{"session":0,"stream":"video","pos":473,"t":29.311304,"n":3},
+{"session":0,"stream":"video","pos":476,"t":30.018648,"n":3},
+{"session":0,"stream":"video","pos":479,"t":30.018778,"n":5},
+{"session":0,"stream":"video","pos":484,"t":30.018843,"n":4},
+{"session":0,"stream":"video","pos":488,"t":30.019101}
+]}

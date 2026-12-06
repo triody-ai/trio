@@ -1,4 +1,5 @@
-"""FlashAttention for Hopper (3) and data-center Blackwell (4), as `full_attention`.
+"""FlashAttention for Hopper (3) and data-center Blackwell (4), as `full_attention`; and Hopper's over a run of keys
+a row, the keys before a row's start none of its, as `window_attention`.
 
 At MiniMax-H3's sequence (38k rows, 128-wide heads, no mask) each is the
 fastest attention its card has; elsewhere the torch reference serves.
@@ -57,8 +58,19 @@ def hopper(device: torch.device) -> bool:
 
 @register("full_attention", hopper)
 def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    o = fa3().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
-    return (o[0] if isinstance(o, tuple) else o)[0]
+    one = q.dim() == 3
+    o = fa3().flash_attn_func(*(x.contiguous()[None] if one else x.contiguous() for x in (q, k, v)))
+    o = o[0] if isinstance(o, tuple) else o
+    return o[0] if one else o
+
+
+@register("window_attention", hopper)
+def window_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, start: torch.Tensor) -> torch.Tensor:
+    """FlashAttention-3 over one run of keys a row, the keys before `start` padding: 12% faster at Self-Forcing's
+    window than over its pages (616 against 544 TFLOP/s on an H200), whose 4680 keys are no multiple of a tile."""
+    full = torch.full_like(start, k.shape[1])
+    o = fa3().flash_attn_with_kvcache(q, k, v, cache_seqlens=full, cache_leftpad=start, causal=False)
+    return o[0] if isinstance(o, tuple) else o
 
 
 @cache
@@ -80,5 +92,7 @@ def blackwell(device: torch.device) -> bool:
 
 @register("full_attention", blackwell)
 def full_attention_fa4(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    o = fa4().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
-    return (o[0] if isinstance(o, tuple) else o)[0]
+    one = q.dim() == 3
+    o = fa4().flash_attn_func(*(x.contiguous()[None] if one else x.contiguous() for x in (q, k, v)))
+    o = o[0] if isinstance(o, tuple) else o
+    return o[0] if one else o

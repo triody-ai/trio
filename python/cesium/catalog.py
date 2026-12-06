@@ -183,6 +183,18 @@ ROWS = (
         extra=("diffusers", "h3"),
         server="videos",
     ),
+    Row(
+        "self-forcing",
+        "Video played as it is made, steered as it plays",
+        "gdhe17/Self-Forcing",
+        ("/v1/videos",),
+        pipelines.self_forcing,
+        curl=f'/v1/videos {JSON} -d \'{{"prompt": "A lighthouse at dusk, waves below.", "seconds": 10}}\'',
+        file="checkpoints/self_forcing_dmd.pt",
+        extra=("diffusers", "self-forcing"),
+        workload="video",
+        server="live",
+    ),
 )
 BY = {r.pipeline: r for r in ROWS}
 

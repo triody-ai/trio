@@ -70,8 +70,10 @@ Truncation takes back: at a position it rolls the writer back (for an AR
 node: fewer tokens, its last kept token re-run for logits) and
 everything downstream with it, to be made again, which is how rejected
 speculation works without special machinery. What can be rolled back is
-what can be made again: a node that writes one stream and still has what
-it read. A denoising node cannot be.
+what can be made again: a node whose streams advance together, cut at the
+same position, that still has what it read and what its next step attends
+to. A node that keeps a window of context goes back only as far as its
+window still reaches. A denoising node cannot be.
 
 A clock need not have started. A stream the world gives tells its time
 only when the world starts giving it (a call's microphone, at its first
@@ -139,7 +141,15 @@ compared. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
 stream no node writes is one the client gives. A node advances over at
 most one stream; a denoising node may read several, each whole, one after
-another (a prompt's hidden states, then its conditions). The pipeline names steppers,
+another (a prompt's hidden states, then its conditions). An
+autoregressive node may instead read its input for what conditions it
+(`reads_newest`): each step takes the newest element there is and waits
+for none after the first, so a video's prompt changed as it plays
+conditions its next block. A dated step after the first waits until it
+has to start, as long as the world may still change what conditions it:
+the blocks of a video are made as late as they can be, so what plays is
+what was asked last, and not what was asked when the block was made
+ahead. The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a session is opened.
 
@@ -174,7 +184,9 @@ preempts the most recently admitted one rather than stalling. New work
 whose input is whole simply waits. New work the world is still feeding
 cannot wait, for memory or for time: it is let in at the door only if its
 pages are there and a round of every stepper still fits in a beat with it,
-and is refused otherwise, with the reason.
+and is refused otherwise, with the reason. A beat is how often the world
+gives a step's worth (a call's microphone) or asks for one (a video's
+blocks, played at their rate).
 
 The cost of a step is additive in a small per-step resource vector
 (rows, tokens, tokens × context, state bytes). The function of the sum is
@@ -217,8 +229,10 @@ is refused there and not failed at the step that finds no slot.
 
 ## Process model
 
-One scheduler, whatever the devices. Each device's steppers run in order
-on a worker, so a page is never reused under a step in flight; a stepper
+One scheduler, whatever the devices. Each device's steppers take turns
+on a worker, the batch due first first, so a page is never reused under a
+step in flight and a later stage is not made to wait behind an earlier
+one's work for later output; a stepper
 whose steps hold no pages may have a worker of its own. A worker that finishes
 a step ticks the scheduler itself, so the devices keep each other busy
 without a thread in between. Python runs the math (model code, kernels)

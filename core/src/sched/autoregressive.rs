@@ -86,6 +86,14 @@ impl Autoregressive {
         if let (true, Some(second)) = (last, second) {
             streams[second].close();
         }
+        if self.newest {
+            // What it read is done with once a newer one is there: the newest stays, for the steps to come.
+            consumed_input = node
+                .inputs
+                .first()
+                .and_then(|&s| streams[s].newest())
+                .map(|e| e.pos);
+        }
         if let Some(f) = self.reading.as_mut() {
             // Every page the step took is an input position consumed, and a new piece to say.
             if !embeds.is_empty() {
@@ -327,7 +335,9 @@ impl Autoregressive {
             return ready && main.credit() >= 1 && room;
         }
         let will_sample = sampling.max_new > 0;
-        (!will_sample || main.credit() >= 1) && room
+        // A node conditioned on the newest of its input waits for the first, and for nothing after.
+        let conditioned = !self.newest || input_of(session, n).1.newest().is_some();
+        (!will_sample || main.credit() >= 1) && room && conditioned
     }
 
     /// At its first step, the pages of as much of the prompt as another node has computed are found in the
@@ -416,6 +426,7 @@ impl Autoregressive {
             reading,
             cut,
             cond,
+            newest,
             ..
         } = self;
         let (class, tpp) = spec.kv();
@@ -502,6 +513,10 @@ impl Autoregressive {
         } else {
             Vec::new()
         };
+        let cond = match (*newest, pipeline.nodes[n].inputs.first()) {
+            (true, Some(&input)) => streams[input].newest().map(|e| e.payload.clone()),
+            _ => cond.clone(),
+        };
         let kind = StepKind::Autoregressive {
             tokens: chunk,
             start: *num_computed_tokens as u64,
@@ -518,7 +533,7 @@ impl Autoregressive {
             context,
             last,
             cut: *cut,
-            cond: cond.clone(),
+            cond,
         };
         Some((kind, res))
     }
@@ -545,9 +560,17 @@ impl Autoregressive {
         cond: Option<Payload>,
         now_ns: u64,
     ) -> Result<Self, String> {
-        let reads = !node.inputs.is_empty();
+        // A node conditioned on the newest of its input reads no positions of it: its own are its prompt's and
+        // what it says, as a node's that reads nothing.
+        let reads = !node.inputs.is_empty() && !spec.reads_newest;
         if spec.kv_class.is_none() {
             return Err(format!("stepper {} has no KV class", node.stepper));
+        }
+        if spec.reads_newest && node.inputs.is_empty() {
+            return Err(format!(
+                "node {} is conditioned on the newest of its input, and reads none",
+                node.name
+            ));
         }
         let tpp = spec.tokens_per_page;
         let (tokens, reading) = match (reads, prompt) {
@@ -598,6 +621,7 @@ impl Autoregressive {
             reading,
             cut: false,
             cond,
+            newest: spec.reads_newest,
             done: false,
         })
     }
@@ -742,6 +766,8 @@ impl Autoregressive {
                 pos.saturating_sub(u64::from(r.warmup).saturating_sub(1))
             }
             Some(_) => main.head(),
+            // The newest element conditions the next step: it is due when that step is.
+            None if self.newest => main.head(),
             None => 0,
         }
     }
@@ -769,9 +795,25 @@ impl Autoregressive {
         }
     }
 
-    /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
+    /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone; nor one
+    /// conditioned on the newest of its input, whose conditions before the newest are gone.
     pub(super) fn restartable(&self) -> bool {
+        self.reading.is_none() && !self.newest
+    }
+
+    /// Whether the node can be rolled back: it keeps what it read to make what it keeps, or it read nothing.  One
+    /// conditioned on the newest of its input says again what it takes back, on what conditions it now.
+    pub(super) fn rewindable(&self) -> bool {
         self.reading.is_none()
+    }
+
+    /// Whether the node, rolled back to `head` positions of output, still has what its next step attends to:
+    /// one that cannot start over cannot go back past the pages a window of context has let go.
+    pub(super) fn keeps(&self, spec: &Manifest, head: u64) -> bool {
+        let prompt = self.tokens.len() - self.generated as usize;
+        let next = self.num_computed_tokens.min(prompt + head as usize - 1);
+        let into_kept = spec.keep_prompt && self.base > 0;
+        self.restartable() || (attends_from(spec, next) >= self.base && !into_kept)
     }
 
     /// Preempted: its pages go back to the arena, and it starts over from its prompt when it next runs.
@@ -813,7 +855,7 @@ impl Autoregressive {
             }
         }
         let (class, tpp) = spec.kv();
-        if *num_computed_tokens < *base || (spec.keep_prompt && *base > 0) {
+        if attends_from(spec, *num_computed_tokens) < *base || (spec.keep_prompt && *base > 0) {
             // Before what a context bound kept, or into a table that is no longer one run of positions: from
             // the start again.
             *num_computed_tokens = 0;
@@ -828,5 +870,15 @@ impl Autoregressive {
             arena.free(class, p);
         }
         *done = false;
+    }
+}
+
+/// The first position the step at `pos` attends to, from the first of its page: where it keeps a window of
+/// context (and no prompt beside it), the window's, which ends with its own; otherwise the first.
+fn attends_from(spec: &Manifest, pos: usize) -> usize {
+    let tpp = spec.tokens_per_page as usize;
+    match spec.sliding_window as usize {
+        0 => 0,
+        w => (pos + 1).saturating_sub(w.max(tpp)) / tpp * tpp,
     }
 }

@@ -370,7 +370,7 @@ fn a_refused_truncate_changes_nothing() {
     assert_eq!(s.sessions[&1].streams[2].head(), head);
     assert_eq!(
         s.truncate(1, 0, 0),
-        Err("cannot truncate a node that writes more than one stream".into())
+        Err("cannot truncate a node whose streams do not advance together".into())
     );
 }
 

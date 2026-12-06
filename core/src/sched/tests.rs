@@ -1212,6 +1212,7 @@ fn deadline_propagates_upstream() {
                 reading: None,
                 cut: false,
                 cond: None,
+                newest: false,
                 done: false,
             }),
             NodeState::from(Window {
@@ -1220,6 +1221,7 @@ fn deadline_propagates_upstream() {
                 start: 0,
                 cond: None,
                 done: false,
+                state: Vec::new(),
             }),
         ],
         streams: vec![
@@ -1585,4 +1587,73 @@ fn block_hashes_chain_and_resume() {
     let other = block_hashes(&[0, 1, 2, 3, 9, 9, 9, 9], 4, 0, &[], 0);
     assert_eq!(other[0], all[0]);
     assert_ne!(other[1], all[1]);
+}
+
+#[test]
+fn a_windows_state_is_its_sessions_and_outlives_it_while_a_step_of_it_is_in_flight() {
+    // A window keeping state between its steps (a causal decoder's) gets its pages at its first step and the
+    // same pages at every step after; aborted while a step is out, they stay the step's until it is back.
+    let mut s = window_sched();
+    let state = s.arena.class("state", MB);
+    s.steppers[1].spec.state_pages = Some((state, 2));
+    let mut prompts = HashMap::new();
+    prompts.insert(0, Payload::Tokens(vec![1]));
+    let mut sampling = HashMap::new();
+    sampling.insert(
+        0,
+        SamplingParams {
+            max_new: 8,
+            eos: vec![],
+            ..Default::default()
+        },
+    );
+    s.open(
+        1,
+        window_pipeline(),
+        prompts,
+        sampling,
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let mut held: Vec<Vec<PageId>> = Vec::new();
+    let mut out = None;
+    for _ in 0..20 {
+        for l in s.schedule(0) {
+            match &l.steps[0].kind {
+                StepKind::Autoregressive { .. } => {
+                    s.complete(l.id, vec![StepOutput::token(3)], 0.001).unwrap()
+                }
+                StepKind::Window { state, .. } => {
+                    held.push(state.clone());
+                    if held.len() < 2 {
+                        let made = StepOutput::elements(vec![(Payload::Bytes(vec![0]), 1)]);
+                        s.complete(l.id, vec![made], 0.001).unwrap();
+                    } else {
+                        out = Some(l.id);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        if out.is_some() {
+            break;
+        }
+    }
+    let out = out.expect("the window ran twice");
+    assert_eq!(held[0].len(), 2);
+    assert_eq!(held[0], held[1]);
+    let refs = |s: &Scheduler| -> Vec<u32> {
+        held[1]
+            .iter()
+            .map(|&p| s.arena.refcount(state, p))
+            .collect()
+    };
+    assert_eq!(refs(&s), vec![2, 2]);
+    s.abort(1, "aborted");
+    assert_eq!(refs(&s), vec![1, 1]);
+    let _ = s.complete(out, vec![StepOutput::nothing()], 0.001);
+    assert_eq!(refs(&s), vec![0, 0]);
 }

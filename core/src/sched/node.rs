@@ -64,7 +64,7 @@ impl NodeState {
         match &mut self.0 {
             Way::Autoregressive(node) => node.free(spec, arena),
             Way::Denoise(node) => node.free(spec, arena),
-            Way::Window(_) => {}
+            Way::Window(node) => node.free(spec, arena),
         }
     }
 
@@ -189,7 +189,7 @@ impl NodeState {
         match &self.0 {
             Way::Autoregressive(node) => node.holds(spec, outputs),
             Way::Denoise(node) => (None, node.pages.len(), None),
-            Way::Window(_) => (None, 0, outputs.first()),
+            Way::Window(node) => (None, node.state.len(), outputs.first()),
         }
     }
 
@@ -263,10 +263,24 @@ impl NodeState {
     /// Whether the node can be rolled back, and if not, why.
     pub(super) fn rewindable(&self) -> Result<(), String> {
         match &self.0 {
-            Way::Autoregressive(node) if !node.restartable() => {
+            Way::Autoregressive(node) if !node.rewindable() => {
                 Err("cannot truncate a node that reads pages".into())
             }
             Way::Denoise(_) => Err("cannot truncate a denoising node".into()),
+            // What it keeps between steps is of everything it read: it cannot be had again as it was earlier.
+            Way::Window(node) if !node.state.is_empty() => {
+                Err("cannot truncate a node that keeps state between its steps".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the node, rolled back to `head` positions of its output, can go on from there, and if not, why.
+    pub(super) fn keeps(&self, spec: &Manifest, head: u64) -> Result<(), String> {
+        match &self.0 {
+            Way::Autoregressive(node) if !node.keeps(spec, head) => Err(format!(
+                "cannot truncate to {head}: the node no longer keeps what it would go on from"
+            )),
             _ => Ok(()),
         }
     }
@@ -282,7 +296,7 @@ impl NodeState {
     /// input is cut back to there.  A window says; any other begins again.
     pub(super) fn made_from(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
         self.window()
-            .map_or(0, |node| node.out_of(main, spec.advance.stride(), pos))
+            .map_or(0, |node| node.out_of(main, spec.advance.stride(), pos, 0))
     }
 
     /// Rolled back: its first output now ends at `head`, and of a window's input what is left was made of
@@ -318,10 +332,10 @@ impl NodeState {
 
     /// The position of the node's outputs (they advance together) that position `pos` of its input goes
     /// into; `main` is its first output.
-    pub(super) fn out_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+    pub(super) fn out_of(&self, spec: &Manifest, main: &Stream, pos: u64, elsewhere: u64) -> u64 {
         match &self.0 {
             Way::Autoregressive(node) => node.out_of(spec, main, pos),
-            Way::Window(node) => node.out_of(main, spec.advance.stride(), pos),
+            Way::Window(node) => node.out_of(main, spec.advance.stride(), pos, elsewhere),
             Way::Denoise(_) => 0,
         }
     }

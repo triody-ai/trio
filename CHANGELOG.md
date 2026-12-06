@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+Self-Forcing is served (`cesium serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
+distilled to make a video three latent frames at a time, played as it is
+made and steered as it plays (`POST /v1/videos/{id}/prompt`). A block is a
+step of an autoregressive node and a page of keys and values, the video's
+frames a stream on a clock, so the blocks of every video due together are
+one batch, the one due soonest goes first, and a video the card could not
+keep on time is refused at the door. The scheduler gained what it needed
+and no more: a node conditioned on the newest element of its input
+(`Manifest.reads_newest`), rolled back only as far as its window still
+holds, and a beat from a dated stream a node writes. `cesium bench
+self-forcing` counts a video's frames as its viewer gets them (the
+`video` workload): on an H200 one video plays on time, its first frames
+0.40 s after it is asked for, and a second is refused. A block after the
+first is made as late as it can be (a step the world may still steer
+waits until it has to start), so a prompt plays within about a second
+and a half of being given, however long the video has played.
+
 `cesium serve kyutai/moshiko-pytorch-bf16` (or `moshika`) serves kyutai's
 Moshi as a call on `/v1/realtime`, on the model code that serves
 PersonaPlex: what differs between the two checkpoints is read from the

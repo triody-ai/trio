@@ -311,6 +311,7 @@ pub(crate) struct Batch {
     pub stepper: usize,
     pub steps: Vec<Py<Step>>,
     pub tokens: u64,
+    pub due_ns: u64,
 }
 
 fn elements_to_py(py: Python<'_>, elements: &[Element]) -> PyResult<Vec<(u64, u64, Py<PyAny>)>> {
@@ -393,8 +394,10 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             last,
             emit,
             cond,
+            state,
         } => {
             step.kind = "window".into();
+            step.state = state.clone();
             step.fresh = *fresh;
             step.emit = emit.clone();
             step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
@@ -543,6 +546,7 @@ impl PyScheduler {
             per_element: u32,
             sliding_window: u64,
             keep_prompt: bool,
+            reads_newest: bool,
             chunk_rows: u32,
             chunk_tokens: Vec<u32>,
             position_rows: Vec<u32>,
@@ -606,6 +610,7 @@ impl PyScheduler {
                 worker,
                 emit_beside,
                 keep_prompt,
+                reads_newest,
                 slots,
             },
             knobs,
@@ -851,6 +856,7 @@ impl PyScheduler {
                         stepper: l.stepper,
                         steps,
                         tokens: l.resource.tokens,
+                        due_ns: l.due_ns,
                     },
                 )
             })

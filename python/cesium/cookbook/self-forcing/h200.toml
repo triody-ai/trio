@@ -1,0 +1,42 @@
+# How self-forcing is served on h200: cesium serve reads this, cesium tune writes it.
+model = "self-forcing"
+card = "h200"
+sessions = 1
+
+[tuned]
+by = "bench"
+on = "2026-12-05"
+held = 1
+slo = "every frame of a 30 s video on time at 16 fps, the first within 2 s"
+commit = "822ef42"
+runs = "bench/results/self-forcing/h200.json"
+
+[steppers."umt5"]
+release = "hold"
+guard_ms = "measured"
+samples = 256
+least = 16
+quantile = 0.99
+forget = 0.995
+clamp = 2.0
+settle = 0.1
+
+[steppers."generator"]
+release = "hold"
+guard_ms = "measured"
+samples = 256
+least = 16
+quantile = 0.99
+forget = 0.995
+clamp = 2.0
+settle = 0.1
+
+[steppers."wan_vae"]
+release = "hold"
+guard_ms = "measured"
+samples = 256
+least = 16
+quantile = 0.99
+forget = 0.995
+clamp = 2.0
+settle = 0.1

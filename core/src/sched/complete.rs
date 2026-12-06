@@ -21,6 +21,7 @@ impl Scheduler {
     ) -> Result<(), String> {
         let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
+        self.hold_state(&l, false);
         if outputs.len() != l.steps.len() {
             return Err(format!(
                 "batch {batch}: {} steps, {} outputs",
@@ -50,6 +51,9 @@ impl Scheduler {
         ran.seconds.observe(elapsed_s);
         ran.rows.observe(l.steps.len() as f64);
         let emit_class = self.steppers[l.stepper].spec.emit;
+        if let Some(out) = outputs.iter().find(|o| !o.elements.is_empty()) {
+            self.steppers[l.stepper].made = out.elements.iter().map(|&(_, len)| len).sum();
+        }
         for (step, out) in l.steps.into_iter().zip(outputs) {
             let lives = |s: &Session| s.lives[step.node] == step.life;
             if !self.sessions.get(&step.session).is_some_and(lives) {
@@ -165,6 +169,7 @@ impl Scheduler {
     pub fn fail_batch(&mut self, batch: u64, reason: &str) -> Result<(), String> {
         let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
+        self.hold_state(&l, false);
         let mut seen = Vec::new();
         for step in &l.steps {
             if let Some(class) = self.steppers[l.stepper].spec.emit {
@@ -229,6 +234,25 @@ impl Scheduler {
         for e in elems {
             if let Payload::Pages { class, pages } = e.payload {
                 self.arena.free_all(class, &pages);
+            }
+        }
+    }
+
+    /// A batch in flight holds the resident state its steps write, as long as it is in flight: a session ended
+    /// under it (an abort) gives its pages back, and on a worker of its own the step would write into what the
+    /// arena had given someone else.
+    pub(super) fn hold_state(&mut self, batch: &Batch, hold: bool) {
+        let Some((class, _)) = self.steppers[batch.stepper].spec.state_pages else {
+            return;
+        };
+        for step in &batch.steps {
+            if let StepKind::Window { state, .. } = &step.kind {
+                for &p in state {
+                    match hold {
+                        true => self.arena.share(class, p),
+                        false => self.arena.free(class, p),
+                    }
+                }
             }
         }
     }

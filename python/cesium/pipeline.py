@@ -224,6 +224,25 @@ def h3(
     return p
 
 
+def self_forcing(encoder: str = "umt5", generator: str = "generator", decoder: str = "wan_vae") -> Pipeline:
+    """Self-Forcing: a video made a block at a time as it plays, steered by its prompt.  The client gives `prompt`,
+    an element a prompt, and appends another to change it; the encoder makes a page of each, the generator a block
+    of latents a step conditioned on the newest page, and the decoder a block of frames of each.  `generator.blocks`
+    says a block is made (its token is nothing); `decoder.frames` is the video, a block of RGB frames a position.
+
+    The generator runs at most two blocks ahead of the decoder: what it has made and the decoder has not is what
+    a prompt changed now no longer steers."""
+    p = Pipeline()
+    # The page the generator is conditioned on stays in the stream until a newer one is there: room for it and
+    # the next prompt's.
+    text = p.add(encoder, p.input("prompt"), outputs=("text",), buffer=2)
+    # Room for the block being decoded and the next: a block stays in the stream until it is decoded, so with room
+    # for one a decoder on a worker of its own would hold the generator up for every decode.
+    blocks, latents = p.add(generator, text, outputs=("blocks", "latents"), buffer=2)
+    p.output(blocks, p.add(decoder, latents, outputs=("frames",)))
+    return p
+
+
 def draw_names(draws: int) -> list[str]:
     """What a draw's nodes are named after their stepper: nothing for a single video, ".0", ".1", ... for draws."""
     return [""] if draws == 1 else [f".{i}" for i in range(draws)]

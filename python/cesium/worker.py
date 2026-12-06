@@ -82,19 +82,21 @@ def profiled(stepper, steps, device: torch.device) -> list:
         torch.cuda.synchronize(device)
     wall = time.perf_counter() - t0
     kernels = [
-        (e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total)
+        (e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total, e.count)
         for e in prof.key_averages()
         if e.device_type == torch.autograd.DeviceType.CUDA
     ]
     kinds: dict[str, float] = {}
-    for name, us in kernels:
+    for name, us, _ in kernels:
         kind = next((k for k, words in KINDS if any(w in name.lower() for w in words)), "other")
         kinds[kind] = kinds.get(kind, 0.0) + us / 1e6
     lines = [
         f"{device}: {stepper.manifest.name} step in {wall:.3f} s; on the device "
         + ", ".join(f"{k} {v:.3f} s" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))
     ]
-    lines += [f"  {us / 1e3:9.1f} ms  {name[:110]}" for name, us in sorted(kernels, key=lambda k: -k[1])[:15]]
+    lines += [
+        f"  {us / 1e3:9.1f} ms {n:6d}x  {name[:110]}" for name, us, n in sorted(kernels, key=lambda k: -k[1])[:20]
+    ]
     print("\n".join(lines), file=sys.stderr, flush=True)
     return outputs
 

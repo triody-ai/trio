@@ -126,6 +126,109 @@ def gated_add(x, h, gate, which, alpha=1.0):
 
 
 @triton.jit
+def _modulated_layer_norm(X, SHIFT, SCALE, WHICH, Y, eps, stride_x, stride_m, N: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    i = tl.arange(0, BLOCK)
+    ok = i < N
+    dt = Y.dtype.element_ty
+    x = tl.load(X + row * stride_x + i, mask=ok, other=0.0).to(tl.float32)
+    mean = tl.sum(x, 0) / N
+    c = tl.where(ok, x - mean, 0.0)
+    h = _rounded(c * tl.rsqrt(tl.sum(c * c, 0) / N + eps), dt)
+    m = tl.load(WHICH + row).to(tl.int64)
+    scale = tl.load(SCALE + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    shift = tl.load(SHIFT + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    h = _rounded(h * _rounded(1.0 + scale, dt), dt)
+    tl.store(Y + row * N + i, _rounded(h + shift, dt).to(dt), mask=ok)
+
+
+@register("modulated_layer_norm", cuda)
+def modulated_layer_norm(x, eps, shift, scale, which):
+    n, hidden = x.shape
+    if x.stride(1) != 1:
+        x = x.contiguous()
+    y = torch.empty(n, hidden, dtype=x.dtype, device=x.device)
+    _modulated_layer_norm[(n,)](
+        x,
+        shift,
+        scale,
+        which,
+        y,
+        eps,
+        x.stride(0),
+        shift.stride(0),
+        N=hidden,
+        BLOCK=triton.next_power_of_2(hidden),
+        num_warps=4 if hidden <= 1024 else 8,
+    )
+    return y
+
+
+@triton.jit
+def _normed_rows(
+    X,
+    W,
+    ROT,
+    OUT,
+    PAGE,
+    eps,
+    stride_x,
+    stride_page,
+    tokens,
+    WIDTH: tl.constexpr,
+    PAIRS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """One row: its channels as pairs (2i, 2i + 1), BLOCK pairs; normed over WIDTH, turned when PAIRS > 0."""
+    row = tl.program_id(0).to(tl.int64)
+    p = tl.arange(0, BLOCK)
+    ok = p < WIDTH // 2
+    dt = OUT.dtype.element_ty
+    src = X + row * stride_x + 2 * p
+    a = tl.load(src, mask=ok, other=0.0).to(tl.float32)
+    b = tl.load(src + 1, mask=ok, other=0.0).to(tl.float32)
+    inv = tl.rsqrt((tl.sum(a * a, 0) + tl.sum(b * b, 0)) / WIDTH + eps)
+    a = _rounded(_rounded(a * inv, dt) * tl.load(W + 2 * p, mask=ok, other=0.0).to(tl.float32), dt)
+    b = _rounded(_rounded(b * inv, dt) * tl.load(W + 2 * p + 1, mask=ok, other=0.0).to(tl.float32), dt)
+    if PAIRS > 0:  # in float64, as Wan turns them; rounded to float32 on the way back, as torch converts
+        f = ROT + row * (2 * PAIRS) + 2 * (p % PAIRS)
+        c = tl.load(f, mask=ok, other=0.0)
+        s = tl.load(f + 1, mask=ok, other=0.0)
+        a64, b64 = a.to(tl.float64), b.to(tl.float64)
+        a, b = (a64 * c - b64 * s).to(tl.float32), (a64 * s + b64 * c).to(tl.float32)
+    page = tl.load(PAGE + row // tokens).to(tl.int64)
+    dst = OUT + page * stride_page + (row % tokens) * WIDTH + 2 * p
+    tl.store(dst, a.to(dt), mask=ok)
+    tl.store(dst + 1, b.to(dt), mask=ok)
+
+
+@register("normed_rows", cuda)
+def normed_rows(x, weight, eps, rot, out, page):
+    n, width = x.shape
+    if x.stride(1) != 1 or out.stride(2) != 1 or out.stride(1) != width:
+        raise ValueError("normed_rows reads rows of x and writes rows of out whose channels are contiguous")
+    pairs = 0 if rot is None else rot.shape[-1]
+    rot = torch.view_as_real(rot) if rot is not None else x
+    if pairs and not rot.is_contiguous():
+        rot = rot.contiguous()
+    _normed_rows[(n,)](
+        x,
+        weight,
+        rot,
+        out,
+        page,
+        eps,
+        x.stride(0),
+        out.stride(0),
+        out.shape[1],
+        WIDTH=width,
+        PAIRS=pairs,
+        BLOCK=triton.next_power_of_2(width // 2),
+        num_warps=4,
+    )
+
+
+@triton.jit
 def _qkv_rows(
     QKV,
     QN,
