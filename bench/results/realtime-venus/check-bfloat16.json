@@ -1,0 +1,74 @@
+{
+ "dtype": "bfloat16",
+ "vendor_dtype": "float32",
+ "seconds": 110,
+ "text": {
+  "vendor": 542,
+  "trio": 438,
+  "agree": 42,
+  "first_difference": {
+   "at": 42,
+   "vendor": [
+    220,
+    151718,
+    151684,
+    151683,
+    151706,
+    437,
+    2924,
+    17933
+   ],
+   "trio": [
+    13,
+    220,
+    151718,
+    151684,
+    151683,
+    151706,
+    151748,
+    20485
+   ]
+  }
+ },
+ "codes": {
+  "vendor": 985,
+  "trio": 425,
+  "agree": 0,
+  "units_held": 110,
+  "first_difference": {
+   "at": 0,
+   "vendor": [
+    1789,
+    165,
+    4601,
+    5671,
+    5591,
+    3647,
+    138,
+    68
+   ],
+   "trio": [
+    1736,
+    2112,
+    165,
+    2414,
+    5671,
+    5591,
+    3647,
+    138
+   ]
+  }
+ },
+ "told": {
+  "30": 14,
+  "60": 15
+ },
+ "turns": {
+  "vendor": 11,
+  "trio": 5
+ },
+ "token_for_token": false,
+ "took_s": 3.7,
+ "vendor_seconds_a_unit": 0.09997837478294969,
+ "said": "Got it. I will plan a three-day road trip with safe pacing. <delegate>Plan a three-day road trip with safe pacing, including daily driving times and rest stops<delegate>The weather in Singapore is sunny and 31 degreesHow many cars are there in the pictureYour meeting with Alice moved to Friday at three in the afternoonHow many cars are there in the picture"
+}

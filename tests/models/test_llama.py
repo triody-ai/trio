@@ -74,3 +74,23 @@ def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     expected = [hf_generate(model, p, 6) for p in prompts]
     assert trio_generate(tmp_path, prompts, 6) == expected
     assert trio_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
+
+
+def test_a_position_hours_past_the_checkpoints_is_turned_as_exactly_as_one_inside_them():
+    """A call that keeps its window in place runs its positions on past the checkpoint's, for as long as it
+    lasts: ten hours of Realtime-Venus's seconds is 3.5 million.  An angle of float32 there is off by a tenth of
+    a turn; `Llama.rotary` takes whole turns off it in float64 first, and is as exact as float32's cos and sin
+    are, wherever the position."""
+    from types import SimpleNamespace
+
+    d, theta, n = 128, 1e6, 4096
+    inv = 1.0 / theta ** (torch.arange(0, d, 2, dtype=torch.float64) / d)
+    table = torch.arange(n, dtype=torch.float32)[:, None] * inv.float()[None, :]
+    held = SimpleNamespace(cos=table.cos(), sin=table.sin(), inv=inv)
+    positions = torch.tensor([n, n + 1, 10**5, 10**6, 3_492_000, 10**7, 3_492_000 * 10])
+    cos, sin = Llama.rotary(held, positions)
+    exact = positions.double()[:, None] * inv[None, :]
+    assert (cos.double() - exact.cos()).abs().max() < 1e-6
+    assert (sin.double() - exact.sin()).abs().max() < 1e-6
+    rough = positions.float()[:, None] * inv.float()[None, :]
+    assert (rough.cos().double() - exact.cos()).abs().max() > 1e-2

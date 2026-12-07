@@ -79,15 +79,29 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         let Applied {
             consumed_input,
+            read,
+            said,
+            consumed_beside,
             finished,
+            cut,
         } = {
             let (node, streams) = (&session.pipeline.nodes[n], &mut session.streams[..]);
             session.nodes[n].apply(&step.kind, out, &spec, &mut self.arena, node, streams)?
         };
+        let state = &mut self.steppers[session.steppers[n]];
+        state.seen.read = state.seen.read.max(read.unwrap_or(0));
+        if let Some(said) = said {
+            keep(&mut state.seen.said, said, state.knobs.samples);
+        }
         let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
             let (reader, input) = input_reader(&session.pipeline, n);
             dropped = session.streams[input].advance(reader, to, spec.advance.lookback());
+        }
+        if let Some(to) = consumed_beside {
+            let s = session.pipeline.nodes[n].inputs[1];
+            let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
+            dropped.extend(session.streams[s].advance(reader, to, 0));
         }
         if finished {
             // A done node reads no more: its cursors must not hold their writers back.
@@ -96,7 +110,21 @@ impl Scheduler {
                 dropped.extend(session.streams[s].release(reader));
             }
         }
+        let main = session.pipeline.nodes[n].outputs[0];
+        let told = cut
+            .filter(|_| session.pipeline.outputs.contains(&main))
+            .map(|pos| (session.pipeline.streams[main].name.clone(), pos));
         self.release_elements(dropped);
+        if let Some((stream, pos)) = told {
+            self.events.push(
+                Event::Cut {
+                    session: id,
+                    stream,
+                    pos,
+                }
+                .into(),
+            );
+        }
         self.emit(id);
         Ok(())
     }

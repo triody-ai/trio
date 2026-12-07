@@ -64,7 +64,11 @@ enough: a caller speaks over what a model is saying. The client closes
 the stream it reads, and the stretch it was in is over: no node behind
 it makes more of it, as far up as the node whose stretch it was, which
 is told with its next step and ends its turn as it would have ended one
-itself. That is barge-in, and it takes nothing back.
+itself. What that node made for the stretch in a step already under way
+when the stretch closed has nowhere to go, and is dropped. The client is
+told at which position of the node's first stream it was told (`Cut`):
+what it says from there on, it says knowing. That is barge-in, and it
+takes nothing back.
 
 Truncation takes back: at a position it rolls the writer back (for an AR
 node: fewer tokens, its last kept token re-run for logits) and
@@ -149,7 +153,9 @@ conditions its next block. A dated step after the first waits until it
 has to start, as long as the world may still change what conditions it:
 the blocks of a video are made as late as they can be, so what plays is
 what was asked last, and not what was asked when the block was made
-ahead. The pipeline names steppers,
+ahead. A window reads one more beside the stream it advances over, whose
+elements wait for no stride: each is the next step's, whole (what a call
+is told, read between two of its seconds). The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a session is opened.
 
@@ -207,7 +213,13 @@ then never makes one batch of chunks and positions, writes down what each
 program was seen to take, and gives a prompt that has to give way the
 largest program that will be over in time, filled to its tokens. A call
 that picks up while others are talking has its prompt read between their
-frames.
+frames. A stepper that runs a prompt in one batch with positions gives
+its chunk the time the batch's other steps and those about to come leave,
+as the fit foresees it with the stepper's guard over that, and no more;
+the rest goes in what later batches leave. That bound is only as good as
+the fit, which has seen batches with chunks in them as they ran: a
+question asked of a call, answered on thousands of positions of what it
+recalls, is read over a few beats and makes no call late.
 
 Steps of a token a row are programs too, a captured graph for each of a
 few sizes of batch, and a batch runs as the smallest that holds it. Its

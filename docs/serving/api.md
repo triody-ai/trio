@@ -367,12 +367,15 @@ Every message is a JSON object with a `type`. Audio both ways is PCM16,
 mono, in base64, at the rates the line names when it opens. Both
 directions flow at once.
 
-Two models take calls.
+Three models take calls.
 [PersonaPlex](../cookbook/personaplex.md) says a frame for every frame
 it hears, and yields on its own when it is spoken over.
 [MiniCPM-o](../cookbook/minicpm-o.md) answers a second with a second of
 sound or with nothing, may be shown what a camera shows, and may be
-asked to stop. The line says which it is, below.
+asked to stop. [Realtime-Venus](../cookbook/realtime-venus.md) is
+MiniCPM-o that also hands off what takes long, as a function call, and
+speaks of the result when it is told it. The line says which it is,
+below.
 
 A server without a full-duplex model takes the socket only to close it,
 with code 1008 and the reason. A MiniMax-H3 server has no such route, and
@@ -392,7 +395,7 @@ loud while the call goes on.
                    "mutable_instructions": false, "mutable_chat_context": false, "mutable_tools": false,
                    "manual_function_calls": false, "auto_tool_reply_generation": false},
   "input_audio": {"rate": 24000, "frame": 1920}, "output_audio": {"rate": 24000},
-  "video": null, "cancel": false}}
+  "video": null, "cancel": false, "tools": []}}
 ```
 
 | Field | |
@@ -402,6 +405,7 @@ loud while the call goes on.
 | `output_audio` | `rate`: the rate of what the call hears. |
 | `video` | `null`, or `{"rate": 1.0}`: the model sees, and is shown what the call's camera shows this many times a second (MiniCPM-o). |
 | `cancel` | Whether `response.cancel` is done (MiniCPM-o) or refused (PersonaPlex). |
+| `tools` | The functions the model calls as it speaks, as a Realtime session says its tools: none, or Realtime-Venus's `delegate`, a task in words (`{"task": "..."}`). |
 
 ### What the client sends
 
@@ -411,14 +415,15 @@ loud while the call goes on.
 | `input_audio_buffer.append` | `audio`: the microphone, as it is heard. Pieces of any size; the server cuts frames of `input_audio.frame` samples from them on its own beat. |
 | `input_image_buffer.append` | To a model that sees: `image`, a JPEG or a PNG in base64, what the call's camera shows now. A camera may send as often as it likes; the model is shown the latest. |
 | `response.cancel` | To a model that can be asked to stop: the caller has heard enough of what the model is saying. Nothing more of the turn is made, and the server answers `response.cancelled`. What was sent already and not yet played is the client's to drop. |
+| `conversation.item.create` | To a model with `tools`: `item`, a `function_call_output` whose `output` is the result of a task it handed off, in words. The model reads it as soon as it may be told one, as the vendor's demo server lets one in: at once when it is listening and has answered all it heard, and otherwise when its turn, or its answer to the result before, is over. It speaks of it when it will; no `response.create` is needed. A result with nothing to say, or longer than 254 tokens, is refused with `invalid_event`. |
 | `input_audio_buffer.commit` | Hangs up: what was given goes in, and the call ends when the model has answered it. Closing the socket also ends the call, at once. |
 
 Anything else is answered with an `error` whose `code` is
 `not_supported`, and the call goes on: a `session.update` while a call
 is open (a call's session is what it began with), `response.cancel` to a
 model that yields on its own, an image to a model that does not see, an
-event the model has no use for (`conversation.item.create`, a tool's
-result). Audio sent when no call is open, as a client still does for a
+event the model has no use for (`conversation.item.create` to a model
+without `tools`). Audio sent when no call is open, as a client still does for a
 moment after it hangs up, is dropped without remark. Once a call is over,
 the same line may open another with another `session.update`.
 
@@ -430,7 +435,10 @@ the same line may open another with another `session.update`.
 | `session.updated` | The line is picked up: the model has read who it is, and what the caller says from now is answered from its first frame. `session.id` and `session.voice`. It comes as soon as that is so, a few tens of milliseconds on a server with room, and a caller speaks after it, not before. A server that has not found the time in five seconds refuses the call after all (`late`, 1013). Later ones tell the call where it stands, below. |
 | `response.output_audio.delta` | `delta`: the model's speech. PersonaPlex: a frame for every frame of microphone, whether or not the model is talking. MiniCPM-o: what it says when it speaks, and nothing while it listens. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
-| `trio.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
+| `trio.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen; a second the caller cut short (`response.cancel`) is answered where the model heard it was. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
+| `conversation.item.created` | A result the client gave (`item`, its `function_call_output` and `call_id`) has gone in: the model reads it now, and what it says next is its answer. |
+| `response.output_audio.done` | MiniCPM-o: a stretch of the model's speech is over, and all its sound has been sent as `response.output_audio.delta`: where a client's playing of what it said ends. A stretch ends with the model's turn, or, on Realtime-Venus, early, at a second that only hands a task off. |
+| `response.output_item.done` | A model with `tools` hands a task off: `item` is a `function_call`, its `name` the tool's and its `arguments` the task, with a `call_id` of its own. What it says of the task is no part of the transcript or the speech. The call goes on while the task is done; its result is a `conversation.item.create`. |
 | `response.cancelled` | The answer to `response.cancel`: the turn was cut. The call goes on. |
 | `error` | Below. |
 | `response.done` | The call is over. |
@@ -442,7 +450,10 @@ the same line may open another with another `session.update`.
 ```
 
 `code` says which in a word, and `retryable` whether the same call is
-worth making again: here, a little later, or at another server.
+worth making again: here, a little later, or at another server. An error
+that answers an event the client gave an `event_id` carries it back, as
+OpenAI's Realtime API does, so that a client knows which of its events
+was not done.
 
 | `code` | `retryable` | | The call |
 |---|---|---|---|

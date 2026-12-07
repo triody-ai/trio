@@ -70,6 +70,83 @@ kyutai's ring had let go, and from there said other things than kyutai's
 loop. It now attends to its window to the frame: attention takes a
 window, and masks the positions of a call's oldest page that have left it.
 
+Realtime-Venus is served (`trio serve
+inclusionAI/Realtime-Venus/Realtime-Venus-Omni`): MiniCPM-o's call, with
+a model that hands off what takes long. The line asks the client to call
+a `delegate` function as OpenAI's Realtime API asks for a tool call, and
+the client's `conversation.item.create` with the result is read as soon
+as the model may be told one, as the vendor's demo reads it: a unit of
+its own between two seconds, the model listening and having answered all
+it heard. A window may read a stream beside its own, whose elements wait
+for no stride. `trio serve --delegate CONFIG` does the tasks itself,
+by the vendor's harness (Realtime-Venus-Harness) and its configuration,
+and tells each call their results as a client would. A model in a folder of a Hugging Face
+repository is served by `owner/name/folder`, and a repository of
+several models says how to serve each. A MiniCPM-o checkpoint downloaded
+from the Hub now has its flow and vocoder's files. A task the model ends
+with the end of its turn, as the checkpoint as often does, is handed off
+as one ended by `</delegate>`, as the vendor's harness takes it; before,
+it was dropped, and so were most of what Realtime-Venus-Omni asked.
+A unit the speech decoder said no code of, with no turn being spoken
+(Realtime-Venus handing a task off just after a turn), is handed over as
+no sound: before, nothing was, and its `trio.unit.done` waited for the
+next turn's sound, seconds later. MiniCPM-o says when a stretch of its
+speech is all sent (`response.output_audio.done`), where a client's
+playing of it ends; and
+an error that answers an event with an `event_id` carries it back, as
+OpenAI's Realtime API does.
+
+`trio serve --remember SECONDS` keeps that much of each Realtime-Venus
+call on the host, as the checkpoint's `memory_adapter` keeps it, and a
+call may be asked of it in words (`conversation.item.create`, a user's
+`input_text`): the question recalls the seconds the vendor's memory
+recalls and is answered on a branch of the call, a session the door
+counts, while what the call says is held back. A second is kept as what
+the backbone read of it and said, a twentieth of the vendor's KV, and
+what is recalled is computed again when asked. Off unless said.
+
+A call to MiniCPM-o or Realtime-Venus is put in step with every other:
+the server puts frames of silence before its first, so that each second
+it hears ends on the beat every call's does, and the calls' seconds are
+read as one batch. Calls that picked up apart were each read alone, a
+batch a call, at as many times a second as there were calls.
+
+A Realtime-Venus call past the seconds it keeps no longer moves its
+keys and values when a second is forgotten: they stay where they were
+computed, the second forgotten is hidden from the call's queries, and the
+pages wholly of it go back. Moving them took 19 ms a call a second on an
+H200, the call's whole window each time. What the call attends to is the
+vendor's (token for token in float32), and nearer exact in bfloat16,
+since nothing is turned again.
+
+The door books a beat of a node that reads an element whole and says a
+piece of it (MiniCPM-o's backbone, its speech decoder) as the batches it
+runs: one of every call's step that reads an element, then a batch of each
+position after it, of the calls still saying their piece there in all but
+the knobs' share of beats, as the stepper was seen to say pieces. It booked
+a beat as one batch of a position a call, and let in calls whose seconds
+took longer than a second.
+
+A prompt read in one batch with the positions of calls that are talking
+(MiniCPM-o's backbone) takes the time their steps leave it, and the rest
+of it goes in later batches: a question asked of a Realtime-Venus call,
+read on the seconds it recalls, made every call's second late with it.
+
+`scripts/realtime_delegate.py` drives a call that hands a task off as a
+client does: a line said, the task taken, the result told, and what the
+model says of it heard and timed.
+
+A node that reads a stream may keep a window of the elements it reads
+(`Manifest.sliding_elements`): past it the oldest stretch of its context
+is forgotten where it is, its stepper told what to hide (`step.forgot`),
+and the pages wholly of it go back, so it holds no more than it keeps.
+The door books it at its window, each element at its longest.
+A MiniCPM-o or Realtime-Venus call keeps its last 120 seconds so, as the
+vendor's loop keeps them; a call holds no more however long it runs, and
+the door books 2.3 GB of it. `trio serve --context N` keeps N positions as
+before.
+
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats
@@ -84,10 +161,13 @@ recipe for its card is served by where a tune starts from, and says so.
 
 `trio serve --context N` keeps N positions of a call in place of the
 model's own, and `--flow-steps` sets MiniCPM-o's Euler steps a chunk, so
-two servers compared keep the same window. MiniCPM-o says when each
-second of the microphone is answered (`trio.unit.done`), as SGLang-Omni
-says `sglang.unit.done`. A server prints every thread's stack to its log
-on `SIGUSR1`.
+two servers compared keep the same window. MiniCPM-o says when each second
+of the microphone is answered (`trio.unit.done`), as SGLang-Omni says
+`sglang.unit.done`; after `response.cancel` it still answers every second
+once, in order, and at the end of a call its last ones. A client is told where a node heard the stretch it was in
+was cut (`Cut`), and what the node made for that stretch in a step already
+under way is dropped. A server prints every thread's stack to its log on
+`SIGUSR1`.
 
 `python -m trio_engine.bench.caller` drives any of the realtime servers (trio,
 vLLM-Omni, SGLang-Omni) with calls that come and go at random, 20 ms of
@@ -95,6 +175,10 @@ microphone a packet, and `python -m trio_engine.bench.goodcall` reads its runs:
 how many Erlangs a card carries with 99 % of calls good within a latency
 budget, and each call's latency against the calls on the line
 (`bench/results/goodcall`).
+A call asked a task (a function call) is given its result back `--task`
+seconds later, and `goodcall` reads how long the result took to go in and
+then to be heard. With `--camera IMAGE` every call's camera shows that
+picture once a second.
 
 A call is answered a frame for every frame it sent. The silence the
 server makes a call's first frame up with, and a late one, moved its

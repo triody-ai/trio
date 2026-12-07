@@ -48,6 +48,9 @@ pub struct Element {
     pub pos: u64,
     pub len: u64,
     pub payload: Payload,
+    /// What its writer made of an element that came beside its window, not of positions of its stride: no
+    /// clock dates it.  A node that keeps a window of elements counts only the others (`sliding_elements`).
+    pub beside: bool,
 }
 
 impl Element {
@@ -122,11 +125,25 @@ impl Stream {
     /// Positions behind what is there.  On a stream that closed they open it again, a new stretch; on one that
     /// has ended there is no room for them.
     pub fn push(&mut self, payload: Payload, len: u64) -> Result<u64, Full> {
+        self.push_element(payload, len, false)
+    }
+
+    /// An element made of what came beside its writer's window (`Element::beside`).
+    pub fn push_beside(&mut self, payload: Payload, len: u64) -> Result<u64, Full> {
+        self.push_element(payload, len, true)
+    }
+
+    fn push_element(&mut self, payload: Payload, len: u64, beside: bool) -> Result<u64, Full> {
         if self.over || len > self.credit() {
             return Err(Full);
         }
         let pos = self.head;
-        self.buf.push_back(Element { pos, len, payload });
+        self.buf.push_back(Element {
+            pos,
+            len,
+            payload,
+            beside,
+        });
         self.head += len;
         Ok(pos)
     }

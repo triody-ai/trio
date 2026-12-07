@@ -21,9 +21,9 @@ use crate::sched::{
 };
 use crate::stream::{Clock, Element, Payload};
 
-/// A round the door foresaw (`PyScheduler::late`): the beat, and by stepper its rows, tokens, positions of
-/// context, predicted seconds and jitter.
-type Foresight = (f64, Vec<(usize, u64, u64, u64, f64, f64)>);
+/// A round the door foresaw (`PyScheduler::late`): the beat, and by stepper the rows, tokens and positions of
+/// context of a beat's batch of steps, the batches of a position after it, predicted seconds and jitter.
+type Foresight = (f64, Vec<(usize, u64, u64, u64, u64, f64, f64)>);
 
 /// Knobs, from any object that says what `trio_engine.recipe.Knobs` says, by the same names; each is read here by
 /// its name and nowhere else.  `release` is "hold", "greedy", "fifo" or "window" (with `window_ms`); `guard_ms`
@@ -290,6 +290,10 @@ pub(crate) struct Step {
     pub context: Vec<i32>,
     /// A window's elements, or the whole stream a denoising node reads: (pos, len, payload).
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
+    /// A window's element of the stream beside it, taken whole when it comes: (pos, len, payload).  Of a node
+    /// that reads a stream, what it reads this step if that came beside its writer's window, with no clock
+    /// dating it: (the position of the first of it, its pages, None).
+    pub beside: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
     pub to_pos: u64,
     pub fresh: u64,
@@ -300,6 +304,10 @@ pub(crate) struct Step {
     pub cut: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
+    /// The positions the node has forgotten, (from, len), or (0, 0): their keys are in its pages, and no query
+    /// of the step sees them; a query sees the keys before `from` as from `len` positions sooner
+    /// (`Manifest.sliding_elements`).
+    pub forgot: (u64, u64),
     pub denoise_step: u32,
     pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
@@ -339,12 +347,14 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         emit: Vec::new(),
         context: Vec::new(),
         elements: Vec::new(),
+        beside: Vec::new(),
         from_pos: 0,
         to_pos: 0,
         fresh: 0,
         last: false,
         cut: false,
         decode_steps: 0,
+        forgot: (0, 0),
         denoise_step: 0,
         num_inference_steps: 0,
         cond: None,
@@ -363,11 +373,18 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             warmup,
             emit,
             decode_steps,
+            forgot,
+            beside,
             context,
             last,
             cut,
             cond,
         } => {
+            step.forgot = *forgot;
+            if *beside {
+                let first = tokens.iter().position(|&t| t < 0).unwrap_or(0) as u64;
+                step.beside = vec![(start + first, embeds.len() as u64, py.None())];
+            }
             step.last = *last;
             step.cut = *cut;
             step.decode_steps = *decode_steps;
@@ -393,6 +410,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             fresh,
             last,
             emit,
+            beside,
             cond,
             state,
         } => {
@@ -402,6 +420,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             step.emit = emit.clone();
             step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
             step.elements = elements_to_py(py, elements)?;
+            step.beside = elements_to_py(py, beside)?;
             step.from_pos = *from;
             step.to_pos = *to;
             step.last = *last;
@@ -430,6 +449,7 @@ pub(crate) struct PyScheduler {
     /// The events' types (trio_engine.events): tuples whose places have names.
     output: Py<PyAny>,
     paused: Py<PyAny>,
+    cut: Py<PyAny>,
     finished: Py<PyAny>,
     failed: Py<PyAny>,
 }
@@ -454,6 +474,7 @@ impl PyScheduler {
             inner: Scheduler::new(Arena::new(arena_bytes, chunk_bytes)),
             output: events.getattr("Output")?.unbind(),
             paused: events.getattr("Paused")?.unbind(),
+            cut: events.getattr("Cut")?.unbind(),
             finished: events.getattr("Finished")?.unbind(),
             failed: events.getattr("Failed")?.unbind(),
         })
@@ -547,6 +568,8 @@ impl PyScheduler {
             sliding_window: u64,
             keep_prompt: bool,
             reads_newest: bool,
+            sliding_elements: u64,
+            element_context: u64,
             chunk_rows: u32,
             chunk_tokens: Vec<u32>,
             position_rows: Vec<u32>,
@@ -582,6 +605,14 @@ impl PyScheduler {
                 "stepper {name} has a lookback or a first step but no stride"
             )));
         }
+        if sliding_elements > 0
+            && (!autoregressive || sliding_window > 0 || keep_prompt || element_context == 0)
+        {
+            return Err(PyValueError::new_err(format!(
+                "stepper {name} keeps a window of elements: it is autoregressive, keeps no window of \
+                 positions besides, and says the most positions an element is (element_context)"
+            )));
+        }
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
@@ -611,6 +642,8 @@ impl PyScheduler {
                 emit_beside,
                 keep_prompt,
                 reads_newest,
+                sliding_elements,
+                element_context,
                 slots,
             },
             knobs,
@@ -640,12 +673,43 @@ impl PyScheduler {
     }
 
     /// What the door foresaw of the last session it refused for time: (the beat in seconds, and of each stepper
-    /// the session runs through [(stepper, rows, tokens, tokens_ctx, predicted seconds, jitter seconds)]); None
-    /// if it has refused none for time.
+    /// the session runs through [(stepper, rows, tokens, tokens_ctx, then, predicted seconds, jitter seconds)]:
+    /// the batch of a beat's steps, and how many of a position after it, `Beat`); None if it has refused none
+    /// for time.
     fn late(&self) -> Option<Foresight> {
         self.inner.late().map(|f| {
             let steppers = f.steppers.iter();
-            let steppers = steppers.map(|&(s, r, t, j)| (s, r.rows, r.tokens, r.tokens_ctx, t, j));
+            let steppers = steppers.map(|b| {
+                (
+                    b.stepper,
+                    b.once.rows,
+                    b.once.tokens,
+                    b.once.tokens_ctx,
+                    b.then,
+                    b.seconds,
+                    b.jitter,
+                )
+            });
+            (f.beat_ns as f64 / 1e9, steppers.collect())
+        })
+    }
+
+    /// The round the door foresees now for open session `id`, as `late` says one: None where the session is
+    /// not open, keeps no beat, or a stepper has no prediction yet.
+    fn foreseen(&self, id: u64) -> Option<Foresight> {
+        self.inner.foreseen(id).map(|f| {
+            let steppers = f.steppers.iter();
+            let steppers = steppers.map(|b| {
+                (
+                    b.stepper,
+                    b.once.rows,
+                    b.once.tokens,
+                    b.once.tokens_ctx,
+                    b.then,
+                    b.seconds,
+                    b.jitter,
+                )
+            });
             (f.beat_ns as f64 / 1e9, steppers.collect())
         })
     }
@@ -921,6 +985,7 @@ impl PyScheduler {
     /// Events since the last call:
     ///   ("output", session, stream, pos, len, payload)
     ///   ("paused", session, stream)
+    ///   ("cut", session, stream, pos)
     ///   ("finished", session)
     ///   ("failed", session, reason)
     /// They are handed over at `now_ns`: an output that comes after its stream's clock says is counted late.
@@ -948,6 +1013,14 @@ impl PyScheduler {
                             .bind(py)
                             .call1(("paused", *session, stream.as_str()))?
                     }
+                    Event::Cut {
+                        session,
+                        stream,
+                        pos,
+                    } => self
+                        .cut
+                        .bind(py)
+                        .call1(("cut", *session, stream.as_str(), *pos))?,
                     Event::Finished { session } => {
                         self.finished.bind(py).call1(("finished", *session))?
                     }

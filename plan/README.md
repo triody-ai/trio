@@ -20,6 +20,7 @@ lands, and none of them is published; what the outside reads is
 | [COOKBOOK.md](COOKBOOK.md) | 2026-12-03 | A fixed recipe for each model and card: the knobs leave the core |
 | [TIME-SPACE.md](TIME-SPACE.md) | 2026-12-03 | Serve the period, not the request: the scheduler's time and memory read from a week of runs |
 | [GOODCALL.md](GOODCALL.md) | 2026-12-03 | Good calls under random arrivals as the bench's core reading, and what it read on an H200 |
+| [VENUS-MEMORY.md](VENUS-MEMORY.md) | 2026-12-06 | Realtime-Venus's memory: the 120-second window is served, the archive is not, and why |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.

@@ -1219,6 +1219,7 @@ fn deadline_propagates_upstream() {
                 consumed: 0,
                 stretch: 0,
                 start: 0,
+                beside: 0,
                 cond: None,
                 done: false,
                 state: Vec::new(),

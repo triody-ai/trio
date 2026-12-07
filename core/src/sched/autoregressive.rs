@@ -26,6 +26,9 @@ impl Autoregressive {
         else {
             return Err("step kind does not match node state".into());
         };
+        // A cut that came while the step was out is the next step's to tell; what this one made for the
+        // stretch that was cut has nowhere to go.
+        let late = self.cut && !*cut;
         // Its stepper has been told what the step told it.
         self.cut &= !*cut;
         let (main, second) = (node.outputs[0], node.outputs.get(1).copied());
@@ -74,17 +77,24 @@ impl Autoregressive {
             Ok(())
         })();
         if let Some(class) = spec.emit {
-            give_back(arena, class, emit, checked.is_ok().then_some(&extras[..]));
+            give_back(
+                arena,
+                class,
+                emit,
+                (checked.is_ok() && !late).then_some(&extras[..]),
+            );
         }
         checked?;
-        for (payload, len) in extras {
-            let second = second.expect("extras without a second output were refused");
-            streams[second]
-                .push(payload, len)
-                .expect("credit was checked");
-        }
-        if let (true, Some(second)) = (last, second) {
-            streams[second].close();
+        if !late {
+            for (payload, len) in extras {
+                let second = second.expect("extras without a second output were refused");
+                streams[second]
+                    .push(payload, len)
+                    .expect("credit was checked");
+            }
+            if let (true, Some(second)) = (last, second) {
+                streams[second].close();
+            }
         }
         if self.newest {
             // What it read is done with once a newer one is there: the newest stays, for the steps to come.
@@ -94,9 +104,12 @@ impl Autoregressive {
                 .and_then(|&s| streams[s].newest())
                 .map(|e| e.pos);
         }
+        let told = cut.then(|| streams[main].head());
+        let mut piece = None;
         if let Some(f) = self.reading.as_mut() {
             // Every page the step took is an input position consumed, and a new piece to say.
             if !embeds.is_empty() {
+                piece = Some(f.said).filter(|&said| said > 0);
                 f.consumed += embeds.len() as u64;
                 f.said = 0;
                 f.stopped = false;
@@ -119,6 +132,13 @@ impl Autoregressive {
             _ => (true, true),
         };
         let through = (self.say(sampled, spec, &mut streams[main])? || silent) && drained;
+        // What it did with an element, if it takes one whole and says a piece of it: before a rest forgets it.
+        let pieces = self.reading.as_ref().filter(|_| spec.per_element != 1);
+        let read = pieces.and(match embeds.is_empty() {
+            true => None,
+            false => Some(chunk.len() as u64),
+        });
+        let said = pieces.and(piece).map(u64::from);
         // A node asked for no tokens is over once its whole prompt has run.
         let over = (through && ended)
             || (self.sampling.max_new > 0 && self.generated >= self.sampling.max_new)
@@ -140,7 +160,11 @@ impl Autoregressive {
         self.release(spec, arena);
         Ok(Applied {
             consumed_input,
+            read,
+            said,
+            consumed_beside: None,
             finished,
+            cut: told,
         })
     }
 
@@ -198,6 +222,15 @@ impl Autoregressive {
         r.said = 0;
         r.stopped = true;
         self.tokens.truncate(r.prompt);
+        // A stretch forgotten took its prompt's last position: it is computed again, and what the node kept
+        // after it, past the prompt's pages, goes.
+        if r.forgot > 0 {
+            self.tokens[r.prompt - 1] = r.waited;
+            self.num_computed_tokens = self.num_computed_tokens.min(r.prompt - 1);
+            self.base = 0;
+        }
+        r.kept.clear();
+        (r.widened, r.beside, r.forgot) = (0, 0, 0);
         let (class, tpp) = spec.kv();
         if self.base > 0 || spec.state_pages.is_some() {
             if r.warmup > 0 {
@@ -254,6 +287,7 @@ impl Autoregressive {
         while self.indexed < full.min(self.hashes.len())
             && spec.state_pages.is_none()
             && spec.emit.is_none()
+            && spec.sliding_elements == 0
             && self.base == 0
         {
             let block = self.indexed;
@@ -269,6 +303,16 @@ impl Autoregressive {
         let tpp = tpp as usize;
         if self.done {
             self.free(spec, arena);
+        } else if spec.sliding_elements > 0 {
+            // The pages wholly of what it forgot go back; the prompt's stay at the front of the table, and
+            // what it keeps after them is counted on from them.
+            let (from, len) = self.forgot();
+            let pinned = from.div_ceil(tpp);
+            let gone = ((from + len) / tpp).saturating_sub(pinned + self.base / tpp);
+            for p in self.pages.drain(pinned..pinned + gone) {
+                arena.free(class, p);
+            }
+            self.base += gone * tpp;
         } else if spec.sliding_window > 0 {
             // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
             // with its own: the pages wholly before those go back.  But for the prompt's, where they are
@@ -351,6 +395,7 @@ impl Autoregressive {
             || !self.pages.is_empty()
             || spec.state_pages.is_some()
             || spec.emit.is_some()
+            || spec.sliding_elements > 0
         {
             return;
         }
@@ -408,13 +453,19 @@ impl Autoregressive {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
         };
-        let last = match (pipeline.nodes[n].inputs.first(), &self.reading) {
-            (Some(&input), Some(r)) => {
-                streams[input].stretch_end(r.stretch) == Some(r.consumed + embeds.len() as u64)
-            }
-            _ => false,
+        let (last, beside) = match (pipeline.nodes[n].inputs.first(), &self.reading) {
+            (Some(&input), Some(r)) => (
+                streams[input].stretch_end(r.stretch) == Some(r.consumed + embeds.len() as u64),
+                !embeds.is_empty()
+                    && streams[input]
+                        .range(r.consumed, r.consumed + 1)
+                        .next()
+                        .is_some_and(|e| e.beside),
+            ),
+            _ => (false, false),
         };
         self.resume(spec, arena);
+        let (from, forgot) = self.forgot();
         let Autoregressive {
             tokens,
             num_computed_tokens,
@@ -444,6 +495,8 @@ impl Autoregressive {
             None => (tokens.len() - *num_computed_tokens).min(room as usize),
         };
         let end = *num_computed_tokens + n_tok;
+        // Where its positions are: past what it forgot.
+        let (start, at_end) = (*num_computed_tokens + forgot, end + forgot);
         // A decode step may run several steps, each sampled token the next one's input.  So may a node that
         // reads a stream while it says its piece of what it read: as many as are left of the piece, or as its
         // stepper runs if it says until it stops.
@@ -468,7 +521,7 @@ impl Autoregressive {
         } else {
             1
         };
-        let need = (end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
+        let need = (at_end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
         if pages.len() < need {
             let want = need - pages.len();
             match arena.alloc_or_evict(class, want) {
@@ -486,20 +539,21 @@ impl Autoregressive {
             _ => Vec::new(),
         };
         // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing; one that
-        // reads a stream samples once it has read something.
+        // reads a stream samples once it has read something, and not while it rests, its prompt computed
+        // again where a window took it.
         let sample = end == tokens.len()
             && sampling.max_new > 0
-            && reading
-                .as_ref()
-                .is_none_or(|r| r.consumed + embeds.len() as u64 > 0);
+            && reading.as_ref().is_none_or(|r| {
+                r.consumed + embeds.len() as u64 > 0 && !(r.stopped && embeds.is_empty())
+            });
         let chunk = tokens[*num_computed_tokens..end].to_vec();
         let positions = n_tok + steps as usize - 1;
         let res = Resource {
             rows: 1,
             tokens: positions as u64,
-            tokens_ctx: (positions * (end - *base)) as u64,
+            tokens_ctx: (positions * (at_end - *base)) as u64,
             // What the step reads: the positions it still has, from `base`, not every one it ever made.
-            state_bytes: spec.state_bytes_per_token * (*num_computed_tokens - *base) as u64,
+            state_bytes: spec.state_bytes_per_token * (start - *base) as u64,
         };
         // A chunk that lays positions out from what came before: the prompt, or an element's
         // placeholders, of a node that reads pages.
@@ -519,7 +573,7 @@ impl Autoregressive {
         };
         let kind = StepKind::Autoregressive {
             tokens: chunk,
-            start: *num_computed_tokens as u64,
+            start: start as u64,
             pages: pages.clone(),
             base: *base as u64,
             state: state.clone(),
@@ -530,6 +584,8 @@ impl Autoregressive {
             warmup: reading.as_ref().map_or(0, |f| u64::from(f.warmup)),
             emit,
             decode_steps: steps,
+            forgot: (from as u64, forgot as u64),
+            beside,
             context,
             last,
             cut: *cut,
@@ -542,7 +598,7 @@ impl Autoregressive {
     /// go back.
     pub(super) fn unstep(&mut self, spec: &Manifest, arena: &mut Arena) {
         let (class, tpp) = spec.kv();
-        let need = self.num_computed_tokens.div_ceil(tpp as usize) - self.base / tpp as usize;
+        let need = self.held().div_ceil(tpp as usize) - self.base / tpp as usize;
         for p in self.pages.drain(need..) {
             arena.free(class, p);
         }
@@ -580,17 +636,34 @@ impl Autoregressive {
             // the node reads is then all it starts from.
             (true, Some(Payload::Tokens(t))) => (
                 t.clone(),
-                Some(Reading {
+                Some(Box::new(Reading {
                     prompt: t.len(),
                     warmup: t.iter().filter(|&&x| x < 0).count() as u32,
                     consumed: 0,
                     said: 0,
                     stopped: false,
                     stretch: 0,
-                }),
+                    kept: VecDeque::new(),
+                    widened: 0,
+                    beside: 0,
+                    waited: t.last().copied().unwrap_or(-1),
+                    forgot: 0,
+                })),
             ),
             _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
         };
+        // A window of elements begins each stretch with the token the node waited on, the first with its
+        // prompt's last: a token of its own, which it says after it reads an element.
+        if spec.sliding_elements > 0
+            && reading
+                .as_ref()
+                .is_none_or(|r| r.warmup > 0 || r.prompt == 0)
+        {
+            return Err(format!(
+                "node {} keeps a window of elements: it reads a stream, and its prompt is tokens of its own",
+                node.name
+            ));
+        }
         // What the prompt's pages are found by in the index: the stepper, what conditions the
         // node (a voice, a persona), and the tokens so far.  A placeholder is filled from the
         // stream the node reads, which the tokens do not say, so the prompt is indexed up to its
@@ -688,7 +761,22 @@ impl Autoregressive {
     /// or every position it has, where its stepper keeps no window.
     pub(super) fn kept_context(&self, spec: &Manifest) -> u64 {
         let prompt = prompt_of(&self.tokens, self.generated, &self.reading);
-        kept(spec, prompt, self.sampling.max_new as usize).unwrap_or(self.tokens.len()) as u64
+        let (widened, beside) = self.widened();
+        kept(
+            spec,
+            prompt,
+            self.sampling.max_new as usize,
+            widened,
+            beside,
+        )
+        .unwrap_or(self.tokens.len()) as u64
+    }
+
+    /// What came beside that its window of elements keeps on top: elements, and their positions.
+    fn widened(&self) -> (u64, u64) {
+        self.reading
+            .as_ref()
+            .map_or((0, 0), |r| (r.widened, r.beside))
     }
 
     /// It has computed something: there is work of its that pages taken back would undo.
@@ -698,7 +786,7 @@ impl Autoregressive {
 
     /// Positions of context a step of it attends to as it stands.
     pub(super) fn context(&self) -> u64 {
-        (self.num_computed_tokens - self.base) as u64
+        (self.held() - self.base) as u64
     }
 
     /// The positions of its input its prompt takes, while it has computed nothing: if its input closes short
@@ -716,8 +804,15 @@ impl Autoregressive {
         outputs: &'a [usize],
     ) -> (Option<(ClassId, usize)>, usize, Option<&'a usize>) {
         let prompt = prompt_of(&self.tokens, self.generated, &self.reading);
-        let kv = kv_bound(spec, prompt, self.sampling.max_new as usize)
-            .map(|most| (spec.kv().0, most.saturating_sub(self.pages.len())));
+        let (widened, beside) = self.widened();
+        let kv = kv_bound(
+            spec,
+            prompt,
+            self.sampling.max_new as usize,
+            widened,
+            beside,
+        )
+        .map(|most| (spec.kv().0, most.saturating_sub(self.pages.len())));
         (kv, self.state.len(), outputs.get(1))
     }
 
@@ -725,7 +820,8 @@ impl Autoregressive {
     /// become placeholders of its tokens, a page each, and run as a prompt chunk does.  A node that samples
     /// one token a position takes the page with the token instead, in `step`, once it has a token: its first
     /// element, after a prompt that sampled nothing, is a position of its own like any other's.
-    pub(super) fn feed(&mut self, per_element: u32, input: &Stream) {
+    pub(super) fn feed(&mut self, spec: &Manifest, input: &Stream) {
+        let per_element = spec.per_element;
         let Some(r) = &self.reading else {
             return;
         };
@@ -744,8 +840,53 @@ impl Autoregressive {
         }
         // The element at its cursor, or what is left of one its prompt began.
         if let Some(e) = input.range(r.consumed, r.consumed + 1).next() {
-            self.tokens
-                .extend(std::iter::repeat_n(-1, (e.end() - r.consumed) as usize));
+            let (len, beside) = (e.end() - r.consumed, e.beside);
+            if spec.sliding_elements > 0 {
+                self.keep(spec, len, beside);
+            }
+            self.tokens.extend(std::iter::repeat_n(-1, len as usize));
+        }
+    }
+
+    /// With a window of elements, it is to read an element of `len` positions: what it read of the last is
+    /// whole, and while it keeps more than its window, the oldest stretch is forgotten: its tokens go, and its
+    /// positions are hidden from every step after (`StepKind::Autoregressive::forgot`).  The element's stretch
+    /// begins with the token the node waited on for it, its last.
+    fn keep(&mut self, spec: &Manifest, len: u64, beside: bool) {
+        let r = self
+            .reading
+            .as_mut()
+            .expect("a window of elements is of a stream read");
+        let last = self.tokens.len() - 1;
+        while r.kept.len() as u64 > spec.sliding_elements + r.widened {
+            let from = r.kept.pop_front().expect("a window keeps one at least");
+            let to = r.kept.front().copied().unwrap_or(last);
+            let gone = to - from;
+            self.tokens.drain(from..to);
+            self.num_computed_tokens -= gone;
+            for k in r.kept.iter_mut() {
+                *k -= gone;
+            }
+            r.forgot += gone;
+        }
+        r.kept.push_back(self.tokens.len() - 1);
+        if beside {
+            r.widened += 1;
+            r.beside += len;
+        }
+    }
+
+    /// Where its positions end: those it has computed, past those it forgot.
+    pub(super) fn held(&self) -> usize {
+        self.num_computed_tokens + self.forgot().1
+    }
+
+    /// What it has forgotten since it last rested, (from, len): the positions its prompt's last began, as
+    /// many as it forgot, or none.
+    fn forgot(&self) -> (usize, usize) {
+        match &self.reading {
+            Some(r) if r.forgot > 0 => (r.prompt - 1, r.forgot),
+            _ => (0, 0),
         }
     }
 
@@ -827,6 +968,12 @@ impl Autoregressive {
     /// Rolled back to `head` positions of output: what it said after them is unsaid, and the pages of it go
     /// back.  It resumes from there.
     pub(super) fn rewind(&mut self, head: u64, spec: &Manifest, arena: &mut Arena) {
+        // What it forgot is gone from its tokens: what it keeps is computed again from the start, where it
+        // would have been had nothing been forgotten.
+        let forgot = match &mut self.reading {
+            Some(r) => std::mem::take(&mut r.forgot),
+            None => 0,
+        };
         let Autoregressive {
             tokens,
             num_computed_tokens,
@@ -855,7 +1002,10 @@ impl Autoregressive {
             }
         }
         let (class, tpp) = spec.kv();
-        if attends_from(spec, *num_computed_tokens) < *base || (spec.keep_prompt && *base > 0) {
+        if attends_from(spec, *num_computed_tokens) < *base
+            || (spec.keep_prompt && *base > 0)
+            || forgot > 0
+        {
             // Before what a context bound kept, or into a table that is no longer one run of positions: from
             // the start again.
             *num_computed_tokens = 0;

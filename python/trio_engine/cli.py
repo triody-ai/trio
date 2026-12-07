@@ -441,6 +441,20 @@ def main(argv: list[str] | None = None) -> None:
     _fasth3_options(g)
     g = s.add_argument_group("minicpm-o")
     g.add_argument("--flow-steps", type=int, help="the flow's Euler steps a chunk; unless said, the checkpoint's ten")
+    g.add_argument(
+        "--delegate",
+        metavar="CONFIG",
+        help="Realtime-Venus: do the tasks the model hands off on the server, by its vendor's harness configured "
+        "by CONFIG (its config.json); unless said, each call's client does them",
+    )
+    g.add_argument(
+        "--remember",
+        type=float,
+        metavar="SECONDS",
+        help="Realtime-Venus: keep that much of each call on the host, and answer a question of it in words "
+        "(conversation.item.create, a user's input_text) on a branch of what the question recalls, as the vendor's "
+        "memory_adapter does (2400 is its demo's); unless said, a call keeps nothing past its window",
+    )
     s.set_defaults(fn=serve)
 
     g = sub.add_parser("generate", help="generate once from the command line")

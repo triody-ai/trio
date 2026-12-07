@@ -21,7 +21,15 @@
 #                     a call's 0.34 GB of KV leaves the door to time, not memory
 #   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
 #   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
+#   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
+#                     (realtime-venus96: at 96 slots); with TASK=s, each task a call is asked is done in s seconds
+#                     and its result given back, and the reader times the loop round
+#   trio@realtime-venus-camera   the same, every call's camera on: a picture of the checkpoint's a second
+#   trio@realtime-venus-audio    Realtime-Venus-Audio, the same without the eye
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
+#   sglang-omni@venus Realtime-Venus-Omni on SGLang-Omni ae65c7c, which serves it as MiniCPM-o, as `half`
+#   vendor@realtime-venus<K>  K of Realtime-Venus's own model servers (its demo's, a call each, memory on) behind
+#                     one door (scripts/realtime_venus_vendor_line.py): the vendor's loop on one card
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
 # What runs is a commit, never a working tree: `submit` refuses a tree with changes to what a job runs, and
@@ -43,7 +51,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap" && git -C "$here" archive HEAD | tar -x -C "$snap" || exit 1
     plan=$2
     shift 2
-    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-12},JOURNAL=${JOURNAL:-}" "$snap/scripts/hpc_goodcall.sh"
+    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-12},JOURNAL=${JOURNAL:-},TASK=${TASK:-}" "$snap/scripts/hpc_goodcall.sh"
     echo "snapshot $snap ($rev)"
     exit
 fi
@@ -60,8 +68,10 @@ IMG=/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif
 OSDI=$S/osdi27 GATHER=$S/osdi27/gather
 CS_ENV=$OSDI/cs-venv VO_ENV=$OSDI/vo-venv
 SG_SRC=$S/src/sglang-omni SG_VENV=$S/venvs/sglang-omni
+RV_SRC=$S/rv-src/repo  # Realtime-Venus at e53ae8d: its demo's model server
 MINICPM=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 MOSHI=${MOSHI:-kyutai/moshiko-pytorch-bf16}
+VENUS=$S/hf/hub/models--inclusionAI--Realtime-Venus/snapshots/a1d95d3ac61416c8db34736b152241396850a6ed
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp XDG_CACHE_HOME=$S/.cache TRITON_CACHE_DIR=$S/.cache/triton
 export TORCH_HOME=$S/.cache/torch OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
 export PYTHONPATH=$SNAP/python
@@ -139,8 +149,16 @@ start() {
         PATH="$VO_ENV/bin:$PATH" setsid "$VO_ENV/bin/python" -m vllm_omni.entrypoints.cli.main serve \
             nvidia/personaplex-7b-v1 --omni --host 127.0.0.1 --port "$p" --deploy-config "$GATHER/$2.yaml" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/health ;;
-    trio@minicpm-o*)
-        local slots=${2#minicpm-o}; slots=${slots:-160}
+    trio@minicpm-o*|trio@realtime-venus*)
+        local slots=${2#minicpm-o} model=$MINICPM
+        CAMERA=
+        case $2 in
+            realtime-venus-audio*) slots=${2#realtime-venus-audio} model=$VENUS/Realtime-Venus-Audio ;;
+            realtime-venus-camera*) slots=${2#realtime-venus-camera} model=$VENUS/Realtime-Venus-Omni
+                CAMERA=$MINICPM/assets/fossil.png ;;  # Realtime-Venus has no picture of its own
+            realtime-venus*) slots=${2#realtime-venus} model=$VENUS/Realtime-Venus-Omni ;;
+        esac
+        slots=${slots:-160}
         build_box && use_core box || return 1
         WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         setsid singularity exec -e --nv \
@@ -148,11 +166,34 @@ start() {
             --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,PYTHONPATH=$SNAP/python \
             ${JOURNAL:+--env TRIO_JOURNAL=1} \
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
-                exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $MINICPM \
+                exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $model \
                 --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
                 --memory 0.9" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
-    sglang-omni@half)
+    vendor@realtime-venus*)  # K of the vendor's own model servers, a call each, behind one door
+        local k=${2#realtime-venus} ports=() v
+        k=${k:-4}
+        WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
+        for _ in $(seq 1 "$k"); do ports+=("$(port)"); done
+        setsid singularity exec -e --nv \
+            --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
+            --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs \
+            "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA)
+                cd $RV_SRC
+                # The vendor's servers in the vendor's environment, the image's torch and the flash-attn built for
+                # it; the door, which only relays, in trio's.
+                for v in ${ports[*]}; do
+                    PYTHONPATH=$RV_SRC:$S/venvs/vendor-extra $S/venvs/minicpmo/bin/python -m demos.model.server \\
+                        --model-path $VENUS/Realtime-Venus-Omni --model-type omni --port \$v &
+                done
+                for v in ${ports[*]}; do
+                    until curl -sf http://127.0.0.1:\$v/healthz > /dev/null; do sleep 5; done
+                done
+                exec $S/venvs/cesium/bin/python $SNAP/scripts/realtime_venus_vendor_line.py --port $p ${ports[*]/#/--vendor }" > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    sglang-omni@half|sglang-omni@venus)
+        local weights=$MINICPM
+        [ "$2" = venus ] && weights=$VENUS/Realtime-Venus-Omni
         WIRE=sglang-omni CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         local kv=$((96 * 3200 * 147456)) perception=$((96 * 268435456))
         local flags="--thinker.engine.kv_cache_bytes $kv --perception.gpu_memory_fraction null --perception.total_reserve_bytes $perception"
@@ -167,11 +208,12 @@ start() {
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA) MASTER_PORT MASTER_ADDR
                 export LD_LIBRARY_PATH=$SG_VENV/ffmpeg-libs:$SG_VENV/lib/python3.12/site-packages/av.libs:\${LD_LIBRARY_PATH:-}
                 . $SG_VENV/bin/activate; cd $SG_SRC
-                exec python -m sglang_omni.cli serve --model-path $MINICPM --variant session --enable-realtime \
+                exec python -m sglang_omni.cli serve --model-path $weights --variant session --enable-realtime \
                 --max_sessions 96 $flags --port $p" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/v1/realtime/capabilities ;;
     *) say "no system $1@$2"; return 1 ;;
     esac
+    echo $PID > "$SERVING"
     URL=ws://127.0.0.1:$p$WAY HTTP=http://127.0.0.1:$p
     for _ in $(seq 1 360); do
         # shellcheck disable=SC2254  # UP is a pattern: what the server answers once it is up
@@ -183,12 +225,29 @@ start() {
     stop
     return 1
 }
-stop() {  # the server's own process group, and nobody else's
-    kill -TERM -- -$PID 2> /dev/null
-    for _ in $(seq 1 30); do kill -0 $PID 2> /dev/null || break; sleep 2; done
-    kill -KILL -- -$PID 2> /dev/null
+quit() {  # a server's own process group, and nobody else's
+    # The server first, which singularity hands the signal to: the group holds the mount of the image it runs
+    # from too, and a server still ending (its atexit reads the image) when that went died of a bus error.
+    kill -TERM $1 2> /dev/null
+    for _ in $(seq 1 30); do kill -0 $1 2> /dev/null || break; sleep 2; done
+    kill -TERM -- -$1 2> /dev/null
+    sleep 2
+    kill -KILL -- -$1 2> /dev/null
+}
+stop() {
+    quit $PID
+    : > "$SERVING"
     sleep 20  # its ports and its memory back
 }
+# A server is a session of its own, which what ends this script (a cancel, the walltime) does not reach: a keeper,
+# a session of its own too, ends the one serving, if one is, once the script is gone.
+SERVING=$S/tmp/serving-$JOB
+: > "$SERVING"
+export -f quit
+setsid bash -c "while kill -0 $$ 2> /dev/null; do sleep 5; done
+    serving=\$(cat $SERVING 2> /dev/null)
+    [ -n \"\$serving\" ] && quit \$serving
+    rm -f $SERVING" < /dev/null > /dev/null 2>&1 &
 
 table() {  # load seed: the table every system of the line is driven by, made once, named by all it is made of
     local t
@@ -224,7 +283,7 @@ drive() {  # system config load seed: one run
     local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = trio ] && journal=1
     [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
-        ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} ${TASK:+--task "$TASK"} ${CAMERA:+--camera "$CAMERA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
     [ -n "$journal" ] && { curl -sf "$HTTP/journal?save=$d/journal" > "$d/journal.json" || say "  no journal"; }
@@ -236,7 +295,7 @@ drive() {  # system config load seed: one run
 }
 
 check() {  # load: the caller against a fake server of 20 ms, its calls short, at the plan's largest load
-    local p d=$RAW/caller-check/$JOB-$WIRE-$1
+    local p d=$RAW/caller-check/$JOB-$WIRE-$1-$(date +%s)  # a pool's worker is one PBS job for many runs
     p=$(port)
     mkdir -p "$RAW/caller-check"
     "$CALLER" -m trio_engine.bench.fake --wire "$WIRE" --port "$p" --delay-ms 20 > /dev/null 2>&1 &
@@ -256,7 +315,7 @@ inn = [c for c in r["calls"] if c["in"]]
 p50 = sorted(c["p50"] for c in inn)
 ok = r["caller"]["ok"] and r["missing"] == 0 and inn and all(c["whole"] for c in inn) and 0.019 <= p50[len(p50) // 2] <= 0.024
 print(f"caller check: {len(inn)} calls, peak {r['meta']['peak']}, median p50 {1e3 * p50[len(p50) // 2]:.1f} ms of 20, "
-      f"caller p99 {r['caller']['p99_ms']} ms, loop p99 {r['caller']['loop_p99_ms']} ms: {'ok' if ok else 'FAILED'}")
+      f"caller p99 {r['caller']['p99_ms']} ms, p99.9 {r['caller']['p999_ms']} ms, loop p99 {r['caller']['loop_p99_ms']} ms: {'ok' if ok else 'FAILED'}")
 sys.exit(0 if ok else 1)
 PY
 }
@@ -265,21 +324,28 @@ IFS=/ read -ra servers <<< "$PLAN"
 for server in "${servers[@]}"; do
     system=${server%%@*} rest=${server#*@}
     config=${rest%%:*} loads=${rest#*:}
-    case $system@$config in *@minicpm-o*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
-    unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
+    case $system@$config in *@minicpm-o*|*@realtime-venus*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
+    unset VOICE PERSONA CAMERA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
     [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
     case $system@$config in trio@moshi|kyutai@*) VOICE="" PERSONA="" ;; esac  # Moshi is told nothing
     start "$system" "$config" || continue
     [ -n "${SHORT:-}" ] && WARM=20 MEDIAN=15 LONGEST=40  # a smoke test: the same path, minutes not hours
     top=$(tr - '\n' <<< "$loads" | sort -n | tail -1)
     [ "$top" -gt 0 ] || top=8
-    if ! out=$(check "$top" 2>&1); then say "$out"; say "the caller does not keep time here: no runs"; stop; exit 3; fi
+    # The node is shared, and its neighbours can hold the caller up for a while: each run is read only if its
+    # caller kept time, so a check that failed is asked again before the node is given up.
+    for attempt in 1 2 3; do
+        out=$(check "$top" 2>&1) && break
+        say "$out"
+    done
+    [[ $out == *": ok" ]] || { say "the caller does not keep time here: no runs"; stop; exit 3; }
     say "$out"
     # Warm-up, unread: every kernel compiled, and a door's cost model fitted to a load like the ones to come.
     "$CALLER" -m trio_engine.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
         > "$RAW/warm-$JOB.json"
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
-        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        ${TASK:+--task "$TASK"} ${CAMERA:+--camera "$CAMERA"} \
         > "$RAW/logs/warm-$JOB-$system-$config.log" 2>&1 || say "$system@$config: the warm-up's caller failed (logs/warm-*)"
     for load in ${loads//-/ }; do
         for seed in ${SEEDS//-/ }; do

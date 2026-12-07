@@ -108,6 +108,15 @@ impl NodeState {
         }
     }
 
+    /// Whether the node takes an element of what it reads whole and says a piece of it, a position at a time
+    /// (`Manifest::per_element` other than 1).
+    pub(super) fn says_pieces(&self, spec: &Manifest) -> bool {
+        spec.per_element != 1
+            && self
+                .autoregressive()
+                .is_some_and(|node| node.reading.is_some())
+    }
+
     /// Positions of context a step of the node attends to once its session is under way: all it will ever
     /// keep.
     pub(super) fn kept_context(&self, spec: &Manifest) -> u64 {
@@ -204,9 +213,9 @@ impl NodeState {
     }
 
     /// The node takes the next element of its input, if it is one that takes them whole and is ready to.
-    pub(super) fn feed(&mut self, per_element: u32, input: &Stream) {
+    pub(super) fn feed(&mut self, spec: &Manifest, input: &Stream) {
         if let Way::Autoregressive(node) = &mut self.0 {
-            node.feed(per_element, input);
+            node.feed(spec, input);
         }
     }
 

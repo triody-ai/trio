@@ -13,7 +13,14 @@ impl Window {
         node: &Node,
         streams: &mut [Stream],
     ) -> Result<Applied, String> {
-        let StepKind::Window { to, last, emit, .. } = kind else {
+        let StepKind::Window {
+            to,
+            last,
+            emit,
+            beside,
+            ..
+        } = kind
+        else {
             return Err("step kind does not match node state".into());
         };
         let Window {
@@ -23,6 +30,10 @@ impl Window {
             done,
             ..
         } = self;
+        let consumed_beside = beside.last().map(|e| e.end());
+        if let Some(to) = consumed_beside {
+            self.beside = to;
+        }
         let main = node.outputs[0];
         let mut finished = false;
         *consumed = *to;
@@ -44,10 +55,13 @@ impl Window {
         if let Some(class) = spec.emit {
             give_back(arena, class, emit, checked.as_deref().ok());
         }
-        for (payload, len) in checked? {
-            streams[main]
-                .push(payload, len)
-                .expect("credit was checked");
+        // What a step made of an element beside its window is the first it made: the element came first.
+        for (i, (payload, len)) in checked?.into_iter().enumerate() {
+            match i == 0 && consumed_beside.is_some() {
+                true => streams[main].push_beside(payload, len),
+                false => streams[main].push(payload, len),
+            }
+            .expect("credit was checked");
         }
         // The stretch of its input is read to the end: its output closes behind what it made of it.  That is
         // the node's end if the input has ended; if not, it begins again where the input opens again.
@@ -63,16 +77,21 @@ impl Window {
             }
         }
         Ok(Applied {
+            read: None,
+            said: None,
             consumed_input: Some(*to),
+            consumed_beside,
             finished,
+            cut: None,
         })
     }
 
     /// Whether the node has a step to take now: a stride of its input pending, or the stretch of its input
-    /// it is in closed (which always gets one last step, so that the node can flush), and room for what it
-    /// makes.  Nor does it wait for a stride of a writer that has stopped: a node that reads an element and
-    /// says a piece of it says no more until the next element, and what it said is all there is to take.  A
-    /// turn's first second of speech may be half a second of codes, and is heard when it is said.
+    /// it is in closed (which always gets one last step, so that the node can flush), or an element beside
+    /// its window, and room for what it makes.  Nor does it wait for a stride of a writer that has stopped: a
+    /// node that reads an element and says a piece of it says no more until the next element, and what it
+    /// said is all there is to take.  A turn's first second of speech may be half a second of codes, and is
+    /// heard when it is said.
     pub(super) fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
         if self.done {
             return false;
@@ -97,7 +116,11 @@ impl Window {
             .pipeline
             .writer(reads)
             .is_some_and(|w| session.nodes[w].stopped());
-        (pending >= step || end.is_some() || (pending > 0 && writer_stopped))
+        let beside = session.pipeline.nodes[n]
+            .inputs
+            .get(1)
+            .is_some_and(|&s| session.streams[s].head() > self.beside);
+        (pending >= step || end.is_some() || (pending > 0 && writer_stopped) || beside)
             && main.credit() >= room
     }
 
@@ -125,11 +148,20 @@ impl Window {
         // A step stays within the stretch it is in: it takes nothing past its end, and looks back to nothing
         // before its start.
         let end = input.stretch_end(self.stretch);
-        let n_pos = (end.unwrap_or(input.head()) - consumed).min(window_step(
-            stride,
-            first,
-            consumed - self.start,
-        ));
+        let beside: Vec<Element> = pipeline.nodes[n]
+            .inputs
+            .get(1)
+            .and_then(|&s| streams[s].range(self.beside, streams[s].head()).next())
+            .into_iter()
+            .cloned()
+            .collect();
+        let whole = window_step(stride, first, consumed - self.start);
+        let pending = end.unwrap_or(input.head()) - consumed;
+        // A step for what came beside takes no part of a stride: the rest of it is still to come.
+        let n_pos = match beside.is_empty() || pending >= whole || end.is_some() {
+            true => pending.min(whole),
+            false => 0,
+        };
         let from = consumed
             .saturating_sub(lookback)
             .max(self.start)
@@ -148,7 +180,7 @@ impl Window {
         // A stepper that emits pages gets one per fresh position, and those it may fill beside them: what it
         // does not put in what it makes goes back.
         let emit = match spec.emit {
-            Some(class) if n_pos > 0 => {
+            Some(class) if n_pos > 0 || !beside.is_empty() => {
                 match arena.alloc_or_evict(class, n_pos as usize + spec.emit_beside as usize) {
                     Ok(p) => p,
                     Err(OutOfMemory) => return None,
@@ -169,6 +201,7 @@ impl Window {
                 fresh: n_pos,
                 last,
                 emit,
+                beside,
                 cond: self.cond.clone(),
                 state: self.state.clone(),
             },
@@ -185,6 +218,7 @@ impl Window {
             consumed: 0,
             stretch: 0,
             start: 0,
+            beside: 0,
             cond,
             done: false,
             state: Vec::new(),

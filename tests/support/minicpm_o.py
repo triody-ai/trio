@@ -6,6 +6,17 @@ and `.decode` of its `utils.py`, over transformers' own Qwen3 and Llama: what th
 order it computes it, a position at a time.  Where it draws from a distribution the reference takes the largest,
 as the vendor's `decode_mode="greedy"` does for the backbone.
 
+`Reference(window=W)` keeps the backbone's cache as Realtime-Venus's `use_memory` loop does: after the `</unit>` of a
+second, while the seconds it keeps span `W` or more, the oldest unit it keeps (a second's or a result's) is
+dropped, and the keys after it are turned back to where they now are (`utils.drop_tokens_from_cache`,
+`realign_rotary_suffix`, `register_unit_start`/`_end` and `_drop_next_unit` of the checkpoint's `utils.py`;
+`enforce_online_context_window` of its `memory_adapter`).
+
+`Reference(venus=True)` is Realtime-Venus's loop, which is MiniCPM-o's but in three places: text the call is told
+is read before the backbone draws, after a second's audio or as a unit of its own (`streaming_prefill`), what the backbone hands off is
+never spoken, and a unit of nothing but that ends the speech decoder's turn (`streaming_generate`,
+`_convert_results_to_tts_input`).  `make(delegating=...)` writes a checkpoint with the tokens that frame them.
+
 It departs from the vendor in one place, on purpose.  A unit that ends a turn and then listens
 (`... <|turn_eos|> <|listen|>`) is, to the vendor's loop, a unit that listened: its words are never spoken, and
 the speech decoder is left in the turn that is over, so the turn's last sound waits in a buffer for the next
@@ -26,6 +37,10 @@ from safetensors.torch import save_file  # noqa: E402
 # The backbone's vocabulary, with the tokens that frame a unit inside it.
 VOCAB, HIDDEN = 128, 64
 UNIT, UNIT_END, IMAGE, IMAGE_END, LISTEN, SPEAK, TTS_BOS, CHUNK_EOS, CHUNK_TTS_EOS, TURN_EOS, TTS_PAD = range(100, 111)
+# Realtime-Venus's: what frames a task handed off, and a result told.
+DELEGATE, DELEGATE_END, BACKEND, BACKEND_END = range(111, 115)
+#: The word a task is, where `make(worded=True)` makes every task one.
+TASK = 50
 ADDED = {
     "<unit>": UNIT,
     "</unit>": UNIT_END,
@@ -39,6 +54,9 @@ ADDED = {
     "<|turn_eos|>": TURN_EOS,
     "<|tts_pad|>": TTS_PAD,
 }
+VENUS = {"<delegate>": DELEGATE, "</delegate>": DELEGATE_END, "<backend>": BACKEND, "</backend>": BACKEND_END}
+#: What the tokenizer leaves out of a text: every token it adds.
+SPECIAL = frozenset([*ADDED.values(), *VENUS.values()])
 #: What the tokenizer says is never drawn.  The two that frame a unit are among them here: a random model would
 #: say them as text, which the real one has never seen done.
 BAD = [3, 4, UNIT, UNIT_END]
@@ -74,10 +92,13 @@ EYE = {
 SEEN, SCALE = 64, 32
 
 
-def make(path, eager: float = 1.0) -> dict:
+def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool = False) -> dict:
     """Write the checkpoint to `path`; its modules, for the reference.  `eager` scales the head's rows of the
     tokens that end a unit or a turn: at 1 the model is a random one, which mostly talks on; the further above 1,
-    the more often it ends its turn, listens, or stops a unit before a word."""
+    the more often it ends its turn, listens, or stops a unit before a word.  `delegating`: a Realtime-Venus,
+    with the tokens of a task and a result, whose head's rows of the two that frame a task it scales: the
+    further above 1, the more often it hands a task off.  `worded`: a task it begins is a word, and closed, as
+    the real checkpoint's are whole; a random model's mostly has a mark of its own in it, which makes it none."""
     torch.manual_seed(0)
     llm = transformers.Qwen3ForCausalLM(
         transformers.Qwen3Config(
@@ -99,8 +120,9 @@ def make(path, eager: float = 1.0) -> dict:
             hidden_size=SPEECH_HIDDEN,
             intermediate_size=48,
             num_hidden_layers=2,
-            num_attention_heads=4,
-            num_key_value_heads=4,
+            # Heads of 16: the least a fast kernel's matrix product on a card takes.
+            num_attention_heads=2,
+            num_key_value_heads=2,
             max_position_embeddings=4096,
         )
     ).eval()
@@ -118,6 +140,14 @@ def make(path, eager: float = 1.0) -> dict:
         # Sharper heads: an argmax is then the same whoever computes it.
         llm.lm_head.weight.mul_(8)
         llm.lm_head.weight[[LISTEN, SPEAK, CHUNK_EOS, TURN_EOS]] *= eager
+        if delegating is not None:
+            llm.lm_head.weight[[DELEGATE, DELEGATE_END]] *= delegating
+        if worded:
+            # What the backbone says next is mostly the token it read, so large is that token's vector: `<delegate>`
+            # reads as the word's row of the head, and the word as `</delegate>`'s.
+            head, table = llm.lm_head.weight, llm.model.embed_tokens.weight
+            for read, next_ in ((DELEGATE, TASK), (TASK, DELEGATE_END)):
+                table[read] = head[next_] / head[next_].norm() * 100
         parts["head_code"].parametrizations.weight.original0.mul_(8)
     proj = parts["projector_semantic"]
     ear = transformers.WhisperModel(
@@ -177,8 +207,8 @@ def make(path, eager: float = 1.0) -> dict:
             "hidden_size": SPEECH_HIDDEN,
             "intermediate_size": 48,
             "num_hidden_layers": 2,
-            "num_attention_heads": 4,
-            "num_key_value_heads": 4,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
             "max_position_embeddings": 4096,
             "num_audio_tokens": CODES + 1,
             "num_text_tokens": SPEECH_TEXT,
@@ -186,8 +216,10 @@ def make(path, eager: float = 1.0) -> dict:
         },
     }
     (path / "config.json").write_text(json.dumps(config))
-    (path / "added_tokens.json").write_text(json.dumps(ADDED))
-    (path / "tokenizer_config.json").write_text(json.dumps({"bad_token_ids": BAD}))
+    added = {**ADDED, **(VENUS if delegating is not None else {})}
+    (path / "added_tokens.json").write_text(json.dumps(added))
+    decoder = {str(i): {"content": name, "special": True} for name, i in added.items()}
+    (path / "tokenizer_config.json").write_text(json.dumps({"bad_token_ids": BAD, "added_tokens_decoder": decoder}))
     seen = {"scale_resolution": SCALE, "patch_size": EYE["patch_size"], "norm_mean": [0.5] * 3, "norm_std": [0.5] * 3}
     (path / "preprocessor_config.json").write_text(json.dumps(seen))
     return {"llm": llm, "tts": tts, **parts}
@@ -295,6 +327,15 @@ class Ear:
         x = self.convolve(mel[:, : -(-len(wave) // 160)])
         x = self.encode(x + self.w["embed_positions.weight"][: len(x)], 50)
         return self.project(x[: ((len(x) - 5) // 5 + 1) * 5])
+
+
+def a_view(width: int, height: int, seed: int) -> np.ndarray:
+    """What a camera might give, [height, width, 3] of uint8: shapes of colour with grain over them."""
+    g = np.random.default_rng(seed)
+    y, x = np.mgrid[0:height, 0:width]
+    waves = [np.sin(x * g.uniform(0.05, 0.4) + y * g.uniform(0.05, 0.4) + g.uniform(0, 6)) for _ in range(3)]
+    view = 128 + 90 * np.stack(waves, axis=-1) + g.normal(0, 12, (height, width, 3))
+    return view.clip(0, 255).astype(np.uint8)
 
 
 def sines(width: int, size: tuple[int, int]) -> np.ndarray:
@@ -433,11 +474,26 @@ class Reference:
 
     UNIT_TOKENS, RATE = 20, 25
 
-    def __init__(self, llm, tts, emb_text, emb_code, head_code, projector_semantic):
+    def __init__(
+        self, llm, tts, emb_text, emb_code, head_code, projector_semantic, venus: bool = False, window: int = 0
+    ):
         self.llm, self.tts = llm, tts
+        self.venus = venus
+        #: The backbone's units, (unit, length) each, the system prompt's length before them; the seconds of them
+        #: it keeps; and how many it has dropped.
+        self.window, self.history, self.seconds, self.preserve, self.dropped = window, [], [], 0, 0
+        self.handing = False  # `_delegate_tts_skip`
+        self.flushed = False  # `_delegate_turn_preflushed`
+        #: Turns of speech the speech decoder has ended: a stretch of its stream each; and of them, those a
+        #: second of nothing but a task ended.
+        self.closed = self.flushes = 0
         self.emb_text, self.emb_code, self.head_code, self.projector = emb_text, emb_code, head_code, projector_semantic
         self.forbidden = [TTS_PAD, *BAD, CHUNK_EOS]
         self.cache = None  # the backbone's
+        #: Of every second, what the backbone was given of its unit, in order, and where the audio was in it:
+        #: what a question recalls of it (`memory.Memory`), as the vendor's memory keeps it.
+        self.recorded: list[tuple[torch.Tensor, slice]] = []
+        self.fed: list[torch.Tensor] | None = None
         self.generated: list[int] = []
         self.turn_ended = True
         self.tts_cache, self.tts_pos = None, 0
@@ -449,6 +505,8 @@ class Reference:
 
     @torch.no_grad()
     def feed(self, embeds: torch.Tensor):
+        if self.fed is not None:
+            self.fed.append(embeds.reshape(-1, embeds.shape[-1]))
         past = 0 if self.cache is None else self.cache.get_seq_length()
         out = self.llm(
             inputs_embeds=embeds[None],
@@ -480,17 +538,28 @@ class Reference:
             self.feed(voice)
         for token in after:
             self.feed(self.embed(token))
+        self.preserve = self.cache.get_seq_length()  # register_system_prompt
 
-    def unit(self, heard: torch.Tensor, seen: torch.Tensor | None = None) -> tuple[list[int], list[int] | None, bool]:
+    def unit(
+        self, heard: torch.Tensor | None, seen: torch.Tensor | None = None, told: list[int] | None = None
+    ) -> tuple[list[int], list[int] | None, bool]:
         """A second of the call: what the backbone says of it (to `<unit>`, where it waits), the codes the speech
-        decoder says (None of a unit that only listened), and whether the turn ended with it."""
+        decoder says (None of a unit that only listened), and whether the turn ended with it.  `told`: tokens of
+        text read after the second's audio, or alone (`heard` None), as Realtime-Venus's demo reads a result
+        (`streaming_prefill(None, None, [text])`, its TEXT mode): the backbone draws after them."""
         # streaming_prefill
+        start = self.cache.get_seq_length()  # register_unit_start
+        self.fed = []
         self.feed(self.embed(UNIT))
         if seen is not None:
             self.feed(self.embed(IMAGE))
             self.feed(seen)
             self.feed(self.embed(IMAGE_END))
-        logits, _ = self.feed(heard)
+        audio = slice(sum(map(len, self.fed)), sum(map(len, self.fed)) + (0 if heard is None else len(heard)))
+        if heard is not None:
+            logits, _ = self.feed(heard)
+        if told:
+            logits, _ = self.feed(self.embed(*told))
         # streaming_generate
         ids, spoken, end_of_turn, said = [], [], False, 0
         for j in range(self.UNIT_TOKENS):
@@ -513,14 +582,45 @@ class Reference:
             if j:
                 spoken.append((token, hidden[0]))
         self.feed(self.embed(UNIT_END))
+        if heard is not None:
+            self.recorded.append((torch.cat(self.fed), audio))
+        self.fed = None
+        self.history.append(self.cache.get_seq_length() - start)  # register_unit_end
+        if self.window and heard is not None:
+            # enforce_online_context_window: the seconds kept, each a second after the one before it.
+            self.seconds.append(len(self.seconds) + self.dropped)
+            while self.seconds[-1] - self.seconds[0] >= self.window:
+                self.drop(self.history.pop(0))  # _drop_next_unit: the oldest unit, whatever it was of
+                self.seconds.pop(0)
+                self.dropped += 1
         ids += [UNIT_END, UNIT]
         if ids[-3] == LISTEN and not spoken:
             # Nothing to speak.  A turn that ended with a first token and no word ends for the decoder too.
             if end_of_turn:
+                self.closed += self.tts_cache is not None
                 self.tts_cache, self.tts_pos = None, 0
             return ids, None, end_of_turn
-        # _convert_results_to_tts_input
         begin = self.emb_text(torch.tensor([AUDIO_BOS]))
+        if self.venus:
+            kept, handed = self.delegated([token for token, _ in spoken])
+            if handed and not kept:
+                # Nothing speakable this second: a turn of speech that is open is flushed and ended.
+                codes = None
+                if self.tts_cache is not None:
+                    codes = self.generate_chunk(begin, min_new=0)
+                    self.tts_cache, self.tts_pos, self.closed = None, 0, self.closed + 1
+                    self.flushes += 1
+                    if not end_of_turn:
+                        self.flushed = True
+                elif end_of_turn:
+                    self.flushed = False
+                return ids, codes, end_of_turn
+            if end_of_turn and self.flushed and all(token in SPECIAL for token, _ in spoken):
+                self.flushed = False
+                return ids, None, end_of_turn
+            self.flushed = False
+            spoken = [spoken[k] for k in kept]
+        # _convert_results_to_tts_input
         if spoken:
             tokens = self.emb_text(torch.tensor([token for token, _ in spoken]))
             hidden = F.normalize(self.projector(torch.cat([h for _, h in spoken])), p=2, dim=-1)
@@ -530,10 +630,64 @@ class Reference:
         free = end_of_turn or self.tts_pos == 0
         codes = self.generate_chunk(condition, min_new=0 if free else self.RATE + 1)
         if end_of_turn:
-            self.tts_cache, self.tts_pos = None, 0
+            self.tts_cache, self.tts_pos, self.closed = None, 0, self.closed + 1
         else:
             self.tts_pos += len(condition) + len(codes)
         return ids, codes, end_of_turn
+
+    def drop(self, length: int) -> None:
+        """`drop_tokens_from_cache`: the `length` positions after the system prompt out of every layer, and the
+        keys after them turned to where they now are (`realign_rotary_suffix`)."""
+        preserve, total = self.preserve, self.cache.get_seq_length()
+        old = torch.arange(preserve + length, total)
+        new = torch.arange(preserve, total - length)
+        for layer in self.cache.layers:
+            k, v = layer.keys, layer.values
+            suffix = k[:, :, preserve + length :]
+            if suffix.numel():
+                suffix = self.realign(suffix, old, new)
+            layer.keys = torch.cat([k[:, :, :preserve], suffix], dim=-2).contiguous()
+            layer.values = torch.cat([v[:, :, :preserve], v[:, :, preserve + length :]], dim=-2).contiguous()
+
+    def realign(self, keys: torch.Tensor, old: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
+        """`realign_rotary_suffix`, with `get_rotary_cos_sin` and `rotate_half`."""
+        c = self.llm.config
+        theta, d = float(getattr(c, "rope_theta", None) or c.rope_parameters["rope_theta"]), keys.shape[-1]
+
+        def cos_sin(positions):
+            inv_freq = 1.0 / (theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d))
+            angles = torch.einsum("i,j->ij", positions.to(torch.float32), inv_freq)
+            cos = torch.cat([torch.cos(angles)] * 2, dim=-1).to(dtype=keys.dtype)[None, None]
+            sin = torch.cat([torch.sin(angles)] * 2, dim=-1).to(dtype=keys.dtype)[None, None]
+            return cos, sin
+
+        def rotate_half(x):
+            return torch.cat((-x[..., d // 2 :], x[..., : d // 2]), dim=-1)
+
+        cos_old, sin_old = cos_sin(old)
+        base = cos_old * keys - sin_old * rotate_half(keys)
+        cos_new, sin_new = cos_sin(new)
+        return cos_new * base + sin_new * rotate_half(base)
+
+    def delegated(self, tokens: list[int]) -> tuple[list[int], bool]:
+        """Realtime-Venus's `_convert_results_to_tts_input`: which of a unit's tokens are spoken, and whether a
+        task was in it."""
+        if not (self.handing or DELEGATE in tokens):
+            return list(range(len(tokens))), False
+        kept = []
+        for i, token in enumerate(tokens):
+            if token == DELEGATE:
+                self.handing = True
+                continue
+            if token == DELEGATE_END:
+                self.handing = False
+                continue
+            if self.handing:
+                continue
+            kept.append(i)
+        if TURN_EOS in tokens and self.handing:
+            self.handing = False
+        return kept, True
 
     # ----- MiniCPMTTS.generate_chunk -----
 

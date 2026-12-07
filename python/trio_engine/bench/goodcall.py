@@ -124,6 +124,22 @@ def united(rec: dict, unit: float, rate: int, packet: int) -> dict:
     return {"lat": lat, "whole": expected > 0 and len(lat) == expected, "units": expected, "answered": len(lat)}
 
 
+def told(rec: dict) -> dict:
+    """A call's tasks, the loop round: each result given back (`--task`), how long it waited to go in (the server
+    saying so, less its giving), and how long from going in to the first sound of the answer.  A result goes in
+    only when what was said before it has all gone out, so the first audio after it is the answer's."""
+    went = dict(rec.get("told") or [])
+    wait, reply = [], []
+    for call_id, given in rec.get("given") or []:
+        if call_id not in went:
+            continue
+        wait.append(went[call_id] - given)
+        first = next((t for t, _ in rec["audio"] if t >= went[call_id]), None)
+        if first is not None:
+            reply.append(first - went[call_id])
+    return {"tasks": len(rec.get("tasks") or []), "given": len(rec.get("given") or []), "wait": wait, "reply": reply}
+
+
 def read_call(rec: dict, wire: str, packet: int) -> dict:
     """One call of `packet` samples a message: let in or not, whole or not, its latency's p99 in seconds."""
     w = WIRES[wire]
@@ -137,6 +153,8 @@ def read_call(rec: dict, wire: str, packet: int) -> dict:
     out["rang"] = rec["picked"] - rec["dialled"]
     r = paced(rec, w.frame, w.rate, packet) if w.paced else united(rec, w.unit, w.rate, packet)
     lat = r.pop("lat")
+    if rec.get("tasks"):
+        r["told"] = told(rec)
     return out | r | {"p50": pct(lat, 0.5), "p95": pct(lat, 0.95), "p99": pct(lat, 0.99), "n": len(lat)}
 
 
@@ -382,6 +400,17 @@ def main(argv: list[str] | None = None) -> None:
             + " | good "
             + " ".join(f"{b}:{attainment(r, f + b / 1e3):.3f}" for b in (50, 100, 150, 300, 500))
         )
+    for r in runs:
+        rounds = [c["told"] for c in r["calls"] if c["measured"] and "told" in c]
+        if rounds:
+            wait = [x for c in rounds for x in c["wait"]]
+            reply = [x for c in rounds for x in c["reply"]]
+            ms = lambda xs, q: f"{1e3 * (pct(xs, q) or math.nan):.0f}"  # noqa: E731
+            print(
+                f"  tasks: {sum(c['tasks'] for c in rounds)} asked, {sum(c['given'] for c in rounds)} given back, "
+                f"{len(wait)} went in, {len(reply)} answered; went in after p50 {ms(wait, 0.5)} / p99 "
+                f"{ms(wait, 0.99)} ms; first sound after p50 {ms(reply, 0.5)} / p99 {ms(reply, 0.99)} ms"
+            )
     table = curves(runs, f, a.target)
     print("C(B), Erlangs carried with", f"{100 * a.target:g}% of calls good; B in ms over F = {a.floor:g} ms")
     print("system", *BUDGETS, sep="\t")

@@ -127,6 +127,8 @@ def attention(
     scale: float,
     max_seqlen_q: int,
     window: int = 0,
+    hole: torch.Tensor | None = None,
+    q_before: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Causal attention of packed queries over paged KV.
 
@@ -136,6 +138,10 @@ def attention(
     no implementation has to read it back from the device.  window: a query
     sees only the `window` positions ending with its own (0: all before it);
     a table keeps whole pages, so its first may hold positions already out.
+    hole: [B, 2] keys [lo, hi) of each row's table that no query sees (what
+    the row forgot, where it was); q_before: [T, H, D] the queries the keys
+    before a row's hole are scored with instead, as if the hole had never
+    held anything (its queries turned back by as many positions as it held).
     """
     T, H, D = q.shape
     kvh = k_cache.shape[3]
@@ -157,6 +163,12 @@ def attention(
         qpos = torch.arange(L - nq, L, device=q.device)[:, None]
         kpos = torch.arange(L, device=q.device)[None, :]
         out_of_view = (kpos > qpos) | (kpos <= qpos - window) if window else kpos > qpos
+        if hole is not None:
+            lo, hi = hole[b].tolist()
+            out_of_view = out_of_view | ((kpos >= lo) & (kpos < hi))
+            if q_before is not None and lo > 0:
+                before = q_before[cu[b] : cu[b + 1]].float()
+                s[:, :, :lo] = torch.einsum("qhd,khd->hqk", before, k[:lo]) * scale
         s = s.masked_fill(out_of_view, float("-inf"))
         p = torch.softmax(s, dim=-1)
         out[cu[b] : cu[b + 1]] = torch.einsum("hqk,khd->qhd", p, v).to(q.dtype)

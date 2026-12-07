@@ -39,5 +39,8 @@ pip install -e ".[dev,minicpm-o]"
 # moshi pins an older torch than the suite runs on; its reference loop needs only these.
 pip install --no-deps "moshi==0.2.13"
 pip install sentencepiece einops sphn
+# Realtime-Venus's own harness, which `trio serve --delegate` runs (models/minicpm_o/harness.py): the vendor's,
+# at the commit its test holds the server to.  Its pins are its demo's; what it runs on here is the suite's.
+pip install --no-deps "Realtime-Venus-Harness @ git+https://github.com/inclusionAI/Realtime-Venus@e53ae8d5bde92b30364b26f2e4c13c9db7a8ffea#subdirectory=harness"
 # The LiveKit plugin (integrations/livekit) is a program of its own; its test calls a server through it.
 pip install -r integrations/livekit/requirements.txt

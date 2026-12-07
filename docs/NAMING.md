@@ -145,7 +145,8 @@ Each of these is a capability, not a name, and waits for the model that
 needs it:
 
 - **Several inputs a node advances over at once**, with a merge rule. A
-  denoising node already reads several, each whole, one after another.
+  denoising node already reads several, each whole, one after another,
+  and a window one beside its own, an element a step as it comes.
 - **Advance as free fields.** The Python face is fields already; the core
   keeps an enum of the three modes until a model needs a combination that
   is not one of them. A chunked video generator did not: a block is a

@@ -71,7 +71,9 @@ pub enum Advance {
     /// Every step takes up to `stride` new positions of the node's input with
     /// `lookback` before them.  With `first`, the steps start at `first` and
     /// grow with what came before (first, first, 2 first, ...) up to `stride`:
-    /// a short first step for a reader that wants its first output soon.
+    /// a short first step for a reader that wants its first output soon.  A
+    /// node may read a second stream beside its window, which waits for no
+    /// stride: an element of it comes, and the next step takes it.
     Window {
         stride: u64,
         lookback: u64,
@@ -123,9 +125,23 @@ impl Advance {
         }
     }
 
-    /// Whether a node that advances this way may read more than one stream: a denoiser does, each whole.
-    pub(super) fn reads_several(&self) -> bool {
-        matches!(self, Advance::Denoise { .. })
+    /// The most streams a node that advances this way reads: a denoiser any number, each whole; a window its
+    /// window and one beside it.
+    pub(super) fn reads(&self) -> usize {
+        match self {
+            Advance::Autoregressive => 1,
+            Advance::Window { .. } => 2,
+            Advance::Denoise { .. } => usize::MAX,
+        }
+    }
+
+    /// Of a node's `inputs`, those its steps wait for: a window's, its window alone, since what comes beside
+    /// it comes when it comes and is taken then.
+    pub(super) fn waits_on<'a>(&self, inputs: &'a [usize]) -> &'a [usize] {
+        match self {
+            Advance::Window { .. } => &inputs[..inputs.len().min(1)],
+            _ => inputs,
+        }
     }
 }
 
@@ -190,6 +206,19 @@ pub struct Manifest {
     /// waiting for another; it waits only for the first.  What it reads is gone once a newer one comes, so it
     /// cannot start over from its prompt; it can be rolled back over the positions it still keeps.
     pub reads_newest: bool,
+    /// Elements of the stream it reads an autoregressive node keeps (0: as many as `sliding_window` leaves):
+    /// what it read of each, from the token it waited on for the element to all it said of it, is a stretch
+    /// of its context, and once it has more than this many the oldest is forgotten.  What it forgot stays
+    /// where it is, hidden from its steps (`StepKind::Autoregressive::forgot`), and the pages wholly of it go
+    /// back: what it keeps is where it was computed, and is attended to as though nothing had come before it
+    /// but the prompt.  Its prompt, but for the token it last waited on, is kept.
+    /// Only elements a clock dates are counted (`Element::beside`), though the oldest forgotten may be
+    /// either: an element that came beside widens the window by one for good, which is what a model held to
+    /// a window of seconds does with what it is told between them.
+    pub sliding_elements: u64,
+    /// With `sliding_elements`: the most positions one element is to the node, with the token it waited on
+    /// and all it may say of it.  What the door books a stretch at.
+    pub element_context: u64,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
     /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
@@ -262,6 +291,14 @@ pub enum StepKind {
         emit: Vec<PageId>,
         /// Tokens the step may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
         decode_steps: u32,
+        /// The positions the node has forgotten, (from, len) (`Manifest::sliding_elements`; (0, 0), none): their
+        /// keys are still in its pages, where no query of the step may see them.  What it keeps after them,
+        /// `start` with it, is `len` positions further on than it would be had they never been: a query sees
+        /// the keys before `from` from `len` positions sooner, where it is among what the node keeps.
+        forgot: (u64, u64),
+        /// A node that reads a stream: what it reads this step (`embeds`) came beside its writer's window
+        /// (`Element::beside`), with no clock dating it.
+        beside: bool,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
         /// for a step that penalizes repeats, the distinct ones, in order of
@@ -285,6 +322,9 @@ pub enum StepKind {
         /// Pages for what this step emits: one per fresh position, when the stepper emits pages.
         emit: Vec<PageId>,
         last: bool,
+        /// What came beside the window since the node's last step: the next element of its second input,
+        /// whole, if there is one.
+        beside: Vec<Element>,
         cond: Option<Payload>,
         /// The node's resident state, where its stepper keeps one: the same pages every step.
         state: Vec<PageId>,
@@ -393,6 +433,14 @@ pub enum Event {
         session: SessionId,
         stream: String,
     },
+    /// The node that writes `stream` was told, at the step that said its position `pos`, that whoever reads
+    /// its second output wanted no more of the stretch it was in (`step.cut`).  What it says from `pos` on, it
+    /// says knowing; what it said before, it said not.
+    Cut {
+        session: SessionId,
+        stream: String,
+        pos: u64,
+    },
     Finished {
         session: SessionId,
     },
@@ -494,6 +542,18 @@ struct Reading {
     stopped: bool,
     /// Stretches of the stream it has read to the end.
     stretch: u32,
+    /// With a window of elements (`Manifest::sliding_elements`): where what it read of each element it still
+    /// keeps begins (the token it waited on for it), oldest first.
+    kept: VecDeque<usize>,
+    /// Elements it read that came beside (`Element::beside`) since it last rested, each a stretch its window
+    /// keeps more; and their positions, which the door books apart from the window's.
+    widened: u64,
+    beside: u64,
+    /// The token its prompt ends with, which the first stretch forgotten takes with it: its prompt is whole
+    /// again when it rests.
+    waited: i32,
+    /// Positions it has forgotten since it last rested, from its prompt's last on (`StepKind::forgot`).
+    forgot: usize,
 }
 
 impl Reading {
@@ -508,7 +568,15 @@ impl Reading {
 /// reads one as it goes, and whether it is done.
 struct Applied {
     consumed_input: Option<u64>,
+    /// Of a node that takes an element whole and says a piece of it, where the step read one: the step's
+    /// positions, and those it said of the element before it (`Seen`).
+    read: Option<u64>,
+    said: Option<u64>,
+    /// How far a window's step read the stream beside it, if it took anything of it.
+    consumed_beside: Option<u64>,
     finished: bool,
+    /// The step told its node of a cut (`Event::Cut`): the position of its first output it said first.
+    cut: Option<u64>,
 }
 
 /// A node that advances a token at a time: its prompt, what it has computed and said, and the pages of both.
@@ -519,8 +587,8 @@ struct Autoregressive {
     pages: Vec<PageId>,
     /// The position the node's table of pages counts from: a multiple of tokens per page, 0 until a context
     /// bound frees pages.  It is the position of `pages[0]`, unless the pages of its prompt are kept
-    /// (`Manifest::keep_prompt`): then, once the window has moved past them, those come first and the
-    /// window's are counted on from them.
+    /// (`Manifest::keep_prompt`, `Manifest::sliding_elements`): then, once what it keeps has left pages
+    /// behind, those come first and the rest are counted on from them.
     base: usize,
     state: Vec<PageId>,
     /// Full blocks already published to the content index.
@@ -530,7 +598,8 @@ struct Autoregressive {
     seed: u64,
     generated: u32,
     sampling: SamplingParams,
-    reading: Option<Reading>,
+    /// What it reads, if it reads a stream: boxed, as most nodes read none.
+    reading: Option<Box<Reading>>,
     /// Its second output was closed by its reader, which its next step tells its stepper.
     cut: bool,
     cond: Option<Payload>,
@@ -547,6 +616,8 @@ struct Window {
     /// back no further, and its first steps are short again.
     stretch: u32,
     start: u64,
+    /// How far it has read the stream beside its window.
+    beside: u64,
     cond: Option<Payload>,
     done: bool,
     /// Its resident state, where its stepper keeps one (`Manifest.state_pages`): taken at its first step, held
@@ -627,6 +698,18 @@ struct StepperState {
     /// Output positions its last step made, of whatever session: a window's rate in a session where it has
     /// made none yet (`Window::out_of`).
     made: u64,
+    /// What its nodes that read an element and say a piece of it were seen to do with one (`Seen`).
+    seen: Seen,
+}
+
+/// What the nodes of a stepper that take an element whole and say a piece of it (`per_element` other than 1)
+/// were seen to do with one: the most positions of a step that read one since the stepper came, and the
+/// positions said of each of the last `Knobs::samples` elements.  What the door books a beat of such a node
+/// at (`Scheduler::foresee`): the model's to say, as it runs, and no manifest's.
+#[derive(Clone, Debug, Default)]
+struct Seen {
+    read: u64,
+    said: VecDeque<u64>,
 }
 
 impl StepperState {
@@ -706,7 +789,7 @@ impl StepperState {
 }
 
 /// `sample` kept among the last `window`.
-fn keep(samples: &mut VecDeque<f64>, sample: f64, window: usize) {
+fn keep<T>(samples: &mut VecDeque<T>, sample: T, window: usize) {
     samples.push_back(sample);
     while samples.len() > window {
         samples.pop_front();
@@ -811,13 +894,26 @@ pub struct Scheduler {
     late: Option<Foreseen>,
 }
 
-/// A round as the door foresaw it, for a session it refused for time: the beat it had to fit in, and of
-/// each stepper the session runs through, the rows of the round, what they were predicted to take and the
-/// jitter allowed over that, in seconds.  Why a session was refused, where it was not for want of time.
+/// A round as the door foresaw it, for a session it refused for time: the beat it had to fit in, and what a
+/// beat is of each stepper the session runs through.  Why a session was refused, where it was not for want of
+/// time.
 #[derive(Clone, Debug)]
 pub struct Foreseen {
     pub beat_ns: u64,
-    pub steppers: Vec<(StepperId, Resource, f64, f64)>,
+    pub steppers: Vec<Beat>,
+}
+
+/// A beat of a stepper as the door foresees it: a batch of every step its nodes take once a beat (`once`),
+/// then `then` batches of a position of every node that says a piece of what it read (`each`); and what
+/// those are predicted to take and the jitter allowed over that, in seconds.
+#[derive(Clone, Copy, Debug)]
+pub struct Beat {
+    pub stepper: StepperId,
+    pub once: Resource,
+    pub each: Resource,
+    pub then: u64,
+    pub seconds: f64,
+    pub jitter: f64,
 }
 
 impl Scheduler {
@@ -883,6 +979,7 @@ impl Scheduler {
             knobs,
             gathering: None,
             made: 0,
+            seen: Seen::default(),
         });
         id
     }
@@ -1084,12 +1181,7 @@ fn a_step(spec: &Manifest, context: u64) -> Resource {
             tokens: stride,
             ..Default::default()
         },
-        Advance::Autoregressive => Resource {
-            rows: 1,
-            tokens: 1,
-            tokens_ctx: context,
-            state_bytes: spec.state_bytes_per_token * context,
-        },
+        Advance::Autoregressive => positions(spec, 1, context),
         Advance::Denoise { .. } => Resource {
             rows: 1,
             tokens: 1,
@@ -1099,21 +1191,38 @@ fn a_step(spec: &Manifest, context: u64) -> Resource {
 }
 
 /// The prompt of a conversation: what it was opened with, before it said anything.
-fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Reading>) -> usize {
+fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Box<Reading>>) -> usize {
     reading
         .as_ref()
         .map_or(tokens.len() - generated as usize, |r| r.prompt)
 }
 
-/// What a step of a node costs once its session is under way: with all the context it will ever keep.
-fn steady(spec: &Manifest, node: &NodeState) -> Resource {
-    a_step(spec, node.kept_context(spec))
+/// A row of `positions` positions of a conversation with `context` positions behind it.
+fn positions(spec: &Manifest, positions: u64, context: u64) -> Resource {
+    Resource {
+        rows: 1,
+        tokens: positions,
+        tokens_ctx: positions * context,
+        state_bytes: spec.state_bytes_per_token * context,
+    }
 }
 
 /// Positions of context a node keeps at most, when its stepper keeps a window of it: the window, or all it
 /// will ever have where that is less.  A node that may say only `max_new` never has a window's worth: a call
-/// that may last only so long is read only so far back.
-fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
+/// that may last only so long is read only so far back.  A window of elements is its prompt, the stretches
+/// of its window and the one it reads before the oldest goes, each at the most an element is; and what came
+/// beside, `widened` elements of `beside` positions, which its window keeps on top (`Reading::widened`).
+fn kept(
+    spec: &Manifest,
+    prompt: usize,
+    max_new: usize,
+    widened: u64,
+    beside: u64,
+) -> Option<usize> {
+    if spec.sliding_elements > 0 {
+        let stretches = spec.sliding_elements + widened + 1;
+        return Some(prompt + (stretches * spec.element_context + beside) as usize);
+    }
     let window = spec.sliding_window as usize;
     let tpp = spec.tokens_per_page.max(1) as usize;
     // A prompt that is kept is kept to the page it ends in, and is in the window: what follows it is what it
@@ -1131,27 +1240,37 @@ fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
 /// page its newest position is in.  A step attends to that and writes what it computes: one position, but for
-/// a chunk of a prompt longer than the window, which is in the table with the window before it.
-fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
-    let kept = kept(spec, prompt, max_new)?;
-    let chunk = if prompt > spec.sliding_window as usize {
+/// a chunk of a prompt longer than the window, which is in the table with the window before it.  A window of
+/// elements keeps what it forgot where it was, but for the pages wholly of it: the page that ends it is part
+/// what it forgot, and one more.
+fn kv_bound(
+    spec: &Manifest,
+    prompt: usize,
+    max_new: usize,
+    widened: u64,
+    beside: u64,
+) -> Option<usize> {
+    let kept = kept(spec, prompt, max_new, widened, beside)?;
+    let chunk = if spec.sliding_elements == 0 && prompt > spec.sliding_window as usize {
         prompt.min(spec.max_num_batched_tokens as usize)
     } else {
         0
     };
-    Some((kept + chunk).div_ceil(spec.tokens_per_page as usize) + 1)
+    let forgot = usize::from(spec.sliding_elements > 0);
+    Some((kept + chunk).div_ceil(spec.tokens_per_page as usize) + 1 + forgot)
 }
 
 /// Whether what the world still feeds node `n` comes on a clock: every open stream the client gives, behind it,
 /// is dated.  A batch is held for steps the world is still to feed; a stream without a clock promises nothing
 /// (a caller who has not spoken yet, a prompt typed whenever), and nobody waits on it.
-fn dated_by_world(session: &Session, n: usize) -> bool {
-    session.pipeline.nodes[n]
-        .inputs
+fn dated_by_world(steppers: &[StepperState], session: &Session, n: usize) -> bool {
+    let advance = steppers[session.steppers[n]].spec.advance;
+    advance
+        .waits_on(&session.pipeline.nodes[n].inputs)
         .iter()
         .all(|&s| match session.pipeline.writer(s) {
             None => session.streams[s].closed().is_some() || session.streams[s].clock.is_some(),
-            Some(w) => dated_by_world(session, w),
+            Some(w) => dated_by_world(steppers, session, w),
         })
 }
 
@@ -1243,7 +1362,11 @@ fn block_hashes(
 }
 
 #[cfg(test)]
+mod beside_tests;
+#[cfg(test)]
 mod denoise_reads_tests;
+#[cfg(test)]
+mod elements_tests;
 #[cfg(test)]
 mod fed_tests;
 #[cfg(test)]

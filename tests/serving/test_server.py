@@ -1,6 +1,7 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import random
 import time
 from contextlib import contextmanager
 
@@ -388,6 +389,28 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
     asyncio.run(asyncio.wait_for(main(), 10))
 
 
+def test_a_call_to_a_model_of_a_second_a_step_is_put_in_step_with_every_other():
+    """A model that takes ten frames a step (MiniCPM-o's second) batches the calls whose steps end on the same
+    beat: a call's first beat puts the frames of silence before its first that end its steps where every
+    call's do, on the beats one short of a multiple of ten.  A model of a frame a step puts none."""
+    from trio_engine.calls import Mic
+
+    frame, came = 3200, time.monotonic() - 1.0
+    for first, silence in ((13, 3), (20, 0), (29, 9)):
+        mic = Mic(frame, step=10)
+        mic.push(b"\1" * frame, at=came)
+        pcm, moved = mic.take(beat=first)
+        assert pcm == bytes(silence * frame) + b"\1" * frame and moved == silence * frame
+        assert (first + 10 - silence - 1) % 10 == 9  # its first step ends on the beat every call's does
+        mic.push(b"\2" * frame, at=came)
+        assert mic.take(beat=first + 1) == (b"\2" * frame, 0)  # and from then on, a frame a beat
+    # A model of a frame a step (Moshi, Hibiki, PersonaPlex) is in step at whatever beat its call picks up.
+    for first in random.Random(3).sample(range(1000), 20):
+        one = Mic(frame)
+        one.push(b"\3" * frame, at=came)
+        assert one.take(beat=first) == (b"\3" * frame, 0)
+
+
 def test_a_call_is_cut_to_the_servers_beat():
     """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
     which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame
@@ -538,6 +561,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     )
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -601,6 +625,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     )
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -688,6 +713,7 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)), paced=[], clocks={})
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={7: call},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -738,6 +764,7 @@ def test_the_beat_is_the_first_calls():
         given = []
         return SimpleNamespace(
             mics={},
+            echoes={},
             held=held,
             epoch=time.monotonic() - 0.037,  # a beat the server's start put 37 ms before now, and every period
             served=SimpleNamespace(

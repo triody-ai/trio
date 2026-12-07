@@ -14,9 +14,10 @@ the other calls'.
 - **A GPU.** Every number below was measured on one H200 141 GB, the
   backbone in bf16
   ([bench/results/minicpm-o](https://github.com/justkyriecai/trio/tree/main/bench/results/minicpm-o)).
-  A server sets aside about 1.7 GB a call: 1.2 GB of the backbone's keys
-  and values, a context of 8192 positions, 147 MB of the ear's, and a
-  third of a gigabyte for the turn it may be speaking. The calls measured
+  A server sets aside about 2.3 GB a call: 1.8 GB of the backbone's keys
+  and values, its last 120 seconds each as long as a second can be (a
+  frame, and twenty tokens said), 147 MB of the ear's, and a third of a
+  gigabyte for the turn it may be speaking. The calls measured
   below kept 3200 positions and took five steps, 730 MB a call. Smaller
   cards were not measured.
 - **The `minicpm-o` extra.** A voice is read from a recording by two ONNX
@@ -94,8 +95,8 @@ call has sent, once a second, with that second's microphone; a call that
 sends none is a call by voice. A browser's call over WebRTC
 (`/v1/realtime/calls`) is shown its video track the same way: offer one
 beside the audio. A second with a frame is 66 positions more
-of the backbone's context than one without, so a call with its camera on
-remembers about a seventh as many seconds.
+of the backbone's context than one without; a call remembers its last
+two minutes either way.
 
 ## Request parameters
 
@@ -143,12 +144,16 @@ grows a third as fast; SGLang-Omni lets every call in, and its worst is
 ## Limits
 
 - **A long call forgets its beginning, not who it is.** The backbone
-  keeps 8192 positions of a call. A second is about fifteen of them by
-  voice and about eighty with a frame: some nine minutes by voice, a
-  minute and a half with the camera on. Past that it goes on with its
-  system prompt and its voice, which it keeps, and the latest positions of
-  the 8192 they leave.
-  What was said earlier in the call it no longer has.
+  keeps the last 120 seconds of a call: what it heard and saw of each and
+  what it said of it. When it is to read a second more, the oldest goes,
+  and what came after is read as though it followed the prompt, so a call
+  of an hour holds and reads as much as one of two minutes. Nothing is
+  moved: what is kept stays where it was computed, and the call's queries
+  are turned to see it so. It keeps its system prompt and its voice. What
+  was said earlier in the call it no longer has.
+  `--context N` keeps N positions instead, each where it was computed, as
+  a server that keeps positions does: what the calls measured above were
+  held to.
 - The playground's call page and the LiveKit plugin read the line's rates,
   show the model a camera and ask it to stop, but have been run only
   against PersonaPlex's line: not yet against this model's, and the page

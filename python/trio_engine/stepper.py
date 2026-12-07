@@ -27,7 +27,10 @@ class Manifest:
     - a window: every step takes up to `stride` new positions of the node's
       input with `lookback` before them.  With `first`, the steps start at
       `first` and grow with what came before (first, first, 2 first, ...) up
-      to `stride`: a short first step for a reader that wants output soon.
+      to `stride`: a short first step for a reader that wants output soon.  A
+      node may read a second stream beside its window: an element of it is
+      the next step's (`step.beside`), whole, and waits for no stride; what the
+      step makes of it is the first element it makes.
     - `num_inference_steps` steps of denoising over resident state, then one output.
     """
 
@@ -71,7 +74,8 @@ class Manifest:
     #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page
     #: rides with the token, one position a step (a talker); otherwise an element's positions are the node's
     #: own, a page each, run like a prompt's placeholders (`step.tokens` -1 where `step.embeds` go, `row.context`
-    #: everything before), and what it samples follows them.  A row asked for a token may answer None: it has
+    #: everything before), and what it samples follows them; a step that reads what its input's writer made of an
+    #: element beside its window says so (`step.beside`).  A row asked for a token may answer None: it has
     #: stopped, and nothing it said is a position.  Where its input closed at what it has read (`step.last`), the
     #: stop ends the stretch: the node's outputs close, and it starts over from its prompt (which may be said to
     #: be empty) when its input opens again, or ends if the input has ended.
@@ -92,6 +96,21 @@ class Manifest:
     #: What it read before the newest is gone, so the node cannot start over from its prompt; it can be rolled back
     #: over the positions it keeps, and says them again on what conditions it then.
     reads_newest: bool = False
+    #: Elements of the stream it reads an autoregressive node keeps, or 0 (`per_element` 0): what it read of each,
+    #: from the token it waited on for it through all it said of it, is a stretch of its context, and once it
+    #: has more than this many the oldest is forgotten where it is: every step after says what the node has
+    #: forgotten, `step.forgot` (from, len), positions whose keys are still in its pages and which no query may
+    #: see, and what it keeps after them is where it was computed, `len` further on than were they never there.
+    #: A query sees the keys before `from` (its prompt) from `len` positions sooner: what it attends to is what
+    #: it would were what it forgot never there.  The pages wholly of what it forgot go back (`step.base`).  Its
+    #: prompt is kept, but for its last token, the first stretch's.  Only elements a
+    #: clock dates are counted: what its input's writer made of an element that came beside its window widens
+    #: the window by one for good, as a model held to a window of seconds keeps what it is told between them.
+    #: Not with `sliding_window`.
+    sliding_elements: int = 0
+    #: With `sliding_elements`: the most positions an element is to the node, with the token it waited on and
+    #: all it may say of it, which the door books each stretch at.
+    element_context: int = 0
     #: A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes (a captured
     #: graph a size): a batch of chunks is at most `chunk_rows` of them, run as the smallest of `chunk_tokens`
     #: that holds the batch's.  The scheduler then never makes one batch of both kinds, where every row would

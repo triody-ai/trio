@@ -122,6 +122,7 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
                 "output_audio": {"rate": server.served.sample_rate},
                 "video": None,
                 "cancel": False,
+                "tools": [],
             },
         }
         can = {name for name, it_can in created["session"]["capabilities"].items() if it_can}

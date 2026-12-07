@@ -101,6 +101,11 @@ class ArBatch:
     feed: torch.Tensor | None = None
     #: RoPE positions when they are not the slots: [axes, T], one row per axis of a multi-axis RoPE.
     rope: torch.Tensor | None = None
+    #: Rows that forgot positions (`step.forgot`): [B, 2] the keys of each row's table no query sees (`attention`'s
+    #: `hole`, (0, 0) for a row that forgot none), and [T] the positions each token's query is turned at for the
+    #: keys before them: its own, less what its row forgot.
+    hole: torch.Tensor | None = None
+    before: torch.Tensor | None = None
 
     @classmethod
     def build(cls, steps: list, tokens_per_page: int, pages_per_chunk: int, device: torch.device) -> ArBatch:
@@ -126,6 +131,12 @@ class ArBatch:
         slots = np.stack((page_of // pages_per_chunk, page_of % pages_per_chunk, pos % tokens_per_page), 1)
         logits_idx = [int(cu[i + 1]) - 1 for i, r in enumerate(steps) if r.sample]
         t = lambda a: torch.from_numpy(a).to(device)  # noqa: E731
+        hole = before = None
+        if any(r.forgot[1] for r in steps):
+            holes, before = forgotten(steps), pos.copy()
+            for i, r in enumerate(steps):
+                before[cu[i] : cu[i + 1]] -= r.forgot[1]
+            hole, before = t(holes), t(before)
         return cls(
             input_ids=t(ids),
             positions=t(pos),
@@ -137,4 +148,18 @@ class ArBatch:
             sampling=Sampling.build(steps, device),
             max_seqlen_q=int(lens.max()),
             max_seqlen_k=int((starts + lens - bases).max()),
+            hole=hole,
+            before=before,
         )
+
+
+def forgotten(steps: list, rows: int | None = None) -> np.ndarray:
+    """[rows, 2] the keys of each step's table that what it forgot leaves there, [lo, hi): from where it forgot
+    to where what it keeps begins, less the pages gone (`base`); (0, 0) where it forgot nothing, and for the rows
+    past the steps."""
+    holes = np.zeros((rows or len(steps), 2), dtype=np.int32)
+    for i, r in enumerate(steps):
+        at, n = r.forgot
+        if n:
+            holes[i] = at, at + n - r.base
+    return holes
