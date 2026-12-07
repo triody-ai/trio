@@ -5,9 +5,6 @@ flow and vocoder make of the speech decoder's codes (`--wave`): the whole model.
 given as the backbone reads one (`heard`: ten vectors a second, what the vendor's audio encoder made of the
 microphone, written down by scripts/minicpm_o_vendor.py) and `Heard` stands in for the ear and does no math;
 without `--wave` it ends at the codes.  A result says which it was (`scope`).  A call the vendor was told
-results in (Realtime-Venus, `told`) is told them with the same seconds: as the line tells them, the backbone's
-vectors of the tokens with the second's last tenth, read by trio's senses after its audio.
-
 results in (Realtime-Venus, `told`) is told them as the line tells them: each from the second it came in, when
 the model may be told one (`Answers.quiet`), the backbone's vectors of its tokens on the stream `told`, which
 trio's senses read beside the microphone as it comes.
@@ -55,12 +52,10 @@ from trio_engine._core import Refused
 from trio_engine import pipeline
 from trio_engine.engine import Clock, Engine, chunk_for
 from trio_engine.models import minicpm_o as mo
+from trio_engine.models.minicpm_o.call import Answers
 from trio_engine.recipe import START
 from trio_engine.stepper import Binding, Manifest, Stepper
 from trio_engine.tokenizer import Tokenizer
-from trio import pipeline
-from trio_engine.models.minicpm_o.see import HEADER
-from trio_engine.models.minicpm_o.call import Answers
 
 UNIT = 1.0
 #: What a call asks of what it remembers (`--ask`).
@@ -72,10 +67,6 @@ BEAT = UNIT / SLICES
 def raw(vectors: torch.Tensor) -> bytes:
     return vectors.contiguous().view(torch.uint8).numpy().tobytes()
 
-
-def told(a, call: dict, dtype: torch.dtype) -> dict[int, bytes]:
-    """What a call was told with each second, as the line gives it with a tenth (`Delegating.told`)."""
-    from trio_engine.models import loader
 
 def told(a, call: dict, dtype: torch.dtype) -> list[tuple[int, bytes]]:
     """The results a call was told, in order: the second each came in, and what the line gives (`Delegating.told`)."""
@@ -229,9 +220,6 @@ class Speech(mo.Speech):
 
 MEMORY: dict = {}
 
-
-def served(a, call: dict, dtype: torch.dtype, sessions: int):
-    from trio_engine.assembly import TOLD
 
 def served(a, call: dict, dtype: torch.dtype, sessions: int, remember: float = 0.0, ask: bool = False):
     from trio_engine.assembly import TOLD
@@ -406,13 +394,6 @@ def check(a) -> None:
         "dtype": a.dtype,
         "vendor_dtype": call["dtype"],
         "seconds": len(call["units"]),
-        "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
-        "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
-
-        "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
-        "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
-        "told": {k: len(ids) for k, ids in call.get("told", {}).items()},
-
         "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
         "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
         "told": [{"unit": r["unit"], "came": r["came"], "tokens": len(r["ids"])} for r in call.get("told", [])],

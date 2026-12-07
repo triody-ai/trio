@@ -787,17 +787,10 @@ async def duplex_out(
                         await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})
                         )
-                if units is not None:
-                    kind = "audio" if e.stream == audio else "text" if e.stream == text else None
-                    for k in units(kind, e.data) if kind else ():
-                        await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
                 if units is not None and e.stream in (audio, text):
-                    for k in units("audio" if e.stream == audio else "text", e.data, e.pos):
-
-                    for k in units.audio() if e.stream == audio else units.text(e.data, e.pos):
-                        await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
                     turn = units.talking or units.answering
                     for k in units.audio() if e.stream == audio else units.text(e.data, e.pos):
+                        await wire.send_text(json.dumps({"type": "trio.unit.done", "unit": k}))
                     if errands is not None:
                         if e.stream == audio and not units.spoken:
                             errands.played()

@@ -5,7 +5,7 @@ they were computed.  Of the torch reference, on the CPU; the fast kernel is held
 import pytest
 import torch
 
-from cesium.kernels import reference
+from trio_engine.kernels import reference
 
 TPP, KVH, G, D = 4, 2, 2, 16
 

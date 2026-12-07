@@ -26,11 +26,6 @@ has MiniCPM-o's layout, eye included. Either is served by its folder.
 - **A GPU.** Every number below was measured on one H200 141 GB, the
   backbone in bf16
   ([bench/results/realtime-venus](https://github.com/justkyriecai/trio/tree/main/bench/results/realtime-venus)).
-  What a call sets aside is MiniCPM-o's, about 1.7 GB on the backbone's
-  8192 positions, and 4 MB more: the room the ear sets aside to read a
-  result. Smaller cards were not measured.
-
-  ([bench/results/realtime-venus](https://github.com/justkyriecai/trio/tree/main/bench/results/realtime-venus)).
   What a call sets aside is MiniCPM-o's, about 2.3 GB, and 4 MB more:
   the room the ear sets aside to read a result. A result the call is
   told is kept on top of its two minutes. Smaller cards were not measured.
@@ -142,7 +137,7 @@ The checkpoint's `memory_adapter` keeps a call's past for forty minutes
 and answers a question of it in words. A server told to keeps it too:
 
 ```bash
-cesium serve inclusionAI/Realtime-Venus/Realtime-Venus-Omni --remember 2400
+trio serve inclusionAI/Realtime-Venus/Realtime-Venus-Omni --remember 2400
 ```
 
 A question is a user's message on the line, as OpenAI's Realtime API
@@ -169,7 +164,7 @@ asked nothing, and says so with `invalid_event`.
 
 What differs from the vendor is where the past is kept. The vendor
 keeps each second as the KV the backbone made of it, on the card: some
-27 GB a call. cesium keeps what the backbone read of each second (its
+27 GB a call. trio keeps what the backbone read of each second (its
 frame's vectors, its audio's) and what it said, in the host's memory, a
 twentieth of the bytes, and computes the KV of what a question recalls
 when it is asked. So a recalled second's KV is made after the seconds
@@ -177,7 +172,7 @@ recalled before it, not after all that came before it in the call, and
 an answer may differ from the vendor's for that; over the same
 positions it is the vendor's loop's token for token. The vendor also
 keeps only the seconds whose frame changed enough (`pcost`): their KV is
-dear, and the vectors are not, so cesium keeps every second.
+dear, and the vectors are not, so trio keeps every second.
 
 It is off unless said, as the vendor's demo leaves it. What it costs:
 a call with the camera on keeps 608 KiB a second of the host's pinned
@@ -222,15 +217,6 @@ with MiniCPM-o on the same card is on
 this model more than one call a card.
 
 ## Limits
-
-- **A result waits for the next second.** It is read after the audio of
-  the second it comes in, as the model was trained to read one, so the
-  model hears it within about a second of the client sending it. The
-  vendor's demo reads it at once, as a unit of text of its own between
-  two seconds; trio keeps every call on its clock.
-- **The client does the task.** The vendor's harness (Realtime-Venus-Harness:
-  routing, agents, tracking what was delivered) is not part of trio; a
-  client that does no tasks gets a call that is MiniCPM-o's.
 
 - **What the vendor's harness is told of a task is the task in words.**
   Its demo gives it the model's raw tokens, and it finds the task in

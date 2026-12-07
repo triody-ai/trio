@@ -96,7 +96,6 @@ class Manifest:
     #: What it read before the newest is gone, so the node cannot start over from its prompt; it can be rolled back
     #: over the positions it keeps, and says them again on what conditions it then.
     reads_newest: bool = False
-
     #: Elements of the stream it reads an autoregressive node keeps, or 0 (`per_element` 0): what it read of each,
     #: from the token it waited on for it through all it said of it, is a stretch of its context, and once it
     #: has more than this many the oldest is forgotten where it is: every step after says what the node has

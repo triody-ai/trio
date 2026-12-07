@@ -61,7 +61,7 @@ def test_a_repository_of_models_says_how_to_serve_each(tmp_path):
         checkpoint(root / model, "minicpmo", "model.safetensors")
     with pytest.raises(loader.Unavailable) as e:
         catalog.find(checkpoint(root))
-    assert f"cesium serve {root}/Realtime-Venus-Audio\n  cesium serve {root}/Realtime-Venus-Omni" in str(e.value)
+    assert f"trio serve {root}/Realtime-Venus-Audio\n  trio serve {root}/Realtime-Venus-Omni" in str(e.value)
 
 
 def test_a_missing_extra_is_refused_with_its_fix():

@@ -14,11 +14,6 @@ the other calls'.
 - **A GPU.** Every number below was measured on one H200 141 GB, the
   backbone in bf16
   ([bench/results/minicpm-o](https://github.com/justkyriecai/trio/tree/main/bench/results/minicpm-o)).
-  A server sets aside about 1.7 GB a call: 1.2 GB of the backbone's keys
-  and values, a context of 8192 positions, 147 MB of the ear's, and a
-  third of a gigabyte for the turn it may be speaking. The calls measured
-
-  ([bench/results/minicpm-o](https://github.com/justkyriecai/trio/tree/main/bench/results/minicpm-o)).
   A server sets aside about 2.3 GB a call: 1.8 GB of the backbone's keys
   and values, its last 120 seconds each as long as a second can be (a
   frame, and twenty tokens said), 147 MB of the ear's, and a third of a

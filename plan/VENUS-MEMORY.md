@@ -1,8 +1,8 @@
 # Realtime-Venus's memory: what is kept, where, and how a question reads it
 
-Realtime-Venus-Omni's `memory_adapter` does two things.  cesium serves the first, token for token
+Realtime-Venus-Omni's `memory_adapter` does two things.  trio serves the first, token for token
 (`sliding_elements`, `tests/models/test_minicpm_o_venus.py`): a call keeps its last 120 seconds.  The second,
-an archive of what left the window and questions asked of it, is served with `cesium serve --remember SECONDS`
+an archive of what left the window and questions asked of it, is served with `trio serve --remember SECONDS`
 and off unless said.  This note is the evidence for how, and for the default.  Paths below are in the checkpoint
 (`inclusionAI/Realtime-Venus`, `Realtime-Venus-Omni/memory_adapter/`) as of snapshot a1d95d3.
 

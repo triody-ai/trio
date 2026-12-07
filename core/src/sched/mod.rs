@@ -206,7 +206,6 @@ pub struct Manifest {
     /// waiting for another; it waits only for the first.  What it reads is gone once a newer one comes, so it
     /// cannot start over from its prompt; it can be rolled back over the positions it still keeps.
     pub reads_newest: bool,
-
     /// Elements of the stream it reads an autoregressive node keeps (0: as many as `sliding_window` leaves):
     /// what it read of each, from the token it waited on for the element to all it said of it, is a stretch
     /// of its context, and once it has more than this many the oldest is forgotten.  What it forgot stays
@@ -699,7 +698,6 @@ struct StepperState {
     /// Output positions its last step made, of whatever session: a window's rate in a session where it has
     /// made none yet (`Window::out_of`).
     made: u64,
-
     /// What its nodes that read an element and say a piece of it were seen to do with one (`Seen`).
     seen: Seen,
 }
@@ -981,7 +979,6 @@ impl Scheduler {
             knobs,
             gathering: None,
             made: 0,
-
             seen: Seen::default(),
         });
         id

@@ -568,7 +568,6 @@ impl PyScheduler {
             sliding_window: u64,
             keep_prompt: bool,
             reads_newest: bool,
-
             sliding_elements: u64,
             element_context: u64,
             chunk_rows: u32,
@@ -643,7 +642,6 @@ impl PyScheduler {
                 emit_beside,
                 keep_prompt,
                 reads_newest,
-
                 sliding_elements,
                 element_context,
                 slots,

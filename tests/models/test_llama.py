@@ -75,9 +75,6 @@ def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     assert trio_generate(tmp_path, prompts, 6) == expected
     assert trio_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
 
-    assert cesium_generate(tmp_path, prompts, 6) == expected
-    assert cesium_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
-
 
 def test_a_position_hours_past_the_checkpoints_is_turned_as_exactly_as_one_inside_them():
     """A call that keeps its window in place runs its positions on past the checkpoint's, for as long as it

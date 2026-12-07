@@ -141,7 +141,7 @@ def unit(stepper, codes: list[int], at: int, last: bool = False) -> torch.Tensor
 
 
 @pytest.mark.model
-@pytest.mark.skipif(not MODEL, reason="CESIUM_MINICPM_O names no checkpoint")
+@pytest.mark.skipif(not MODEL, reason="TRIO_MINICPM_O names no checkpoint")
 def test_a_unit_of_no_codes_with_no_turn_being_spoken_is_handed_over_as_no_sound():
     """A unit the speech decoder was given and said no code of, with no turn being spoken (Realtime-Venus's
     task handed off just after a turn ended): its sound, none, is handed over as every unit's is.  A call's

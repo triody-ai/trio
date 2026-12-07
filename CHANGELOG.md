@@ -89,14 +89,14 @@ as one ended by `</delegate>`, as the vendor's harness takes it; before,
 it was dropped, and so were most of what Realtime-Venus-Omni asked.
 A unit the speech decoder said no code of, with no turn being spoken
 (Realtime-Venus handing a task off just after a turn), is handed over as
-no sound: before, nothing was, and its `cesium.unit.done` waited for the
+no sound: before, nothing was, and its `trio.unit.done` waited for the
 next turn's sound, seconds later. MiniCPM-o says when a stretch of its
 speech is all sent (`response.output_audio.done`), where a client's
 playing of it ends; and
 an error that answers an event with an `event_id` carries it back, as
 OpenAI's Realtime API does.
 
-`cesium serve --remember SECONDS` keeps that much of each Realtime-Venus
+`trio serve --remember SECONDS` keeps that much of each Realtime-Venus
 call on the host, as the checkpoint's `memory_adapter` keeps it, and a
 call may be asked of it in words (`conversation.item.create`, a user's
 `input_text`): the question recalls the seconds the vendor's memory
@@ -142,13 +142,10 @@ is forgotten where it is, its stepper told what to hide (`step.forgot`),
 and the pages wholly of it go back, so it holds no more than it keeps.
 The door books it at its window, each element at its longest.
 A MiniCPM-o or Realtime-Venus call keeps its last 120 seconds so, as the
-vendor's loop keeps them, token for token, the keys moved down turned as
-the vendor turns them; a call holds no more however long it runs, and the
-door books 2.3 GB of it. `trio serve --context N` keeps N positions as
-
 vendor's loop keeps them; a call holds no more however long it runs, and
 the door books 2.3 GB of it. `trio serve --context N` keeps N positions as
 before.
+
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
@@ -164,13 +161,7 @@ recipe for its card is served by where a tune starts from, and says so.
 
 `trio serve --context N` keeps N positions of a call in place of the
 model's own, and `--flow-steps` sets MiniCPM-o's Euler steps a chunk, so
-two servers compared keep the same window. MiniCPM-o says when each
-second of the microphone is answered (`trio.unit.done`), as SGLang-Omni
-says `sglang.unit.done`. A server prints every thread's stack to its log
-on `SIGUSR1`.
 two servers compared keep the same window. MiniCPM-o says when each second
-once, in order. A client is told where a node heard the stretch it was in
-
 of the microphone is answered (`trio.unit.done`), as SGLang-Omni says
 `sglang.unit.done`; after `response.cancel` it still answers every second
 once, in order, and at the end of a call its last ones. A client is told where a node heard the stretch it was in

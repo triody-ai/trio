@@ -9,13 +9,13 @@ import pytest
 import torch
 from PIL import Image
 
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.models import minicpm_o as mo
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models import minicpm_o as mo
 from trio_engine.models.minicpm_o.call import Answers, Duplex
-from cesium.models.minicpm_o.layout import Tasks, Unit
+from trio_engine.models.minicpm_o.layout import Tasks, Unit
 from trio_engine.models.minicpm_o.memory import AUDIO_ONLY
-from cesium.recipe import START
+from trio_engine.recipe import START
 from support.minicpm_o import (
     BACKEND,
     BACKEND_END,
@@ -235,8 +235,8 @@ def test_keys_left_where_they_were_score_as_exactly_as_the_vendors_turned_back(d
 
     from huggingface_hub import hf_hub_download
 
-from trio_engine.models.llama import Llama, turned
-from trio_engine.kernels import reference
+    from trio_engine.kernels import reference
+    from trio_engine.models.llama import Llama
 
     path = hf_hub_download("inclusionAI/Realtime-Venus", "Realtime-Venus-Omni/utils.py")
     spec = importlib.util.spec_from_file_location("venus_utils", path)

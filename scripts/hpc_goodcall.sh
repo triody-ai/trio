@@ -21,14 +21,6 @@
 #                     a call's 0.34 GB of KV leaves the door to time, not memory
 #   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
 #   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
-
-#   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
-#   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
-#   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
-#                     (realtime-venus96: at 96 slots); its calls are asked tasks and tell it no results
-
-#   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
-#   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
 #   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
 #                     (realtime-venus96: at 96 slots); with TASK=s, each task a call is asked is done in s seconds
 #                     and its result given back, and the reader times the loop round
@@ -79,8 +71,7 @@ SG_SRC=$S/src/sglang-omni SG_VENV=$S/venvs/sglang-omni
 RV_SRC=$S/rv-src/repo  # Realtime-Venus at e53ae8d: its demo's model server
 MINICPM=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 MOSHI=${MOSHI:-kyutai/moshiko-pytorch-bf16}
-
-VENUS=$S/hf/hub/models--inclusionAI--Realtime-Venus/snapshots/a1d95d3ac61416c8db34736b152241396850a6ed/Realtime-Venus-Omni
+VENUS=$S/hf/hub/models--inclusionAI--Realtime-Venus/snapshots/a1d95d3ac61416c8db34736b152241396850a6ed
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp XDG_CACHE_HOME=$S/.cache TRITON_CACHE_DIR=$S/.cache/triton
 export TORCH_HOME=$S/.cache/torch OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
 export PYTHONPATH=$SNAP/python
@@ -158,9 +149,6 @@ start() {
         PATH="$VO_ENV/bin:$PATH" setsid "$VO_ENV/bin/python" -m vllm_omni.entrypoints.cli.main serve \
             nvidia/personaplex-7b-v1 --omni --host 127.0.0.1 --port "$p" --deploy-config "$GATHER/$2.yaml" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/health ;;
-    trio@minicpm-o*)
-        local slots=${2#minicpm-o}; slots=${slots:-160}
-
     trio@minicpm-o*|trio@realtime-venus*)
         local slots=${2#minicpm-o} model=$MINICPM
         CAMERA=
@@ -178,8 +166,6 @@ start() {
             --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,PYTHONPATH=$SNAP/python \
             ${JOURNAL:+--env TRIO_JOURNAL=1} \
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
-                exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $MINICPM \
-
                 exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $model \
                 --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
                 --memory 0.9" > "$LOGF" 2>&1 &
@@ -187,7 +173,7 @@ start() {
     vendor@realtime-venus*)  # K of the vendor's own model servers, a call each, behind one door
         local k=${2#realtime-venus} ports=() v
         k=${k:-4}
-        WIRE=cesium-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
+        WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         for _ in $(seq 1 "$k"); do ports+=("$(port)"); done
         setsid singularity exec -e --nv \
             --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
@@ -227,10 +213,8 @@ start() {
         PID=$! READY=http://127.0.0.1:$p/v1/realtime/capabilities ;;
     *) say "no system $1@$2"; return 1 ;;
     esac
-    URL=ws://127.0.0.1:$p$WAY HTTP=http://127.0.0.1:$p
-
     echo $PID > "$SERVING"
-    URL=ws://127.0.0.1:$p/v1/realtime HTTP=http://127.0.0.1:$p
+    URL=ws://127.0.0.1:$p$WAY HTTP=http://127.0.0.1:$p
     for _ in $(seq 1 360); do
         # shellcheck disable=SC2254  # UP is a pattern: what the server answers once it is up
         case $(curl -s -o /dev/null -w '%{http_code}' "$READY" 2> /dev/null) in $UP) say "$1@$2: up on $p"; return 0 ;; esac
@@ -299,12 +283,6 @@ drive() {  # system config load seed: one run
     local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = trio ] && journal=1
     [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
-        ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
-
-    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
-        ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} ${TASK:+--task "$TASK"} \
-
-    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
         ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} ${TASK:+--task "$TASK"} ${CAMERA:+--camera "$CAMERA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
@@ -365,9 +343,6 @@ for server in "${servers[@]}"; do
     # Warm-up, unread: every kernel compiled, and a door's cost model fitted to a load like the ones to come.
     "$CALLER" -m trio_engine.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
         > "$RAW/warm-$JOB.json"
-    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
-        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
-
     "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
         --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         ${TASK:+--task "$TASK"} ${CAMERA:+--camera "$CAMERA"} \

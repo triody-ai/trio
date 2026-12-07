@@ -1,18 +1,18 @@
-"""The vendor's own loop as a line of calls: Realtime-Venus's model servers behind cesium's realtime wire.
+"""The vendor's own loop as a line of calls: Realtime-Venus's model servers behind trio's realtime wire.
 
     python scripts/realtime_venus_vendor_line.py --port 9000 --vendor 8001 --vendor 8002 ...
 
 The vendor's model server (Realtime-Venus `demos/model/server.py`, what its demo runs) holds one call: one model,
 one cache, a second open refused (`max_sessions=1`).  The most one card carries of it is as many of those
-servers as fit on it, a call each; this puts them behind one door and speaks to a caller as cesium's
-`/v1/realtime` does for MiniCPM-o (`python -m cesium.bench.caller --wire cesium-minicpm-o`), so the same caller,
+servers as fit on it, a call each; this puts them behind one door and speaks to a caller as trio's
+`/v1/realtime` does for MiniCPM-o (`python -m trio_engine.bench.caller --wire trio-minicpm-o`), so the same caller,
 arrivals and reader measure both.  A call is given the first server that holds none and refused when every
 one holds one, as a door does.
 
 Each call's microphone goes to its server in order (`POST /audio`, one 20 ms packet a message, its own
 `event_seq`) and the camera's pictures beside it (`POST /video_frame`); a server steps a second of it only
 while it is asked for its output, so the next step is always asked for.  Every step it answers is a second of
-the call answered (`cesium.unit.done`, in order) and its voice (`response.output_audio.delta`, 24 kHz).
+the call answered (`trio.unit.done`, in order) and its voice (`response.output_audio.delta`, 24 kHz).
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ async def call(ws, servers: list[Server]) -> None:
                 if r.status_code != 200:
                     return
                 step = r.json()
-                await ws.send(json.dumps({"type": "cesium.unit.done", "unit": unit}))
+                await ws.send(json.dumps({"type": "trio.unit.done", "unit": unit}))
                 unit += 1
                 if step.get("audio"):
                     await ws.send(json.dumps({"type": "response.output_audio.delta", "delta": step["audio"]["data"]}))
@@ -130,7 +130,7 @@ async def call(ws, servers: list[Server]) -> None:
 async def serve(port: int, vendors: list[int]) -> None:
     servers = [Server(p) for p in vendors]
 
-    def ready(connection, request):  # GET /ready once every server is up, as cesium's server says it
+    def ready(connection, request):  # GET /ready once every server is up, as trio's server says it
         return connection.respond(200, "ready\n") if request.path == "/ready" else None
 
     async with websockets.serve(lambda ws: call(ws, servers), "127.0.0.1", port, max_size=None, compression=None,

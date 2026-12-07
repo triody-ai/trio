@@ -400,7 +400,6 @@ class Llama(Stepper):
                 self.scale,
                 batch.max_seqlen_q,
                 self.window,
-
                 hole=batch.hole,
                 q_before=before,
             )

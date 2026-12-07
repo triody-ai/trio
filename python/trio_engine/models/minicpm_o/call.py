@@ -355,7 +355,7 @@ class Delegating(Duplex):
         """A question in words of what call `call` heard and saw, as the vendor's memory answers one: a branch of
         the call, its prompt to its `<unit>` and what the question recalls (`Omni.recall`, `Omni.branch`), told
         the question as a unit of its own (`streaming_prefill(text_list=[question])`), in the call's voice.  A
-        server that keeps nothing of its calls (`cesium serve --remember`) is asked nothing."""
+        server that keeps nothing of its calls (`trio serve --remember`) is asked nothing."""
         omni = self.omni.manifest.name
         if not self.omni.remember:
             raise ValueError("this server keeps nothing of a call to be asked of: it is served with --remember")

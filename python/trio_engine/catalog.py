@@ -261,7 +261,7 @@ def find(model: str) -> Row:
     kind = config.get("model_type")
     name = Path(model).name.lower()
     if folders and kind is None:
-        which = "\n".join(f"  cesium serve {model.rstrip('/')}/{f}" for f in folders)
+        which = "\n".join(f"  trio serve {model.rstrip('/')}/{f}" for f in folders)
         raise loader.Unavailable(f"{model} holds {len(folders)} models, a folder each. Serve one:\n\n{which}")
     for known in (
         lambda r: r.file and has(r.file),

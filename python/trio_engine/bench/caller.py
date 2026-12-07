@@ -241,6 +241,10 @@ class SglangOmni(Wire):
         return super().heard(ev)
 
 
+#: What a task's result says, given back (`--task`): a sentence, as the vendor's harness gives one.
+RESULT = "The weather in Singapore is sunny and 31 degrees."
+
+
 class Kyutai(Wire):
     """kyutai's own Moshi server (`python -m moshi.server`, moshi 0.2.13), as its client speaks it: a call a
     connection on /api/chat, every message binary, a kind byte and then Ogg Opus at 24 kHz both ways (1 audio,
@@ -293,8 +297,6 @@ class Kyutai(Wire):
         return None
 
 
-#: What a task's result says, given back (`--task`): a sentence, as the vendor's harness gives one.
-RESULT = "The weather in Singapore is sunny and 31 degrees."
 PERSONAPLEX = dict(rate=24_000, packet=round(24_000 * PACKET_S), paced=True, frame=1920, unit=0.0)
 MINICPM_O = dict(rate=16_000, packet=round(16_000 * PACKET_S), paced=False, frame=0, unit=1.0)
 WIRES: dict[str, Wire] = {
@@ -416,12 +418,10 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                 due = picked + (k + 1) * period
                 await asyncio.sleep(max(0.0, due - time.monotonic()))
                 began = time.monotonic()
-                if packets[k]:
-                    await ws.send(packets[k], text=wire.text)
-
                 if plan.camera is not None and k % every == 0:
                     await ws.send(wire.shown(plan.camera), text=True)
-                await ws.send(packets[k], text=True)
+                if packets[k]:
+                    await ws.send(packets[k], text=wire.text)
                 sends.append((r4(due - plan.start), r4(began - plan.start), r4(time.monotonic() - plan.start)))
                 if hearing.done():
                     break

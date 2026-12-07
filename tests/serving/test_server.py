@@ -393,7 +393,7 @@ def test_a_call_to_a_model_of_a_second_a_step_is_put_in_step_with_every_other():
     """A model that takes ten frames a step (MiniCPM-o's second) batches the calls whose steps end on the same
     beat: a call's first beat puts the frames of silence before its first that end its steps where every
     call's do, on the beats one short of a multiple of ten.  A model of a frame a step puts none."""
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame, came = 3200, time.monotonic() - 1.0
     for first, silence in ((13, 3), (20, 0), (29, 9)):

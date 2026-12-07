@@ -21,23 +21,10 @@
 # turns a batch) and vocoder; without, a call ends at them.  WHAT=tests-...: first the model's tests on the
 # checkpoint, against the vendor's voice as scripts/minicpm_o_voice.py wrote it down (VOICE).
 # MEMORY: the arena's share of the card; the rest is torch's, for what a step makes and lets go of.
-# CAMERA=1: the call has a camera, which shows two of the checkpoint's own pictures in turn, one a second: the
-# vendor's loop is given them, and trio's eye sees them (with EAR=1).  Give such a call a CALL of its own,
-# and with CALL_SECONDS only so much of the microphone: a second with a frame is a hundred positions.
-# WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
-
 # CAMERA=1: the call has a camera, which shows PICTURES in turn (two of MiniCPM-o's own unless said), one a
 # second: the vendor's loop is given them, and trio's eye sees them (with EAR=1).  Give such a call a CALL of
 # its own, and with CALL_SECONDS only so much of the microphone: a second with a frame is a hundred positions.
 # MODEL: another checkpoint of this model's, a directory (Realtime-Venus: its Realtime-Venus-Omni folder).
-# TOLD="30:It is sunny.|60:...": results the call is told with those seconds (a `|` between them, no commas),
-# given to the vendor's loop and then to trio as the line gives them.
-# WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
-
-# TOLD="30:It is sunny.|60:...": results the call is told with those seconds (a `|` between them),
-# given to the vendor's loop and then to trio as the line gives them.
-# WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
-
 # TOLD="30:It is sunny.|60:...": results that came in those seconds (a `|` between them), told when the model
 # may be told one, by the vendor's demo loop and then by trio as the line tells them.
 # WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
@@ -59,9 +46,6 @@ repo=${REPO:-${TRIO:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}}
 img=${IMAGE:-/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif}
 REVISION=fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 export MODEL=${MODEL:-$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/$REVISION}
-export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT:-8192} WHAT=${WHAT:-vendor-check-calls}
-export OUT=${OUT:-$repo/bench/results/minicpm-o/trio} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
-
 export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT-8192} WHAT=${WHAT:-vendor-check-calls}
 export OUT=${OUT:-$repo/bench/results/minicpm-o/trio} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
 export CALL=${CALL:-$WORK/call.pt} LIKE=${LIKE:-} MIC=${MIC:-} REPO=$repo
@@ -88,10 +72,6 @@ unset $(env | grep -o "^TRITON_[A-Z_]*PATH" | grep -v LIBCUDA)
 cd "$REPO" || exit 9
 cargo build --release -p trio-core --features python 2>&1 | tail -1
 cp "$CARGO_TARGET_DIR/release/libtrio_core.so" python/trio_engine/_core.abi3.so || exit 8
-export PYTHONPATH=$REPO/python TRIO_COMMIT=$(git rev-parse --short HEAD)$(git diff --quiet || echo +)
-
-cargo build --release -p trio-core --features python 2>&1 | tail -1
-cp "$CARGO_TARGET_DIR/release/libtrio_core.so" python/trio_engine/_core.abi3.so || exit 8
 # A snapshot, a commit's archive and no repository, names its commit in COMMIT.
 TRIO_COMMIT=$(cat COMMIT 2> /dev/null || echo "$(git rev-parse --short HEAD)$(git diff --quiet || echo +)")
 export PYTHONPATH=$REPO/python TRIO_COMMIT
@@ -116,9 +96,6 @@ esac
 case $WHAT in *check*)
     for dtype in float32 bfloat16; do
         echo "== trio held to it, $dtype"
-        python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --out "$OUT/check-$dtype.json" 2>&1 \
-
-        echo "== trio held to it, $dtype"
         python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype ${EAR:+--mic "$MIC"} ${CAMERA:+--camera $PICTURES} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --out "$OUT/check-$dtype.json" 2>&1 \
             | grep -v "Warning\|warn(" | tail -60
         echo "== exit ${PIPESTATUS[0]}"
@@ -130,18 +107,6 @@ case $WHAT in *calls*)
     runs=$LEVELS
     [ -n "$EACH" ] && runs=${LEVELS//-/ }
     for levels in $runs; do
-        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" --context "$CONTEXT" \
-            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
-
-        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} \
-            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
-
-        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera $PICTURES} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} \
-            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
-
-        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera $PICTURES} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} ${REMEMBER:+--remember $REMEMBER} ${ASK:+--ask $ASK} \
-            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
-
         python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera $PICTURES} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" ${CONTEXT:+--context "$CONTEXT"} ${REMEMBER:+--remember $REMEMBER} ${ASK:+--ask $ASK} ${JOURNAL:+--journal} \
             ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
             | grep --line-buffered -v "Warning\|warn("

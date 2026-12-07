@@ -104,7 +104,6 @@ impl Autoregressive {
                 .and_then(|&s| streams[s].newest())
                 .map(|e| e.pos);
         }
-
         let told = cut.then(|| streams[main].head());
         let mut piece = None;
         if let Some(f) = self.reading.as_mut() {
@@ -1003,9 +1002,10 @@ impl Autoregressive {
             }
         }
         let (class, tpp) = spec.kv();
-        if attends_from(spec, *num_computed_tokens) < *base || (spec.keep_prompt && *base > 0) {
-
-        if *num_computed_tokens < *base || (spec.keep_prompt && *base > 0) || forgot > 0 {
+        if attends_from(spec, *num_computed_tokens) < *base
+            || (spec.keep_prompt && *base > 0)
+            || forgot > 0
+        {
             // Before what a context bound kept, or into a table that is no longer one run of positions: from
             // the start again.
             *num_computed_tokens = 0;

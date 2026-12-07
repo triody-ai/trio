@@ -18,18 +18,12 @@ import pytest
 import torch
 from starlette.testclient import TestClient
 
-from trio_engine.api import create_app
-from trio_engine.calls import Duplex, Sees
-from trio_engine.models import minicpm_o as mo
-from trio_engine.models.minicpm_o import call as line
-from trio_engine.models.minicpm_o.layout import Tokens
-from trio_engine.server import Server
-from trio_engine.stepper import Binding, Manifest, Stepper
 from support.minicpm_o import DELEGATE, DELEGATE_END, make
 from trio_engine.api import create_app
 from trio_engine.calls import Duplex, Sees
 from trio_engine.models import minicpm_o as mo
 from trio_engine.models.minicpm_o import call as line
+from trio_engine.models.minicpm_o.layout import Tokens
 from trio_engine.server import Server
 from trio_engine.stepper import Binding, Manifest, Stepper
 
