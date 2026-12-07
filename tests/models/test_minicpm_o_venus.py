@@ -9,13 +9,6 @@ import pytest
 import torch
 from PIL import Image
 
-from trio_engine import pipeline
-from trio_engine.engine import Engine, chunk_for
-from trio_engine.models import minicpm_o as mo
-from trio_engine.models.minicpm_o.call import Answers, Duplex
-from trio_engine.models.minicpm_o.layout import Tasks, Unit
-from trio_engine.models.minicpm_o.memory import AUDIO_ONLY
-from trio_engine.recipe import START
 from support.minicpm_o import (
     BACKEND,
     BACKEND_END,
@@ -29,6 +22,13 @@ from support.minicpm_o import (
     a_view,
     make,
 )
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models import minicpm_o as mo
+from trio_engine.models.minicpm_o.call import Answers, Duplex
+from trio_engine.models.minicpm_o.layout import Tasks, Unit
+from trio_engine.models.minicpm_o.memory import AUDIO_ONLY
+from trio_engine.recipe import START
 
 MB = 1 << 20
 BEFORE, AFTER = [1, 2, 5, 6], (7, 8)
