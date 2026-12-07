@@ -18,7 +18,7 @@ import pytest
 import torch
 from starlette.testclient import TestClient
 
-from support.minicpm_o import DELEGATE, DELEGATE_END, make
+from support.minicpm_o import DELEGATE, DELEGATE_END, TASK, make
 from trio_engine.api import create_app
 from trio_engine.calls import Duplex, Sees
 from trio_engine.models import minicpm_o as mo
@@ -83,6 +83,20 @@ def venus_listening(tmp_path_factory):
     """A tiny Realtime-Venus that hands tasks off, and also listens: one that is quiet now and then."""
     made = {"eager": 3.0, "delegating": 3.0, "worded": True}
     yield from serving(tmp_path_factory.mktemp("realtime-venus-listening"), "realtime-venus", **made)
+
+
+@pytest.fixture(scope="module")
+def sage(tmp_path_factory):
+    """A tiny Sage-Interaction: MiniCPM-o's call, handing off with `<|delegate|>` as often as it speaks."""
+    made = {"eager": 1.0, "sage": True, "worded": True}
+    yield from serving(tmp_path_factory.mktemp("sage-interaction"), "sage-interaction", **made)
+
+
+@pytest.fixture(scope="module")
+def sage_listening(tmp_path_factory):
+    """A tiny Sage-Interaction that hands tasks off, and also listens."""
+    made = {"eager": 3.0, "sage": True, "worded": True}
+    yield from serving(tmp_path_factory.mktemp("sage-interaction-listening"), "sage-interaction", **made)
 
 
 @pytest.fixture(scope="module")
@@ -308,6 +322,143 @@ def test_a_task_the_model_hands_off_is_asked_of_the_call(venus):
     assert all(json.loads(item["arguments"])["task"] for item in asked)
     assert len({item["call_id"] for item in asked}) == len(asked)
     assert f"t{DELEGATE}" not in said and f"t{DELEGATE_END}" not in said
+
+
+def test_sage_is_served_as_a_minicpm_o_call_that_hands_tasks_off(sage):
+    """The catalog's row is MiniCPM-o's call: the same tool, `delegate` with the task in words, and the checkpoint's
+    tokens say the handoff is `<|delegate|>` with no end token and no `<backend>`."""
+    client, server = sage
+    duplex = server.served.duplex
+    assert isinstance(duplex, line.Delegating)
+    assert duplex.omni.tokens.delegate == DELEGATE
+    assert duplex.omni.tokens.delegate_end is None and duplex.omni.tokens.backend is None
+    with client.websocket_connect("/v1/realtime") as ws:
+        session = ws.receive_json()["session"]
+    assert [tool["name"] for tool in session["tools"]] == ["delegate"]
+    assert session["tools"][0]["parameters"]["required"] == ["task"]
+    assert duplex.capabilities["auto_tool_reply_generation"] is True
+
+
+def test_a_delegate_action_is_asked_of_the_call_and_not_spoken(sage):
+    """`<|delegate|>` and the task it frames are not in the transcript.  The call is asked the task as a function
+    call, the same event Realtime-Venus's line sends."""
+    client, _ = sage
+    voice = (np.random.default_rng(1).standard_normal(100 * line.SLICE) * 3000).astype(np.int16).reshape(100, -1)
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        for pcm in voice:
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm.tobytes()).decode()})
+            time.sleep(line.SLICE / line.HEARD)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        asked, said = [], []
+        while (event := ws.receive_json())["type"] != "response.done":
+            assert event["type"] != "error", event
+            if event["type"] == "response.output_item.done":
+                asked.append(event["item"])
+            elif event["type"] == "response.output_audio_transcript.delta":
+                said += event["delta"].split()
+    assert asked and all(item["type"] == "function_call" and item["name"] == "delegate" for item in asked)
+    assert all(json.loads(item["arguments"]) == {"task": f"t{TASK}"} for item in asked)
+    assert f"t{DELEGATE}" not in said and f"t{TASK}" not in said
+
+
+def test_a_result_the_call_tells_sage_is_the_tool_turn(sage, monkeypatch):
+    """The call tells the model a task's result.  What is read, before any of the microphone, is the tool turn:
+    `<|im_start|>tool`, the result, `<|im_end|>`.  Nothing to say, or more than the ear reads, is refused, and
+    the call goes on."""
+    client, server = sage
+    senses = server.served.duplex.hear
+    read, step = [], senses.step
+    encoded = []
+    encode = server.served.duplex.tokenizer.encode
+
+    def stepped(steps):
+        read.extend((r.fresh, len(r.beside[0][2][1]) // senses.hidden // 4) for r in steps if r.beside)
+        return step(steps)
+
+    monkeypatch.setattr(senses, "step", stepped)
+    monkeypatch.setattr(server.served.duplex.tokenizer, "encode", lambda text: encoded.append(text) or encode(text))
+    slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
+    too_long = " ".join(["word"] * server.served.duplex.most)
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        for n, output in enumerate(("   ", too_long)):
+            item = {"type": "function_call_output", "output": output}
+            ws.send_json({"type": "conversation.item.create", "event_id": f"told_{n}", "item": item})
+            while (event := ws.receive_json())["type"] != "error":
+                pass
+            assert event["error"]["code"] == "invalid_event" and event["error"]["event_id"] == f"told_{n}"
+        result = {"type": "function_call_output", "call_id": "call_1", "output": "It is sunny."}
+        ws.send_json({"type": "conversation.item.create", "item": result})
+        for _ in range(30):
+            ws.send_json(slice_)
+            time.sleep(line.SLICE / line.HEARD)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        while ws.receive_json()["type"] != "response.done":
+            pass
+    turn = next(text for text in encoded if '"content":"It is sunny."' in text)
+    body = json.loads(turn.removeprefix("<|im_start|>tool\n").removesuffix("<|im_end|>"))
+    assert body == {
+        "type": "delegate_result",
+        "task_id": "call_1",
+        "status": "ok",
+        "query": "",
+        "content": "It is sunny.",
+    }
+    # In a step of no microphone: the tool turn, one token a word the stand-in tokenizer makes of it.
+    assert read == [(0, len(encode(turn)))]
+
+
+def test_a_mock_backend_result_is_told_into_the_open_session(sage_listening, monkeypatch):
+    """The server does the task, by a mock of an OpenAI-compatible backend, and tells the result into the call
+    that asked it: the client hears the function call and the result going in, and the model reads the tool turn."""
+    from trio_engine.models.minicpm_o.backend import Backend
+
+    client, server = sage_listening
+    encoded = []
+    encode = server.served.duplex.tokenizer.encode
+    monkeypatch.setattr(server.served.duplex.tokenizer, "encode", lambda text: encoded.append(text) or encode(text))
+
+    def post(url, body, headers, timeout):
+        assert json.loads(body["messages"][0]["content"])["type"] == "delegate"
+        return {"choices": [{"message": {"content": "It is sunny."}}]}
+
+    monkeypatch.setattr(server.served.duplex, "harness", Backend("http://backend.test/v1", post=post))
+    voice = (np.random.default_rng(1).standard_normal(50 * line.SLICE) * 3000).astype(np.int16).reshape(50, -1)
+    voice = np.concatenate([voice, np.zeros((20, line.SLICE), np.int16)])
+    events = []
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+
+        def hear():
+            while (event := ws.receive_json())["type"] != "response.done":
+                events.append(event)
+
+        hearing = threading.Thread(target=hear)
+        hearing.start()
+        for pcm in voice:
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm.tobytes()).decode()})
+            time.sleep(line.SLICE / line.HEARD)
+        until = time.monotonic() + 60
+        while time.monotonic() < until and not any(e["type"] == "conversation.item.created" for e in events):
+            time.sleep(0.1)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        hearing.join()
+    assert not [e for e in events if e["type"] == "error"]
+    asked = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+    went_in = [e["item"]["call_id"] for e in events if e["type"] == "conversation.item.created"]
+    assert asked and all(item["type"] == "function_call" and item["name"] == "delegate" for item in asked)
+    assert went_in and set(went_in) <= {item["call_id"] for item in asked}
+    said = " ".join(e["delta"] for e in events if e["type"] == "response.output_audio_transcript.delta")
+    assert f"t{DELEGATE}" not in said.split()
+    turn = next(text for text in encoded if text.startswith("<|im_start|>tool\n"))
+    assert json.loads(turn.removeprefix("<|im_start|>tool\n").removesuffix("<|im_end|>"))["content"] == "It is sunny."
 
 
 def test_a_result_the_call_tells_is_read_at_once(venus, monkeypatch):

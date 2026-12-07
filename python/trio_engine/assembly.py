@@ -257,21 +257,28 @@ def minicpm_o(
     """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
     its codes, behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, with
     what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
-    `sessions`.  Realtime-Venus is this model, and hands tasks off as it speaks: its calls are asked to do them,
-    and tell it the results (`call.Delegating`); or, given its vendor's harness's configuration (`delegate`, a
-    file), the server does them, by that harness (`minicpm_o.harness`).  With `remember`, seconds, it keeps that
-    much of each call on the host, and a call may ask what it heard and saw in words (`call.Delegating.asked`)."""
+    `sessions`.  A checkpoint that hands tasks off (its tokens say so) is this model: its calls are asked to do
+    them, and tell it the results (`call.Delegating`).  Told to (`delegate`), the server does them: by
+    Realtime-Venus's harness where the result is `<backend>`, and by an OpenAI-compatible backend where the
+    result is a tool turn (`minicpm_o.backend`).  With `remember`, seconds, a checkpoint that keeps a memory of
+    the call keeps that much on the host, and a call may ask what it heard and saw in words
+    (`call.Delegating.asked`)."""
     import torch
 
     from .models import loader
     from .models import minicpm_o as mo
     from .models.minicpm_o import call
 
-    # A model that hands tasks off is told their results, beside what it hears.
-    told = TOLD if mo.Tokens.of(loader.resolve(model)).delegate is not None else 0
-    hear = mo.Sense(model, dtype=dtype, slots=sessions, told=told)
+    # A model that hands tasks off is told their results, beside what it hears.  Which tokens frame them is the
+    # checkpoint's: `<backend>` is Realtime-Venus's result, and its memory; a handoff with no end token is a tool
+    # turn, and keeps no such memory.
+    tokens = mo.Tokens.of(loader.resolve(model))
+    told = TOLD if tokens.delegate is not None else 0
     if remember and not told:
         raise ValueError(f"{model} is told nothing in words: --remember is for a model that is (Realtime-Venus)")
+    if remember and tokens.backend is None:
+        raise ValueError(f"{model} keeps no memory of a call: --remember is Realtime-Venus's")
+    hear = mo.Sense(model, dtype=dtype, slots=sessions, told=told)
     kept = {"context": context} if context else {}
     omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions, remember=remember, **kept)
     speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
@@ -290,10 +297,15 @@ def minicpm_o(
     served.duplex = (call.Delegating if told else call.Duplex)(hear, omni, speech, speak)
     if delegate is not None:
         if not told:
-            raise ValueError(f"{model} hands no task off: --delegate is for a model that does (Realtime-Venus)")
-        from .models.minicpm_o.harness import Harness
+            raise ValueError(f"{model} hands no task off: --delegate is for a model that does")
+        if tokens.backend is not None:
+            from .models.minicpm_o.harness import Harness
 
-        served.duplex.harness = Harness(delegate)
+            served.duplex.harness = Harness(delegate)
+        else:
+            from .models.minicpm_o.backend import Backend
+
+            served.duplex.harness = Backend(delegate)
     served.bound = served.duplex.bound
     served.duplex_pipeline = pipelines.minicpm_o(told=told)
     served.heard_rate, served.frame = call.HEARD, call.SLICE
