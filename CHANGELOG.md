@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):
+MiniCPM-o's call, with a model that hands a task off by `<|delegate|>`.
+The span is not spoken. The line asks the client to call `delegate`, the
+same function call as Realtime-Venus, and a result told back is read into
+the open session as soon as the model may be told one. The checkpoint has
+no `<backend>`: a result is the tool turn it was trained on
+(`<|im_start|>tool`, the JSON of the result, `<|im_end|>`). `trio serve
+--delegate URL` does the tasks itself, by one chat completion to an
+OpenAI-compatible backend, and tells each call the reply as a client
+would. FD-Bench and the official Time Speak scheduler are not part of
+this.
+
 cesium is now trio. The package is `trio-engine` (`import trio_engine`),
 the command is `trio`, the core crate is `trio-core`, the image is
 `ghcr.io/justkyriecai/trio`, the environment variables begin `TRIO_`, the

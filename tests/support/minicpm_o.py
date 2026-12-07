@@ -55,6 +55,9 @@ ADDED = {
     "<|tts_pad|>": TTS_PAD,
 }
 VENUS = {"<delegate>": DELEGATE, "</delegate>": DELEGATE_END, "<backend>": BACKEND, "</backend>": BACKEND_END}
+#: Sage-Interaction's handoff is the action token, and a result is a tool turn.  No `</delegate>`, no `<backend>`.
+IM_START, IM_END = 116, 117
+SAGE = {"<|delegate|>": DELEGATE, "<|im_start|>": IM_START, "<|im_end|>": IM_END}
 #: What the tokenizer leaves out of a text: every token it adds.
 SPECIAL = frozenset([*ADDED.values(), *VENUS.values()])
 #: What the tokenizer says is never drawn.  The two that frame a unit are among them here: a random model would
@@ -92,13 +95,17 @@ EYE = {
 SEEN, SCALE = 64, 32
 
 
-def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool = False) -> dict:
+def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool = False, sage: bool = False) -> dict:
     """Write the checkpoint to `path`; its modules, for the reference.  `eager` scales the head's rows of the
     tokens that end a unit or a turn: at 1 the model is a random one, which mostly talks on; the further above 1,
     the more often it ends its turn, listens, or stops a unit before a word.  `delegating`: a Realtime-Venus,
     with the tokens of a task and a result, whose head's rows of the two that frame a task it scales: the
-    further above 1, the more often it hands a task off.  `worded`: a task it begins is a word, and closed, as
-    the real checkpoint's are whole; a random model's mostly has a mark of its own in it, which makes it none."""
+    further above 1, the more often it hands a task off.  `sage`: the same handoff as an action token
+    (`<|delegate|>`), closed by the unit, whose head's row of that token is scaled the same way.  `worded`: a
+    task it begins is a word, and closed, as the real checkpoint's are whole; a random model's mostly has a mark
+    of its own in it, which makes it none."""
+    if sage and delegating is not None:
+        raise ValueError("a checkpoint hands a task off one way")
     torch.manual_seed(0)
     llm = transformers.Qwen3ForCausalLM(
         transformers.Qwen3Config(
@@ -142,11 +149,15 @@ def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool
         llm.lm_head.weight[[LISTEN, SPEAK, CHUNK_EOS, TURN_EOS]] *= eager
         if delegating is not None:
             llm.lm_head.weight[[DELEGATE, DELEGATE_END]] *= delegating
+        if sage:
+            llm.lm_head.weight[DELEGATE] *= delegating or 8
         if worded:
             # What the backbone says next is mostly the token it read, so large is that token's vector: `<delegate>`
-            # reads as the word's row of the head, and the word as `</delegate>`'s.
+            # reads as the word's row of the head, and the word as `</delegate>`'s.  The action token reads as the
+            # word, and the word as the unit's terminator.
             head, table = llm.lm_head.weight, llm.model.embed_tokens.weight
-            for read, next_ in ((DELEGATE, TASK), (TASK, DELEGATE_END)):
+            chain = ((DELEGATE, TASK), (TASK, CHUNK_EOS if sage else DELEGATE_END))
+            for read, next_ in chain:
                 table[read] = head[next_] / head[next_].norm() * 100
         parts["head_code"].parametrizations.weight.original0.mul_(8)
     proj = parts["projector_semantic"]
@@ -216,7 +227,7 @@ def make(path, eager: float = 1.0, delegating: float | None = None, worded: bool
         },
     }
     (path / "config.json").write_text(json.dumps(config))
-    added = {**ADDED, **(VENUS if delegating is not None else {})}
+    added = {**ADDED, **(VENUS if delegating is not None else {}), **(SAGE if sage else {})}
     (path / "added_tokens.json").write_text(json.dumps(added))
     decoder = {str(i): {"content": name, "special": True} for name, i in added.items()}
     (path / "tokenizer_config.json").write_text(json.dumps({"bad_token_ids": BAD, "added_tokens_decoder": decoder}))

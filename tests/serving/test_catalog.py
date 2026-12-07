@@ -41,6 +41,7 @@ def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
         ("i", "minicpmo", (), "minicpm-o"),
         ("j", "realtime_venus_omni", (), "realtime-venus"),
         ("Realtime-Venus-Audio", "minicpmo", (), "realtime-venus"),  # MiniCPM-o by its config, Venus by its name
+        ("Sage-Interaction", "minicpmo", (), "sage-interaction"),  # MiniCPM-o by its config, Sage by its name
     ],
 )
 def test_a_checkpoint_says_what_it_is(tmp_path, name, model_type, files, pipeline):

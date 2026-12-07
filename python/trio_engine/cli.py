@@ -444,8 +444,9 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument(
         "--delegate",
         metavar="CONFIG",
-        help="Realtime-Venus: do the tasks the model hands off on the server, by its vendor's harness configured "
-        "by CONFIG (its config.json); unless said, each call's client does them",
+        help="do the tasks the model hands off on the server.  Realtime-Venus: its vendor's harness, CONFIG its "
+        "config.json.  A model whose result is a tool turn (Sage-Interaction): an OpenAI-compatible URL, or a "
+        "JSON file with backend_base_url and backend_model_name.  Unless said, each call's client does them",
     )
     g.add_argument(
         "--remember",

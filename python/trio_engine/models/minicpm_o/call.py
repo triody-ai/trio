@@ -22,7 +22,7 @@ from .. import loader
 from . import see
 from . import voice as voices
 from .hear import SECOND, Hear
-from .layout import Tasks, Unit
+from .layout import Tasks, Unit, query_of, tool_turn
 from .omni import Omni
 from .speech import Speech
 from .wave import Wave
@@ -279,16 +279,18 @@ class Answers:
 
 
 class Delegating(Duplex):
-    """Realtime-Venus on the line: MiniCPM-o's call, with a model that hands off what takes long.  As it speaks
-    it may say a task (`<delegate>` ... `</delegate>`), which is no word of what is heard: the call is asked to
-    do it, as OpenAI's Realtime API asks a client to call a function (`delegate`, with the task in words).  The
-    call goes on meanwhile.  When the client has the result it tells the call (`told`), and the model reads it
-    as a unit of its own as soon as it may be told (`Answers.quiet`), as the vendor's server reads one
-    (`<backend>` ... `</backend>`), and speaks of it when it will.  A server given the vendor's harness
-    (`harness`, `trio serve --delegate`) does the tasks itself, and tells the call each result as a client
-    would (`errands`)."""
+    """MiniCPM-o's call, with a model that hands off what takes long.  As it speaks it may say a task, which is
+    no word of what is heard: the call is asked to do it, as OpenAI's Realtime API asks a client to call a
+    function (`delegate`, with the task in words).  The call goes on meanwhile.  When the client has the result
+    it tells the call (`told`), and the model reads it as a unit of its own as soon as it may be told
+    (`Answers.quiet`), and speaks of it when it will.  What frames the task and the result is the checkpoint's
+    (`Tokens`): `<delegate>` ... `</delegate>` and `<backend>` ... `</backend>`, or `<|delegate|>` closed by the
+    unit and a tool turn (`tool_turn`).  A server told to (`harness`, `trio serve --delegate`) does the tasks
+    itself, by the vendor's harness or by an OpenAI-compatible backend, and tells the call each result as a
+    client would (`errands`)."""
 
-    #: The vendor's harness, when the server does the model's tasks (`harness.Harness`); None: its calls do.
+    #: What does the model's tasks when the server was told to (`trio serve --delegate`): the vendor's harness,
+    #: or an OpenAI-compatible backend.  None: the call's client does them.
     harness = None
 
     #: What a call may be asked to do, as a Realtime session says its tools.
@@ -321,20 +323,24 @@ class Delegating(Duplex):
                 if hears:
                     heard.append(token)
                 if task is not None:
-                    done.append(self.tokenizer.decode(task).strip())
+                    text = self.tokenizer.decode(task).strip()
+                    # The action-token payload is `{"query": "..."}`; the words the call is asked are the query.
+                    done.append(query_of(text) if self.omni.tokens.delegate_end is None else text)
             return heard, done
 
         return read
 
     async def errands(self, call: str):
-        """What does call `call`'s tasks, if the server does them: a session of the vendor's harness."""
+        """What does call `call`'s tasks, if the server does them (`harness`)."""
         return None if self.harness is None else await self.harness.open(call, self.omni.tokens, self.tokenizer)
 
-    def told(self, output: str) -> bytes:
-        """A task's result as the ear reads it: `<backend>` and `</backend>` around the result's tokens, as the
-        backbone's vectors of them, in the backbone's precision.  What marks a unit or a task is not a result's to
-        say, and is taken out of it, as the vendor's harness does.  A ValueError says why one is not told: nothing
-        to say, or more than the ear reads."""
+    def told(self, output: str, *, query: str = "", task_id: str = "", status: str = "ok") -> bytes:
+        """A task's result as the ear reads it, the backbone's vectors of its tokens, in the backbone's precision.
+        Where the checkpoint has `<backend>`, those frame the result's tokens.  Where the handoff is an action
+        token, the result is the tool turn the checkpoint was trained on (`tool_turn`): `query` is the task in
+        words and `task_id` the function call it answers.  What marks a unit or a task is not a result's to say,
+        and is taken out of it, as the vendor's harness does.  A ValueError says why one is not told: nothing to
+        say, or more than the ear reads."""
         t, text = self.omni.tokens, output
         marks = list(json.loads((self.path / "added_tokens.json").read_text()))
         while (bare := _without(text, marks)) != text:
@@ -342,9 +348,14 @@ class Delegating(Duplex):
         text = text.strip()
         if not text:
             raise ValueError("a result says something: this one is empty")
-        ids = [t.backend, *self.tokenizer.encode(text), t.backend_end]
+        if t.backend is not None:
+            ids = [t.backend, *self.tokenizer.encode(text), t.backend_end]
+            room = self.most - 2
+        else:
+            ids = self.tokenizer.encode(tool_turn(text, query=query, task_id=task_id, status=status))
+            room = self.most
         if len(ids) > self.most:
-            raise ValueError(f"a result is at most {self.most - 2} tokens; this one is {len(ids) - 2}")
+            raise ValueError(f"a result is at most {room} tokens; this one is {len(ids) - (self.most - room)}")
         return self._vectors(ids)
 
     def _vectors(self, ids: list[int]) -> bytes:

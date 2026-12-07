@@ -16,6 +16,7 @@ import math
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from typing import Protocol, runtime_checkable
 
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
@@ -107,8 +108,9 @@ class Errands(Protocol):
 
     def ask(self, call_id: str, task: str) -> None: ...
 
-    def results(self) -> AsyncIterator[tuple[str, str]]:
-        """Each result as it comes: the call id of the task it answers, and its output."""
+    def results(self) -> AsyncIterator[tuple]:
+        """Each result as it comes: the call id of the task it answers, its output, and, where whoever did the
+        task says, whether it did (`ok`) or could not (`error`)."""
 
     async def close(self) -> None: ...
 
@@ -186,6 +188,8 @@ class Line:
         # function call it is the output of.
         self.units = None
         self.results: deque[tuple[str, bytes]] = deque()
+        #: The task each function call asked, by its call id: a result is told with the task it answers.
+        self.handed: dict[str, str] = {}
         #: What does the call's tasks on the server, if anything does (`Delegates.errands`), and what reads
         #: its results into the call.
         self.errands: Errands | None = None
@@ -335,12 +339,21 @@ class Line:
             return False
         self.up = True
         self.units, self.results = (duplex.units() if hasattr(duplex, "units") else None), deque()
+        self.handed = {}
         self.errands = await duplex.errands(str(call.id)) if isinstance(duplex, Delegates) else None
         if self.errands is not None:
             self.doing = asyncio.ensure_future(self.done(self.errands))
         self.listener = asyncio.ensure_future(
             duplex_out(
-                self.wire, call, duplex, self.speak, self.units, self.tell_now, self.errands, lambda: self.branch
+                self.wire,
+                call,
+                duplex,
+                self.speak,
+                self.units,
+                self.tell_now,
+                self.errands,
+                lambda: self.branch,
+                handed=self.handed.__setitem__,
             )
         )
         self.watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
@@ -434,24 +447,40 @@ class Line:
         if item.get("type") != "function_call_output" or not isinstance(item.get("output"), str):
             why = "conversation.item.create carries a function_call_output: the result of a task, as output"
             return await self.refuse("invalid_event", why)
+        call_id = str(item.get("call_id", ""))
         try:
-            told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, item["output"])
+            told = await self._vectors(item["output"], call_id)
         except ValueError as err:
             return await self.refuse("invalid_event", str(err))
-        self.results.append((str(item.get("call_id", "")), told))
+        self.results.append((call_id, told))
         self.tell_now()
 
     async def done(self, errands: Errands) -> None:
         """What does the call's tasks on the server gives back each result as a client would (`tell`), and the
         model is told it as soon as it may be."""
-        async for call_id, output in errands.results():
+        async for got in errands.results():
+            call_id, output, *more = got
             try:
-                told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, output)
+                told = await self._vectors(output, call_id, more[0] if more else "ok")
             except ValueError as err:
                 await _say(self.wire, _error("invalid_event", f"a result of {call_id} is not told: {err}"))
                 continue
             self.results.append((call_id, told))
             self.tell_now()
+
+    async def _vectors(self, output: str, call_id: str, status: str = "ok") -> bytes:
+        """`output` as the model reads it, off the loop: with the task `call_id` asked, where the checkpoint's
+        result carries it."""
+        return await asyncio.get_running_loop().run_in_executor(
+            None,
+            partial(
+                self.duplex.told,
+                output,
+                query=self.handed.get(call_id, ""),
+                task_id=call_id,
+                status=status,
+            ),
+        )
 
     def tell_now(self) -> None:
         """The next result the model was given goes in, if the model may be told one now: by its own server's
@@ -743,14 +772,24 @@ def _asked(call: Session, n: int, task: str) -> dict:
 
 
 async def duplex_out(
-    wire, call: Session, duplex, speak, units=None, more=lambda: None, errands=None, held=lambda: None, answer=False
+    wire,
+    call: Session,
+    duplex,
+    speak,
+    units=None,
+    more=lambda: None,
+    errands=None,
+    held=lambda: None,
+    answer=False,
+    handed=None,
 ) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words; and, where
     the model answers a unit at a time, when each is answered (`units`).  `more` is told whenever the model has
     said more, or more of what it said has sound.  What does the call's tasks on the server (`errands`), if
-    anything does, is told each and what the model said.  While `held()` says so (a question of the call is
-    being answered), what the model says is read and not sent.  `answer`: the session is a branch answering a
-    question, and is read until it has said all of its turn."""
+    anything does, is told each and what the model said.  `handed(call_id, task)` is told each task, so a result
+    can be read with the task it answers.  While `held()` says so (a question of the call is being answered),
+    what the model says is read and not sent.  `answer`: the session is a branch answering a question, and is
+    read until it has said all of its turn."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
     tasks = duplex.tasks() if isinstance(duplex, Delegates) else None
@@ -778,6 +817,8 @@ async def duplex_out(
                             asked += 1
                             ask = _asked(call, asked, task)
                             await wire.send_text(json.dumps(ask))
+                            if handed is not None:
+                                handed(ask["item"]["call_id"], task)
                             if errands is not None:
                                 errands.ask(ask["item"]["call_id"], task)
                     said = "".join(word(t) or "" for t in heard if t not in duplex.wordless)

@@ -48,6 +48,7 @@ nav:
       - Hibiki-Zero, translation: cookbook/hibiki-zero.md
       - MiniCPM-o, full duplex: cookbook/minicpm-o.md
       - Realtime-Venus, full duplex with tasks: cookbook/realtime-venus.md
+      - Sage-Interaction, full duplex with a backend: cookbook/sage-interaction.md
       - Qwen3-Omni: cookbook/qwen3-omni.md
       - Qwen2.5-Omni: cookbook/qwen-omni.md
       - Text models: cookbook/llm.md

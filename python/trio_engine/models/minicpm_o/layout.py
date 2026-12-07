@@ -50,9 +50,11 @@ class Tokens:
     banned: tuple[int, ...] = ()
     #: What a text the tokenizer decodes leaves out: a unit of nothing but these says no word.
     special: frozenset[int] = frozenset()
-    #: Realtime-Venus's, None of a checkpoint without them: what frames a task the backbone hands off as it
-    #: speaks (`<delegate>` ... `</delegate>`), which is said as text and never spoken, and what frames the
-    #: task's result when the call tells it (`<backend>` ... `</backend>`).
+    #: What frames a task the backbone hands off, None of a checkpoint that hands nothing off.  Realtime-Venus
+    #: says it inside the text (`<delegate>` ... `</delegate>`).  Sage-Interaction's is the action of the unit,
+    #: `<|delegate|>`, and the checkpoint has no end token of its own: the unit's terminator closes it.  Either
+    #: is said as text and never spoken.  A result the call tells is `<backend>` ... `</backend>` where the
+    #: checkpoint has those, and a tool turn where it does not (`tool_turn`).
     delegate: int | None = None
     delegate_end: int | None = None
     backend: int | None = None
@@ -76,7 +78,8 @@ class Tokens:
             turn_eos=added["<|turn_eos|>"],
             banned=(added["<|tts_pad|>"], *tokenizer.get("bad_token_ids", ())),
             special=frozenset(int(i) for i, said in decoder.items() if said.get("special")),
-            delegate=added.get("<delegate>"),
+            # `<|delegate|>` is the same handoff where the checkpoint spells it as an action token.
+            delegate=added.get("<delegate>", added.get("<|delegate|>")),
             delegate_end=added.get("</delegate>"),
             backend=added.get("<backend>"),
             backend_end=added.get("</backend>"),
@@ -97,11 +100,14 @@ class Tokens:
 
 @dataclass
 class Tasks:
-    """What a call's backbone hands off as it speaks, read a token at a time: a task is the text between
-    `<delegate>` and what closes it, `</delegate>` or the `<|turn_eos|>` the checkpoint as often ends one with.
-    This is the vendor's harness (`VenusOmniDelegateBridge.feed`), which a task is made for: what frames a
-    unit (`<|speak|>`, `<|chunk_eos|>`, `<unit>`, `</unit>`) is passed over inside one, any other mark of the
-    model's makes it none, and so does a `<delegate>` inside one."""
+    """What a call's backbone hands off as it speaks, read a token at a time.
+
+    A task is the text between the handoff and what closes it.  Where the checkpoint has an end token
+    (`</delegate>`), that or `<|turn_eos|>` closes it, which is the vendor's harness (`VenusOmniDelegateBridge.feed`):
+    what frames a unit (`<|speak|>`, `<|chunk_eos|>`, `<unit>`, `</unit>`) is passed over inside one, any other
+    mark of the model's makes it none, and so does a handoff inside one.  Where the handoff is the action of the
+    unit and the checkpoint has no end token (`<|delegate|>`), the unit's terminator closes it, and the turn with
+    it."""
 
     t: Tokens
     inside: bool = False
@@ -116,10 +122,14 @@ class Tasks:
         if token == t.delegate:
             self.spoilt, self.inside, self.task = self.inside, True, []
             return False, None
-        if self.inside and token in (t.delegate_end, t.turn_eos):
+        # An end token of its own, or the end of the turn.  With no end token, the unit's terminator: the task
+        # is that unit.
+        closes = (t.delegate_end, t.turn_eos) if t.delegate_end is not None else (*t.terminators, t.turn_eos)
+        if self.inside and token in closes:
             done = self.task if self.task and not self.spoilt else None
             self.inside, self.spoilt, self.task = False, False, []
-            return token == t.turn_eos, done
+            # `</delegate>` is not heard.  A terminator and `<|turn_eos|>` are, and are no word (`wordless`).
+            return token != t.delegate_end, done
         if token == t.delegate_end:
             return False, None
         if not self.inside:
@@ -186,18 +196,20 @@ class Unit:
 
     def spoken(self, t: Tokens) -> tuple[list[int], bool]:
         """Which of the unit's text the speech decoder reads, by index, and whether a task was in it: none of
-        a task's tokens, nor what frames it.  A span left open at the end of a unit goes on in the next; one
-        open when the turn ends is let go of.  The vendor's `_convert_results_to_tts_input`, as Realtime-Venus
-        has it, for the call's text it filters a second at a time."""
+        a task's tokens, nor what frames it.  A span left open at the end of a unit goes on in the next, where
+        the checkpoint has an end token; one open when the turn ends is let go of.  A handoff with no end token
+        is the unit's action (`say`), and the unit closes it.  The vendor's `_convert_results_to_tts_input`, as
+        Realtime-Venus has it, for the call's text it filters a second at a time; the action token is the same
+        filter, over the payload the unit says after it."""
         if t.delegate is None or not (self.handing or t.delegate in self.text):
             return list(range(len(self.text))), False
         kept = []
         for i, token in enumerate(self.text):
-            if token in (t.delegate, t.delegate_end):
+            if token == t.delegate or (t.delegate_end is not None and token == t.delegate_end):
                 self.handing = token == t.delegate
             elif not self.handing:
                 kept.append(i)
-        if t.turn_eos in self.text:
+        if t.turn_eos in self.text or t.delegate_end is None:
             self.handing = False
         return kept, True
 
@@ -211,6 +223,8 @@ class Unit:
         `streaming_generate`.  The backbone (`Omni`) and whoever counts what a call was answered with ask this
         one rule."""
         if self.hushed or (token == t.listen and not self.text):
+            if t.delegate_end is None:
+                self.handing = False
             self.speaking &= not turn_over
             return None, turn_over
         kept, handed = self.spoken(t)
@@ -231,8 +245,15 @@ class Unit:
         the last token of text was `<|turn_eos|>`."""
         if token in (t.unit_end, t.unit):
             return False, False
+        # `<|delegate|>` is the action, the first token, and is not text: the payload is, and is not spoken.
+        if not self.said and t.delegate_end is None and token == t.delegate:
+            self.handing = True
         if token in t.terminators:
             self.closing = True
+            # No end token of its own: the unit that hands a task off ends the turn, as that checkpoint's loop
+            # takes the unit (`end_of_turn`), without a `<|turn_eos|>`.
+            if t.delegate_end is None and self.handing:
+                self.ended = True
             return True, self.ended and self.said > 0
         self.ended = token == t.turn_eos
         if self.said:
@@ -297,3 +318,30 @@ def decide(logits: torch.Tensor, s: Sampling, units: list[Unit], t: Tokens) -> l
         unit.recent.append(token)
         out.append(t.tts_bos if token == t.listen and not unit.ended else token)
     return out
+
+
+def query_of(text: str) -> str:
+    """The task in words.  A span that is exactly `{"query": "..."}` is that query, which is the payload the
+    action-token checkpoint was trained to say; any other text is itself, as a span between `<delegate>` and
+    `</delegate>` is."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(payload, dict) and set(payload) == {"query"} and isinstance(payload["query"], str):
+        query = payload["query"].strip()
+        return query or text
+    return text
+
+
+def tool_turn(content: str, *, query: str, task_id: str, status: str = "ok") -> str:
+    """A result as the action-token checkpoint reads one: the tool turn its training puts in
+    `tool_content_before`, and its demo feeds back (`tool_event`).  `<|im_start|>tool`, the JSON, `<|im_end|>`."""
+    payload = {
+        "type": "delegate_result",
+        "task_id": task_id,
+        "status": status,
+        "query": query,
+        "content": content,
+    }
+    return "<|im_start|>tool\n" + json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "<|im_end|>"

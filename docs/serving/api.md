@@ -372,10 +372,10 @@ Three models take calls.
 it hears, and yields on its own when it is spoken over.
 [MiniCPM-o](../cookbook/minicpm-o.md) answers a second with a second of
 sound or with nothing, may be shown what a camera shows, and may be
-asked to stop. [Realtime-Venus](../cookbook/realtime-venus.md) is
-MiniCPM-o that also hands off what takes long, as a function call, and
-speaks of the result when it is told it. The line says which it is,
-below.
+asked to stop. [Realtime-Venus](../cookbook/realtime-venus.md) and
+[Sage-Interaction](../cookbook/sage-interaction.md) are MiniCPM-o that
+also hand off what takes long, as a function call, and speak of the
+result when told it. The line says which it is, below.
 
 A server without a full-duplex model takes the socket only to close it,
 with code 1008 and the reason. A MiniMax-H3 server has no such route, and
@@ -405,7 +405,7 @@ loud while the call goes on.
 | `output_audio` | `rate`: the rate of what the call hears. |
 | `video` | `null`, or `{"rate": 1.0}`: the model sees, and is shown what the call's camera shows this many times a second (MiniCPM-o). |
 | `cancel` | Whether `response.cancel` is done (MiniCPM-o) or refused (PersonaPlex). |
-| `tools` | The functions the model calls as it speaks, as a Realtime session says its tools: none, or Realtime-Venus's `delegate`, a task in words (`{"task": "..."}`). |
+| `tools` | The functions the model calls as it speaks, as a Realtime session says its tools: none, or `delegate`, a task in words (`{"task": "..."}`), which is how Realtime-Venus and Sage-Interaction hand a task off. |
 
 ### What the client sends
 

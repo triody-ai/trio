@@ -125,6 +125,18 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "sage-interaction",
+        "Full duplex that hands a task to a backend",
+        "internlm/Sage-Interaction",
+        ("/v1/realtime", "/v1/realtime/calls"),
+        lambda: pipelines.minicpm_o(told=assembly.TOLD),
+        # MiniCPM-o by its config: the name says whose fine-tune it is, as Realtime-Venus-Audio's does.
+        names=("sage-interaction",),
+        extra=("onnxruntime", "minicpm-o"),
+        assemble=assembly.minicpm_o,
+        sessions=64,  # a call has a slot set aside for it when the server starts
+    ),
+    Row(
         "qwen3-omni",
         "Text in; text and speech out",
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",
