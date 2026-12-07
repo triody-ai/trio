@@ -6,10 +6,10 @@
 ## 生产里是怎么用的（产品）
 
 ```
-cesium tune personaplex --slo frame-p99=160ms        # 在这张卡上用测试流量压测，约二十分钟
+trio tune personaplex --slo frame-p99=160ms        # 在这张卡上用测试流量压测，约二十分钟
   → cookbook/personaplex/h200.toml                     # 一份菜谱：每个旋钮的值，和它撑住的路数
-cesium serve personaplex                              # 认出这张卡，拿它的菜谱，按菜谱启动
-  recipe   cookbook/personaplex/h200.toml (cesium tune 2026-12-04, 160 calls)
+trio serve personaplex                              # 认出这张卡，拿它的菜谱，按菜谱启动
+  recipe   cookbook/personaplex/h200.toml (trio tune 2026-12-04, 160 calls)
 ```
 
 - **两条命令。** `tune` 给定模型、卡、SLO，用测试流量压测，找出每个旋钮的最好值，写成一份菜谱。`serve`
@@ -19,7 +19,7 @@ cesium serve personaplex                              # 认出这张卡，拿它
 - **没有菜谱就不冒充。** 这张卡上没有这个模型的菜谱，serve 照样起来（不破坏现有的用法），按 tune 的起点
   （`recipe.START_STEPPER`，就是今天的行为）跑，并且一句话说清楚：没在这张卡上调过，给出那条 `tune` 命令。
   不拿别的卡的菜谱凑合。cookbook 里只放 tune 真调出来的菜谱，不放没压测过的种子：没量过的数写进菜谱等于造假。
-- **菜谱自己说明自己。** 每份菜谱写着：模型（权重的 hash）、卡（型号、显存、驱动）、cesium 的版本、SLO、
+- **菜谱自己说明自己。** 每份菜谱写着：模型（权重的 hash）、卡（型号、显存、驱动）、trio 的版本、SLO、
   调出来的每个值、在这些值下撑住的路数、调的时候用的流量、花了多久、验证那次的 journal。
 
 ## 代码怎么分（Linus）
@@ -69,10 +69,10 @@ cesium serve personaplex                              # 认出这张卡，拿它
 1. ✅ core 里的策略数全部进每个 stepper 的 `Knobs`（发批、保护余量、门的路数、估计器的样本数、分位、遗忘、
    截断、收敛），`Policy` 和 `Scheduler.hold` 删掉；`Knobs` 没有默认值。隔离测试：改 A 的 13 种旋钮，B 的
    每个批次、每个 token 逐纳秒不变，其中 12 种改动了 A 自己（`settle` 只管分块的提示，这个负载里没有）。
-2. ✅ `cesium/recipe.py`：菜谱文件（TOML，一个文件一个模型一张卡）、读写、校验（core 同一套规则）；`Engine`
-   从菜谱启动，`Server` 按卡找菜谱，`cesium serve` 打印按哪份菜谱跑。journal 记每个 stepper 的旋钮，回放按
+2. ✅ `trio_engine/recipe.py`：菜谱文件（TOML，一个文件一个模型一张卡）、读写、校验（core 同一套规则）；`Engine`
+   从菜谱启动，`Server` 按卡找菜谱，`trio serve` 打印按哪份菜谱跑。journal 记每个 stepper 的旋钮，回放按
    旧 journal 当时的值（`replay.BEFORE`）。
 3. 服务器的旋钮进菜谱：显存份额、时钟提前量、`Mic.JITTER`、流的缓冲、`PREFILL_ROWS`、stepper 的
    `max_batch_size` / `max_num_batched_tokens` / 图的档位（这些今天在 manifest 里，要搬到菜谱）。
-4. `cesium tune`：回放扫描加上卡确认，写菜谱；每份菜谱带验证 journal，CI 按菜谱回放做回归。
+4. `trio tune`：回放扫描加上卡确认，写菜谱；每份菜谱带验证 journal，CI 按菜谱回放做回归。
 5. 每个（模型，卡）跑 tune，按菜谱重跑头条。

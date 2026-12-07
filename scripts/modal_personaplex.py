@@ -1,10 +1,10 @@
-"""PersonaPlex on Modal: the weights into a volume, the reference against cesium on real weights, and how many
+"""PersonaPlex on Modal: the weights into a volume, the reference against trio on real weights, and how many
 full-duplex sessions one H100 holds with no frame late.
 
 Usage, from the repository root:
     modal run scripts/modal_personaplex.py::download --hf-token $HF_TOKEN   # once: 17 GB into the hf-models volume
     modal run scripts/modal_personaplex.py::reference --hf-token $HF_TOKEN  # H100: NVIDIA's own loop, greedy, a transcript
-    modal run scripts/modal_personaplex.py::evaluate --sessions 1,8,16,32,64  # H100: cesium against that transcript, then
+    modal run scripts/modal_personaplex.py::evaluate --sessions 1,8,16,32,64  # H100: trio against that transcript, then
                                                                            # N real-time calls at once, frames late per N
     modal run scripts/modal_personaplex.py::peek                           # print what the volume holds of the runs
 
@@ -21,10 +21,10 @@ from pathlib import Path
 
 import modal
 
-from cesium.recipe import START
+from trio_engine.recipe import START
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "/workspace/cesium"
+REPO = "/workspace/trio"
 VOLUME_PATH = Path("/vol")
 MODEL = VOLUME_PATH / "personaplex-7b-v1"
 RUNS = VOLUME_PATH / "personaplex-runs"
@@ -39,8 +39,8 @@ common = dict(volumes={str(VOLUME_PATH): volume})
 
 download_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub")
 
-# cesium with kyutai's moshi for Mimi; the Rust core is built in the image.
-cesium_image = (
+# trio with kyutai's moshi for Mimi; the Rust core is built in the image.
+trio_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git", "curl", "build-essential", "libopus-dev")
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
@@ -87,7 +87,7 @@ reference_image = (
     )
 )
 
-app = modal.App("personaplex-on-cesium")
+app = modal.App("personaplex-on-trio")
 
 
 @app.function(image=download_image, timeout=3 * 3600, **common)
@@ -189,10 +189,10 @@ def reference(hf_token: str) -> str:
 
 
 def _engine(slots: int, dtype=None, memory: float = 0.8):
-    """cesium's engine on the device with the three steppers."""
+    """trio's engine on the device with the three steppers."""
 
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.moshi import MimiDecoder, MimiEncoder, Moshi
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models.moshi import MimiDecoder, MimiEncoder, Moshi
 
     moshi = Moshi(str(MODEL), dtype=dtype, max_batch_size=slots)
     steppers = [MimiEncoder(str(MODEL), slots=slots), moshi, MimiDecoder(str(MODEL), slots=slots)]
@@ -210,7 +210,7 @@ def _frames(wav: str, offset_frames: int = 0):
 
     import numpy as np
 
-    from cesium.models.moshi import FRAME
+    from trio_engine.models.moshi import FRAME
 
     with wave.open(wav) as w:
         pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
@@ -220,10 +220,10 @@ def _frames(wav: str, offset_frames: int = 0):
 
 
 def _check(engine, moshi, wav: str) -> dict:
-    """cesium, greedy, over the clip the reference ran: how many frames of text agree before they part."""
+    """trio, greedy, over the clip the reference ran: how many frames of text agree before they part."""
     import sentencepiece
 
-    from cesium import pipeline
+    from trio_engine import pipeline
 
     ref = json.loads((RUNS / "reference.json").read_text())
     sp = sentencepiece.SentencePieceProcessor(str(MODEL / "tokenizer_spm_32k_3.model"))
@@ -260,7 +260,7 @@ def _check(engine, moshi, wav: str) -> dict:
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
     names = {0: "EPAD", 1: "BOS", 2: "EOS", 3: "PAD"}
     said = [names.get(t, sp.id_to_piece(t).replace("\u2581", " ")) for t in text if t != moshi.end_token]
-    # The reference writes a frame complete a step after cesium says its text: the texts line up shifted by one.
+    # The reference writes a frame complete a step after trio says its text: the texts line up shifted by one.
     agree = 0
     for a, b in zip(said, ref[1:]):
         if a != b:
@@ -268,13 +268,13 @@ def _check(engine, moshi, wav: str) -> dict:
         agree += 1
     result = {
         "frames": len(frames),
-        "cesium_text_frames": len(said),
+        "trio_text_frames": len(said),
         "reference_text_frames": len(ref),
         "agree_prefix": agree,
         "equal_total": sum(a == b for a, b in zip(said, ref[1:])),
         "pcm_frames": sum(1 for e in events if e[0] == "output" and e[2] == "mimi_dec.pcm"),
         "seconds_for_clip": took,
-        "cesium": said,
+        "trio": said,
         "reference": ref[1:],
         "ended": events[-1][0] if events else None,
     }
@@ -293,9 +293,9 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     """
     import numpy as np
 
-    from cesium import pipeline
-    from cesium.engine import Clock
-    from cesium.models.moshi import FRAME, SAMPLE_RATE
+    from trio_engine import pipeline
+    from trio_engine.engine import Clock
+    from trio_engine.models.moshi import FRAME, SAMPLE_RATE
 
     period = FRAME / SAMPLE_RATE
     p = pipeline.personaplex()
@@ -377,7 +377,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
     gc.callbacks.append(on_gc)
     stop = threading.Event()
-    thread = threading.Thread(target=engine.run, args=(stop,), name="cesium-engine", daemon=True)
+    thread = threading.Thread(target=engine.run, args=(stop,), name="trio-engine", daemon=True)
     thread.start()
     # Frames in time order over every call, those due together given together: (when, [(call, frame)]).
     schedule: dict[float, list] = {}
@@ -508,9 +508,9 @@ def clip(seconds: float = 30.0) -> str:
     return out
 
 
-@app.function(image=cesium_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100!", cpu=8, timeout=2400, **common)
+@app.function(image=trio_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100!", cpu=8, timeout=2400, **common)
 def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = True) -> str:
-    """`cesium bench personaplex` on one H100 (plan/BENCH.md): `cesium serve` in a process of its own with `slots`
+    """`trio bench personaplex` on one H100 (plan/BENCH.md): `trio serve` in a process of its own with `slots`
     calls' room, and the ruler in another, calling it over /v1/realtime.  `runs`: one server, several
     workloads against it in turn, each {"workload", "levels", "repeats", "request": {...}, "tag"}; the callers
     speak the reference's test clip.  The results, as JSON, by tag."""
@@ -519,15 +519,13 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
     import time
     import urllib.request
 
-    from cesium.bench.workload import HERE
+    from trio_engine.bench.workload import HERE
 
     _voices()
-    env = {**os.environ, "CESIUM_COMMIT": commit, "PYTHONUNBUFFERED": "1"} | (
-        {"CESIUM_JOURNAL": "1"} if journal else {}
-    )
+    env = {**os.environ, "TRIO_COMMIT": commit, "PYTHONUNBUFFERED": "1"} | ({"TRIO_JOURNAL": "1"} if journal else {})
     server = subprocess.Popen(
         [
-            "cesium",
+            "trio",
             "serve",
             str(MODEL),
             "--pipeline",
@@ -562,7 +560,7 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
             print(f"--- {run['tag']}: {run}", flush=True)
             subprocess.run(
                 [
-                    "cesium",
+                    "trio",
                     "bench",
                     "personaplex",
                     str(MODEL),
@@ -585,7 +583,7 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
             )
             result = json.loads(Path("/tmp/result.json").read_text())
             result["engine"] = {
-                "serve": f"cesium serve --pipeline personaplex --sessions {slots}",
+                "serve": f"trio serve --pipeline personaplex --sessions {slots}",
                 "request": run.get("request", {}),
             }
             out[run["tag"]] = result
@@ -594,7 +592,7 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
     return json.dumps(out)
 
 
-@app.function(image=cesium_image, gpu="H100!", cpu=8, timeout=1500, **common)
+@app.function(image=trio_image, gpu="H100!", cpu=8, timeout=1500, **common)
 def evaluate(
     sessions: str = "1,8,16,32,64",
     seconds: float = 30.0,
@@ -605,7 +603,7 @@ def evaluate(
     also_spread: str = "",
     profile_at: int = 0,
 ) -> str:
-    """One H100, the weights loaded once: cesium against the reference's transcript, then the calls at once.
+    """One H100, the weights loaded once: trio against the reference's transcript, then the calls at once.
     Should anything stop, every thread's stack goes to stderr every two minutes."""
     import faulthandler
     import sys
@@ -631,7 +629,7 @@ def evaluate(
     return json.dumps(out, indent=1, ensure_ascii=False)
 
 
-@app.function(image=cesium_image, gpu="A10G", timeout=900, **common)
+@app.function(image=trio_image, gpu="A10G", timeout=900, **common)
 def probe(graphs: bool = True) -> str:
     """The check on a small card, with every thread's stack dumped every 60 s should it stop; `graphs` false runs
     kyutai's Mimi without its CUDA graphs."""
@@ -654,7 +652,7 @@ def probe(graphs: bool = True) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
-@app.function(image=cesium_image, timeout=600, **common)
+@app.function(image=trio_image, timeout=600, **common)
 def peek() -> str:
     out = []
     for f in sorted(RUNS.glob("*")) if RUNS.exists() else []:
@@ -676,7 +674,7 @@ def bench(
     chunk: int = 0,
     runs: str = "",
 ):
-    """modal run scripts/modal_personaplex.py::bench: cesium bench personaplex, its results into bench/results/ruler/.
+    """modal run scripts/modal_personaplex.py::bench: trio bench personaplex, its results into bench/results/ruler/.
     `runs`: several against one server, as JSON, [{"workload", "levels", "repeats", "request", "tag"}, ...]."""
     commit = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True

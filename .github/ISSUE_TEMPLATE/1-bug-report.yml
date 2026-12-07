@@ -1,5 +1,5 @@
 name: Bug report
-description: Something cesium does that it should not, or does not do that it should
+description: Something trio does that it should not, or does not do that it should
 labels: [bug]
 body:
   - type: textarea
@@ -17,7 +17,7 @@ body:
   - type: textarea
     attributes:
       label: Where
-      description: "`cesium --version` (or the commit), the model, the GPUs (`nvidia-smi --query-gpu=name --format=csv`), torch and Python."
+      description: "`trio --version` (or the commit), the model, the GPUs (`nvidia-smi --query-gpu=name --format=csv`), torch and Python."
       render: shell
     validations:
       required: true

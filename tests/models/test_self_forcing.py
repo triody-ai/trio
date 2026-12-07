@@ -12,19 +12,19 @@ import numpy as np
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.batch import uniform
-from cesium.engine import Engine, chunk_for
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine import pipeline
+from trio_engine.batch import uniform
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 
 from diffusers.models.transformers.transformer_wan import WanAttnProcessor  # noqa: E402
 
-from cesium.models import self_forcing as sf  # noqa: E402
 from support.self_forcing import BLOCK, CH, FRAME_TOKENS, TEXT_DIM, TEXT_LEN, H, W, make  # noqa: E402
+from trio_engine.models import self_forcing as sf  # noqa: E402
 
 MB = 1 << 20
 

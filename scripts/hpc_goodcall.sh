@@ -6,21 +6,21 @@
 #PBS -l select=1:ngpus=1:gpu_model=H200
 #PBS -l walltime=04:00:00
 # Good calls (plan/GOODCALL.md): each server of PLAN under Poisson loads, driven by one caller
-# (python/cesium/bench/caller.py) and read by one reader (goodcall.py), on one H200.
+# (python/trio_engine/bench/caller.py) and read by one reader (goodcall.py), on one H200.
 #
 #   scripts/hpc_goodcall.sh submit 'PLAN' [qsub options]
 #
 # PLAN is servers and the loads each is driven at: `system@config:L-L-L/system@config:L`, e.g.
-# `cesium@pp:32-64-96/vllm-omni@cc2:16-32`.  Systems and their configurations (`start` below):
-#   cesium@pp         PersonaPlex on `cesium serve`, every call keeping 3000 frames (vLLM-Omni's ring)
-#   cesium@moshi      kyutai's Moshi (moshiko) on `cesium serve`, every call keeping its 3000 frames, told nothing
+# `trio@pp:32-64-96/vllm-omni@cc2:16-32`.  Systems and their configurations (`start` below):
+#   trio@pp         PersonaPlex on `trio serve`, every call keeping 3000 frames (vLLM-Omni's ring)
+#   trio@moshi      kyutai's Moshi (moshiko) on `trio serve`, every call keeping its 3000 frames, told nothing
 #   kyutai@pytorch    the same checkpoint on kyutai's own server (`python -m moshi.server`, moshi 0.2.13): a call at
 #                     a time, so only its floor (load 0) is run
 #   vllm-omni@<yaml>  PersonaPlex on vLLM-Omni e9f3873 with the deploy $GATHER/<yaml>.yaml
-#   cesium@hibiki     Hibiki-Zero on `cesium serve`, its own window (3000 frames), callers speaking French, 256 slots:
+#   trio@hibiki     Hibiki-Zero on `trio serve`, its own window (3000 frames), callers speaking French, 256 slots:
 #                     a call's 0.34 GB of KV leaves the door to time, not memory
-#   cesium@minicpm-o  MiniCPM-o 4.5 on `cesium serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
-#   cesium@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
+#   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
+#   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
@@ -31,7 +31,7 @@
 # loads; then its loads in order.  A run is RAW/<system>/<config>/<commit>/load<L>-s<seed>, never written over:
 # a job resumes its commit's runs and never takes another commit's for its own.
 # SEEDS=1-2-3 drives each load once a seed; SHORT=1 is a smoke test (calls of seconds, OUT and RAW's smoke/);
-# JOURNAL=1 keeps cesium's journal of each run beside it (what every step took: OUT and RAW's probe/).
+# JOURNAL=1 keeps trio's journal of each run beside it (what every step took: OUT and RAW's probe/).
 set -uo pipefail
 S=/scratch/kyriecai
 if [ "${1:-}" = submit ]; then
@@ -78,20 +78,20 @@ built_host=0 built_box=0
 build_host() {
     [ $built_host = 1 ] && return 0
     (export PATH=$S/.cargo/bin:$PATH CARGO_TARGET_DIR=$SNAP/.target-host
-     cargo build -q --release -p cesium-core --features python && mkdir -p "$SNAP/host" \
-         && cp "$CARGO_TARGET_DIR/release/libcesium_core.so" "$SNAP/host/_core.abi3.so") > "$RAW/logs/build-$JOB-host.log" 2>&1 \
-        || { say "cesium: host build FAILED"; return 1; }
+     cargo build -q --release -p trio-core --features python && mkdir -p "$SNAP/host" \
+         && cp "$CARGO_TARGET_DIR/release/libtrio_core.so" "$SNAP/host/_core.abi3.so") > "$RAW/logs/build-$JOB-host.log" 2>&1 \
+        || { say "trio: host build FAILED"; return 1; }
     built_host=1
 }
 build_box() {
     [ $built_box = 1 ] && return 0
     singularity exec -e --env CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup,CARGO_TARGET_DIR=$SNAP/.target-box "$IMG" \
-        bash -c "cd $SNAP && $S/.cargo/bin/cargo build -q --release -p cesium-core --features python \
-                 && mkdir -p $SNAP/box && cp $SNAP/.target-box/release/libcesium_core.so $SNAP/box/_core.abi3.so" \
-        > "$RAW/logs/build-$JOB-box.log" 2>&1 || { say "cesium: container build FAILED"; return 1; }
+        bash -c "cd $SNAP && $S/.cargo/bin/cargo build -q --release -p trio-core --features python \
+                 && mkdir -p $SNAP/box && cp $SNAP/.target-box/release/libtrio_core.so $SNAP/box/_core.abi3.so" \
+        > "$RAW/logs/build-$JOB-box.log" 2>&1 || { say "trio: container build FAILED"; return 1; }
     built_box=1
 }
-use_core() { cp "$SNAP/$1/_core.abi3.so" "$SNAP/python/cesium/_core.abi3.so"; }
+use_core() { cp "$SNAP/$1/_core.abi3.so" "$SNAP/python/trio_engine/_core.abi3.so"; }
 
 # start system config: a server of its own process group on a port of its own; sets PID URL WIRE CLIP LONGEST
 start() {
@@ -99,31 +99,31 @@ start() {
     LOGF=$RAW/logs/server-$JOB-$1-$2.log
     WAY=/v1/realtime UP='2*'
     case $1@$2 in
-    cesium@pp)
+    trio@pp)
         build_host && use_core host || return 1
-        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
-            || { say "cesium: not the snapshot's"; return 1; }
-        WIRE=cesium CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        "$CS_ENV/bin/python" -c "import trio_engine; assert trio_engine.__file__.startswith('$SNAP'), trio_engine.__file__" \
+            || { say "trio: not the snapshot's"; return 1; }
+        WIRE=trio CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
         local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('nvidia/personaplex-7b-v1', local_files_only=True))")
-        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
+        env ${JOURNAL:+TRIO_JOURNAL=1} setsid "$CS_ENV/bin/trio" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
             --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
-    cesium@hibiki)
+    trio@hibiki)
         build_host && use_core host || return 1
-        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
-            || { say "cesium: not the snapshot's"; return 1; }
-        WIRE=cesium CLIP=$S/goodcall/fr24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        "$CS_ENV/bin/python" -c "import trio_engine; assert trio_engine.__file__.startswith('$SNAP'), trio_engine.__file__" \
+            || { say "trio: not the snapshot's"; return 1; }
+        WIRE=trio CLIP=$S/goodcall/fr24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
         local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('kyutai/hibiki-zero-3b-pytorch-bf16', local_files_only=True))")
-        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 256 \
+        env ${JOURNAL:+TRIO_JOURNAL=1} setsid "$CS_ENV/bin/trio" serve "$m" --host 127.0.0.1 --port "$p" --sessions 256 \
             --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
-    cesium@moshi)
+    trio@moshi)
         build_host && use_core host || return 1
-        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
-            || { say "cesium: not the snapshot's"; return 1; }
-        WIRE=cesium-moshi CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        "$CS_ENV/bin/python" -c "import trio_engine; assert trio_engine.__file__.startswith('$SNAP'), trio_engine.__file__" \
+            || { say "trio: not the snapshot's"; return 1; }
+        WIRE=trio-moshi CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
         local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('$MOSHI', local_files_only=True))")
-        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
+        env ${JOURNAL:+TRIO_JOURNAL=1} setsid "$CS_ENV/bin/trio" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
             --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
     kyutai@pytorch)
@@ -139,16 +139,16 @@ start() {
         PATH="$VO_ENV/bin:$PATH" setsid "$VO_ENV/bin/python" -m vllm_omni.entrypoints.cli.main serve \
             nvidia/personaplex-7b-v1 --omni --host 127.0.0.1 --port "$p" --deploy-config "$GATHER/$2.yaml" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/health ;;
-    cesium@minicpm-o*)
+    trio@minicpm-o*)
         local slots=${2#minicpm-o}; slots=${slots:-160}
         build_box && use_core box || return 1
-        WIRE=cesium-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
+        WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         setsid singularity exec -e --nv \
             --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
             --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,PYTHONPATH=$SNAP/python \
-            ${JOURNAL:+--env CESIUM_JOURNAL=1} \
+            ${JOURNAL:+--env TRIO_JOURNAL=1} \
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
-                exec python -c 'import sys; from cesium import cli; cli.main(sys.argv[1:])' serve $MINICPM \
+                exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $MINICPM \
                 --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
                 --memory 0.9" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
@@ -200,9 +200,9 @@ table() {  # load seed: the table every system of the line is driven by, made on
     mkdir -p "$OUT/tables"
     if [ ! -f "$t" ]; then  # two jobs may make it at once: each its own, and the same, moved into place whole
         if [ "$1" = 0 ]; then
-            "$CALLER" -m cesium.bench.arrivals --serial "$SERIAL" --seconds "$((LONGEST / 3))" > "$t.$JOB"
+            "$CALLER" -m trio_engine.bench.arrivals --serial "$SERIAL" --seconds "$((LONGEST / 3))" > "$t.$JOB"
         else
-            "$CALLER" -m cesium.bench.arrivals --load "$1" --seed "$2" --warm "$WARM" --window "$WINDOW" \
+            "$CALLER" -m trio_engine.bench.arrivals --load "$1" --seed "$2" --warm "$WARM" --window "$WINDOW" \
                 --median "$MEDIAN" --longest "$LONGEST" > "$t.$JOB"
         fi && mv "$t.$JOB" "$t" || { rm -f "$t.$JOB"; return 1; }
     fi
@@ -221,15 +221,15 @@ drive() {  # system config load seed: one run
     echo "$JOB" > "$d.lock/job"
     [ -d "$d" ] && { say "$1@$2 load $3 seed $4: a stopped run, driven again"; rm -rf "$d"; }
     say "$1@$2 load $3 seed $4"
-    local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = cesium ] && journal=1
+    local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = trio ] && journal=1
     [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
-    "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
+    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
         ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
     [ -n "$journal" ] && { curl -sf "$HTTP/journal?save=$d/journal" > "$d/journal.json" || say "  no journal"; }
     gzip -q "$d"/calls-*.jsonl 2> /dev/null
-    local line; line=$("$CALLER" -m cesium.bench.goodcall "$d" 2>&1 | head -1)
+    local line; line=$("$CALLER" -m trio_engine.bench.goodcall "$d" 2>&1 | head -1)
     say "  $line"
     rm -rf "$d.lock"
     kill -0 $PID 2> /dev/null || { say "$1@$2: the server died; the end of its log:"; tail -20 "$LOGF" | tee -a "$LOG"; return 1; }
@@ -239,18 +239,18 @@ check() {  # load: the caller against a fake server of 20 ms, its calls short, a
     local p d=$RAW/caller-check/$JOB-$WIRE-$1
     p=$(port)
     mkdir -p "$RAW/caller-check"
-    "$CALLER" -m cesium.bench.fake --wire "$WIRE" --port "$p" --delay-ms 20 > /dev/null 2>&1 &
+    "$CALLER" -m trio_engine.bench.fake --wire "$WIRE" --port "$p" --delay-ms 20 > /dev/null 2>&1 &
     local fake=$!
     sleep 2
-    "$CALLER" -m cesium.bench.arrivals --load "$1" --warm 30 --window 30 --median 20 --shortest 10 --longest 30 \
+    "$CALLER" -m trio_engine.bench.arrivals --load "$1" --warm 30 --window 30 --median 20 --shortest 10 --longest 30 \
         > "$d.table.json"
-    "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "ws://127.0.0.1:$p/v1/realtime" --table "$d.table.json" \
+    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "ws://127.0.0.1:$p/v1/realtime" --table "$d.table.json" \
         --clip "$CLIP" --out "$d" --note system=fake > "$d.caller.log" 2>&1
     kill $fake
     "$CALLER" - "$d" <<'PY'
 import sys
 from pathlib import Path
-from cesium.bench import goodcall
+from trio_engine.bench import goodcall
 r = goodcall.read_run(Path(sys.argv[1]))
 inn = [c for c in r["calls"] if c["in"]]
 p50 = sorted(c["p50"] for c in inn)
@@ -268,7 +268,7 @@ for server in "${servers[@]}"; do
     case $system@$config in *@minicpm-o*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
     unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
     [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
-    case $system@$config in cesium@moshi|kyutai@*) VOICE="" PERSONA="" ;; esac  # Moshi is told nothing
+    case $system@$config in trio@moshi|kyutai@*) VOICE="" PERSONA="" ;; esac  # Moshi is told nothing
     start "$system" "$config" || continue
     [ -n "${SHORT:-}" ] && WARM=20 MEDIAN=15 LONGEST=40  # a smoke test: the same path, minutes not hours
     top=$(tr - '\n' <<< "$loads" | sort -n | tail -1)
@@ -276,9 +276,9 @@ for server in "${servers[@]}"; do
     if ! out=$(check "$top" 2>&1); then say "$out"; say "the caller does not keep time here: no runs"; stop; exit 3; fi
     say "$out"
     # Warm-up, unread: every kernel compiled, and a door's cost model fitted to a load like the ones to come.
-    "$CALLER" -m cesium.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
+    "$CALLER" -m trio_engine.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
         > "$RAW/warm-$JOB.json"
-    "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
+    "$CALLER" -m trio_engine.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
         --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         > "$RAW/logs/warm-$JOB-$system-$config.log" 2>&1 || say "$system@$config: the warm-up's caller failed (logs/warm-*)"
     for load in ${loads//-/ }; do

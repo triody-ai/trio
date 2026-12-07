@@ -23,14 +23,14 @@ import sys
 import time
 from pathlib import Path
 
-from cesium import cli
-from cesium.models import h3
+from trio_engine import cli
+from trio_engine.models import h3
 
 sys.path.insert(0, str(Path(__file__).parent))
 from urgent import Batches, videos
 
-from cesium.bench import ruler
-from cesium.bench.ruler import Record
+from trio_engine.bench import ruler
+from trio_engine.bench.ruler import Record
 
 
 def on_time(v: dict) -> bool:

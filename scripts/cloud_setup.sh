@@ -1,11 +1,11 @@
 #!/bin/bash
-# Provisions a Claude Code cloud VM for cesium: the toolchain, and a venv outside the repo so the environment's
+# Provisions a Claude Code cloud VM for trio: the toolchain, and a venv outside the repo so the environment's
 # snapshot keeps it, with torch in it, which is most of the download.  Paste this file into the environment's
 # "Setup script" field; it runs as root.  What else the suite needs is one list, scripts/dev_setup.sh, which
 # cloud_session.sh installs from when a session starts: this script holds no copy of it.
 set -euo pipefail
 
-VENV=/opt/cesium-venv
+VENV=/opt/trio-venv
 
 rustup component add clippy rustfmt || true
 

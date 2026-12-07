@@ -1,19 +1,19 @@
 # Fitting a machine
 
-`cesium serve <model>` needs nothing else on a machine it fits. This page
+`trio serve <model>` needs nothing else on a machine it fits. This page
 is what to say when you want it another way: which devices, how much of
 each, how many calls, and how to find out what the machine holds.
 
 ```bash
-cesium serve <model> [--device ...] [--gpu-memory-utilization ...] [--host ...] [--port ...]
+trio serve <model> [--device ...] [--gpu-memory-utilization ...] [--host ...] [--port ...]
 ```
 
-`<model>` is a Hugging Face repository or a directory. `cesium models`
-lists what cesium serves and a model to try each with.
+`<model>` is a Hugging Face repository or a directory. `trio models`
+lists what trio serves and a model to try each with.
 
 ## Devices
 
-Unless told, cesium takes the machine's GPUs, as many as the model
+Unless told, trio takes the machine's GPUs, as many as the model
 spreads over, starting from the first:
 
 | Model | Devices it takes |
@@ -26,14 +26,14 @@ Without CUDA it uses Apple's MPS if there is one, and the CPU otherwise.
 A CPU is enough for a small text model and for trying things out; the
 other models want a GPU.
 
-`CUDA_VISIBLE_DEVICES` chooses which GPUs cesium sees, and `--device`
+`CUDA_VISIBLE_DEVICES` chooses which GPUs trio sees, and `--device`
 which of those it uses:
 
 ```bash
-CUDA_VISIBLE_DEVICES=2,3 cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0,cuda:1
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0       # all of it on one card
-cesium serve Qwen/Qwen2.5-0.5B-Instruct --device cpu
+CUDA_VISIBLE_DEVICES=2,3 trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct
+trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0,cuda:1
+trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0       # all of it on one card
+trio serve Qwen/Qwen2.5-0.5B-Instruct --device cpu
 ```
 
 With several devices, the first stepper of the pipeline (the thinker) is
@@ -47,9 +47,9 @@ There is no memory to divide between a model's stages, so there is one
 knob, the size of each device's arena:
 
 ```bash
-cesium serve <model> --gpu-memory-utilization 0.9       # a fraction of the device
-cesium serve <model> --gpu-memory-utilization 40G       # or bytes
-cesium serve <model> --gpu-memory-utilization 0.9,0.6   # a value a device, in order
+trio serve <model> --gpu-memory-utilization 0.9       # a fraction of the device
+trio serve <model> --gpu-memory-utilization 40G       # or bytes
+trio serve <model> --gpu-memory-utilization 0.9,0.6   # a value a device, in order
 ```
 
 The default is `0.9,0.6`: the first device gives its arena 0.9 of its
@@ -58,7 +58,7 @@ it. `--memory` is the same flag.
 
 What is left outside the arena is for CUDA itself, the captured graphs and
 the kernels' workspaces. If another process holds part of the card, give
-the arena less. If the weights do not fit, cesium says so and stops; see
+the arena less. If the weights do not fit, trio says so and stops; see
 [When it does not work](troubleshooting.md).
 
 A session whose input is whole (a prompt, a chat) takes its pages as it
@@ -77,13 +77,13 @@ refused is told. This section is what decides each.
 refused, `sessions`:
 
 ```bash
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --sessions 32
-cesium serve nvidia/personaplex-7b-v1 --sessions 128
+trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct --sessions 32
+trio serve nvidia/personaplex-7b-v1 --sessions 128
 ```
 
 Unless said, a server takes as many as come. A full-duplex model sets a
 slot aside for every call at startup, so it has a number always: 64
-unless said. [`cesium bench`](#how-many-sessions-the-machine-holds) finds
+unless said. [`trio bench`](#how-many-sessions-the-machine-holds) finds
 the number a machine keeps on time.
 
 The other two reasons, `memory` and `late`, need no flag, and are for
@@ -110,7 +110,7 @@ it is let in only with it:
   context) and goes on learning as it runs, and refuses the call with
   which a round of steps would no longer fit. This is the machine out of
   time, which can be foreseen; a step that stalls cannot. So set
-  `--sessions` to what `cesium bench` measured and leave this as the net
+  `--sessions` to what `trio bench` measured and leave this as the net
   under it.
 
 ### How long a call may hold its slot
@@ -127,15 +127,15 @@ of a language model may hold, as in vLLM.
 
 ## A fine-tune under a name of its own
 
-cesium tells what a checkpoint is from the checkpoint: a file only its
+trio tells what a checkpoint is from the checkpoint: a file only its
 layout has, the `model_type` in its `config.json`, or its name. A
 checkpoint it cannot tell, or tells wrongly, is served as you say:
 
 ```bash
-cesium serve ./my-voice --pipeline orpheus
+trio serve ./my-voice --pipeline orpheus
 ```
 
-`cesium models` lists the pipelines.
+`trio models` lists the pipelines.
 
 ## Where it listens
 
@@ -143,8 +143,8 @@ cesium serve ./my-voice --pipeline orpheus
 server asks for no key and speaks plain HTTP.
 
 ```bash
-cesium serve <model> --api-key "$KEY"                               # or CESIUM_API_KEY in the environment
-cesium serve <model> --ssl-keyfile key.pem --ssl-certfile cert.pem
+trio serve <model> --api-key "$KEY"                               # or TRIO_API_KEY in the environment
+trio serve <model> --ssl-keyfile key.pem --ssl-certfile cert.pem
 ```
 
 With `--api-key`, everything under `/v1` is asked for with it
@@ -161,8 +161,8 @@ The [playground](../get_started/playground.md) listens on a port of its
 own (7860), and carries the server's key for its pages
 (`python playground/app.py --api-key`); a browser gives a page the
 microphone only on `localhost` or over HTTPS, so its page for a
-full-duplex model needs one of the two. `cesium bench --url` reads the
-key from `CESIUM_API_KEY`.
+full-duplex model needs one of the two. `trio bench --url` reads the
+key from `TRIO_API_KEY`.
 
 ## Stopping a server
 
@@ -179,8 +179,8 @@ it has. It shuts its door first, and waits for them:
    (1001); the process ends, with status 0.
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1 --shutdown-timeout 300   # five minutes for calls to finish
-cesium serve Qwen/Qwen2.5-0.5B-Instruct --shutdown-timeout 0   # go at once
+trio serve nvidia/personaplex-7b-v1 --shutdown-timeout 300   # five minutes for calls to finish
+trio serve Qwen/Qwen2.5-0.5B-Instruct --shutdown-timeout 0   # go at once
 ```
 
 It goes as soon as the last session has ended, not when the time is up.
@@ -197,23 +197,23 @@ so that whatever restarts processes restarts it.
 ```bash
 docker run --gpus all -p 8000:8000 \
   -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
-  ghcr.io/justkyriecai/cesium serve Qwen/Qwen2.5-0.5B-Instruct
+  ghcr.io/justkyriecai/trio serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
 The volume keeps downloaded weights between runs. `-e HF_TOKEN` passes
 your token through for gated models. What follows the image name is the
-`cesium` command line.
+`trio` command line.
 
 ## How many sessions the machine holds
 
-`cesium bench` answers it. It starts the server as `cesium serve` would,
+`trio bench` answers it. It starts the server as `trio serve` would,
 drives it over real HTTP with a workload that has a clock, and searches
 for the most sessions that stay on time:
 
 ```bash
-cesium bench llm                                   # the pipeline's usual model
-cesium bench llm Qwen/Qwen2.5-1.5B-Instruct        # or one you name
-cesium bench personaplex --url http://localhost:8000   # a server already running
+trio bench llm                                   # the pipeline's usual model
+trio bench llm Qwen/Qwen2.5-1.5B-Instruct        # or one you name
+trio bench personaplex --url http://localhost:8000   # a server already running
 ```
 
 It prints a line for every number of sessions it tries, and then the
@@ -231,8 +231,8 @@ and, when it started the server itself, where a lone session's first
 position went, the number a replay of the run predicts, and what a batch
 of each stepper costs.
 
-`cesium bench --help` lists the flags and the pipelines it measures.
-`--workload` takes a file, or a name from `cesium/bench/workloads`:
+`trio bench --help` lists the flags and the pipelines it measures.
+`--workload` takes a file, or a name from `trio_engine/bench/workloads`:
 `chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`,
 `call-hour`, `barge-in`. Numbers are single runs unless you ask for
 repeats (`--repeats`); differences under about 10% are noise.

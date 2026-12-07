@@ -1,8 +1,8 @@
 """A video with sound from MiniMax-H3.  Nothing to install: the mp4 is written as it is made, a clip at a time,
 and plays from its first clip on, so a player opened on --out while this runs shows the video arriving.
 
-    pip install 'cesium-engine[h3]'
-    cesium serve MiniMaxAI/MiniMax-H3
+    pip install 'trio-engine[h3]'
+    trio serve MiniMaxAI/MiniMax-H3
     python examples/video.py "A lighthouse at dusk, waves breaking below, a foghorn in the distance." --seconds 5
 """
 

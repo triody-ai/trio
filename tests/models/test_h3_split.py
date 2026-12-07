@@ -5,13 +5,13 @@ import functools
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.pipeline import Pipeline
-from cesium.recipe import START
-from cesium.stepper import Binding
 from support.h3 import MB, PROMPT, Frames, Latents, canvas, denoised, fl2va, tokens
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.pipeline import Pipeline
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")

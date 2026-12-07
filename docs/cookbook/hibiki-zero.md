@@ -4,7 +4,7 @@ Hibiki-Zero is kyutai's simultaneous speech translator. Someone speaks
 French, Spanish, Portuguese or German, and it speaks English while they
 talk, in a voice like theirs, with the English text alongside. It is a
 3B Moshi: a frame of microphone goes in every 80 ms and a frame of
-translation comes back. cesium serves it as a call on `/v1/realtime`.
+translation comes back. trio serves it as a call on `/v1/realtime`.
 Every call's frame is taken on one beat, so the calls of a frame time are
 one batch through Mimi, the model and Mimi again.
 
@@ -15,7 +15,7 @@ one batch through Mimi, the model and Mimi again.
 - **The `duplex` extra.** Mimi, the codec, is kyutai's:
 
     ```bash
-    pip install 'cesium-engine[duplex]'
+    pip install 'trio-engine[duplex]'
     ```
 
 - **The weights.** `kyutai/hibiki-zero-3b-pytorch-bf16` is not gated. Its
@@ -24,7 +24,7 @@ one batch through Mimi, the model and Mimi again.
 ## Serve it
 
 ```bash
-cesium serve kyutai/hibiki-zero-3b-pytorch-bf16
+trio serve kyutai/hibiki-zero-3b-pytorch-bf16
 ```
 
 When the weights are loaded and the kernels warm it says it is ready, as
@@ -37,7 +37,7 @@ refused. A slot for each is set aside at startup. Unless said, it is
 what the card's recipe measured (141 on an H200), else 64:
 
 ```bash
-cesium serve kyutai/hibiki-zero-3b-pytorch-bf16 --sessions 32
+trio serve kyutai/hibiki-zero-3b-pytorch-bf16 --sessions 32
 ```
 
 ## Use it
@@ -82,8 +82,8 @@ saying. When it says its text is over the call ends with
 
 On one H200, calls of French arriving at random (Poisson, a call's
 length log-normal around 45 s, 20 ms of microphone a packet), driven and
-read by cesium's good-call bench (`python -m cesium.bench.caller`, then
-`python -m cesium.bench.goodcall`). Latency is from the packet that
+read by trio's good-call bench (`python -m trio_engine.bench.caller`, then
+`python -m trio_engine.bench.goodcall`). Latency is from the packet that
 completes a frame to the frame of translation it makes, on one machine.
 
 | Calls on the line (average) | 1 | 64 | 96 | 128 |
@@ -96,7 +96,7 @@ card carries 101 calls on average with 99 % of them good and their p99
 within 103 ms. Past that the door refuses the calls it could not keep
 on time, and those it lets in stay on time. At the most, 141 calls were on
 the line at once; the H200 recipe
-(`cesium/cookbook/hibiki-zero/h200.toml`) sets 141 slots.
+(`trio_engine/cookbook/hibiki-zero/h200.toml`) sets 141 slots.
 
 kyutai's own server (`hibiki-zero serve`, bf16, the same card and the
 same twelve calls one at a time) answers a call alone in 28 ms. It
@@ -110,7 +110,7 @@ serves one call at a time: a second waits for the first to hang up.
 - The first two frames of a call are silence: the model says its first
   codebook two frames before the rest, and the frame those make whole is
   the first it says.
-- cesium feeds a call's first frame to the model as the first step, as
+- trio feeds a call's first frame to the model as the first step, as
   `LMGen` does when stepped from the start. kyutai's server drops the
   first 80 ms of the microphone, and its batch script plays the model
   two frames of silence first. The three see the same speech a frame

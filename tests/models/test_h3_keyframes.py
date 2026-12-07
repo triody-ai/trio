@@ -3,11 +3,11 @@
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.pipeline import Pipeline
-from cesium.recipe import START
 from support.h3 import IMAGE, LAYER, MB, canvas, fl2va, keyframe_pair
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.pipeline import Pipeline
+from trio_engine.recipe import START
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")

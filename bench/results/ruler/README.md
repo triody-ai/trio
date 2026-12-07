@@ -1,7 +1,7 @@
 # What the ruler read
 
-`cesium bench <pipeline>` on Modal (`modal run scripts/modal_gpu.py --bench <pipeline>`), one L4, the server as
-`cesium serve` starts it. Each file is one run as `--out` writes it: the records, every reading, the workload's
+`trio bench <pipeline>` on Modal (`modal run scripts/modal_gpu.py --bench <pipeline>`), one L4, the server as
+`trio serve` starts it. Each file is one run as `--out` writes it: the records, every reading, the workload's
 hash, the commit. [plan/BENCH.md](../../../plan/BENCH.md) defines the readings. Single runs.
 
 | pipeline | model | workload | sessions on time (tight / target / loose) | replay predicts |
@@ -24,7 +24,7 @@ token); the audio, once it starts, comes at RTF 0.67.
 
 Two things were measured on the same card on the same day, and they do not agree. Both are true.
 
-| calls | the engine, in process: p50 / p99 / max, late frames | through `cesium serve`, run 1: p50 / p99 / max | run 2: p50 / p99 / max | calls on time (80 ms), run 1 / run 2 |
+| calls | the engine, in process: p50 / p99 / max, late frames | through `trio serve`, run 1: p50 / p99 / max | run 2: p50 / p99 / max | calls on time (80 ms), run 1 / run 2 |
 |---|---|---|---|---|
 | 1 | | 25 / 26 / 26 ms | 27 / 31 / 34 ms | 1 / 1 |
 | 32 | 27 / 29 / 44 ms, 0 of 12 000 | 59 / 64 / 67 ms | 67 / 75 / 87 ms | 32 / 29 |
@@ -38,7 +38,7 @@ The engine on a thread, the microphones appended by the script on one clock, lat
 its audio. 128 calls, no frame late, 48 ms in the median: the number reproduces.
 
 **Through the server** (`modal run scripts/modal_personaplex.py::bench`, the two `personaplex-call-*` files):
-`cesium serve --pipeline personaplex --sessions 128` in one process, the ruler in another, every call a
+`trio serve --pipeline personaplex --sessions 128` in one process, the ruler in another, every call a
 WebSocket on /v1/realtime, the reference's test clip a frame every 80 ms for 30 s, the clock started 15 s after
 the line opens. Lateness is against the clock: a frame's audio is due when its microphone frame was. What a
 user of the server gets is this column, and it holds **about 32 calls**, not 128. Above 32 the two runs differ
@@ -59,12 +59,12 @@ pessimistic, which does not move 128 calls under 80 ms. And before any of this c
 
 Against others, as [the 0.8.0 notes](../personaplex/README.md) have it and not measured again here: a
 community PR for vLLM-Omni reports 8 sessions at a p99 near 150 ms on one H100; NVIDIA's own server, 4. Against
-those, 32 calls at a p99 of 64 to 75 ms through cesium's server is still four times the calls at half the tail;
+those, 32 calls at a p99 of 64 to 75 ms through trio's server is still four times the calls at half the tail;
 the 16x belongs to the engine, not yet to the server.
 
 ### After the server was looked at (same day, same card)
 
-The journal was read on the server while the ruler called it (`CESIUM_JOURNAL=1`, `GET /journal`: per stepper
+The journal was read on the server while the ruler called it (`TRIO_JOURNAL=1`, `GET /journal`: per stepper
 the batches, their rows and their time; and how long each frame took from being given to its answer being
 made). It named three things, and two were fixed:
 
@@ -155,7 +155,7 @@ process, it does not do through the server yet: a few frame times in a call stil
 [The 0.8.0 notes](../personaplex/README.md) say vLLM-Omni runs PersonaPlex turn by turn. That is out of date:
 0.32.0 serves it full duplex on `/v1/realtime?duplex=1`
 ([its realtime duplex API](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/realtime_duplex_api/)).
-`modal run scripts/modal_cesium_compare.py::personaplex --repeats 3`: one H100, its own deploy file
+`modal run scripts/modal_trio_compare.py::personaplex --repeats 3`: one H100, its own deploy file
 (`personaplex.yaml`) with room for 24 calls made as the file's notes say to make it (`max_sessions` and both
 stages' `max_num_seqs` raised together, stage 0 at 0.75 of the card; a call holds 1.5 GiB of KV there, so 24 is
 about what 80 GB takes), its own client (`vllm_omni.clients.duplex.DuplexClient`), and the ruler's workload:
@@ -163,11 +163,11 @@ the same clip a frame every 80 ms for 30 s, the same persona, the same readings.
 
 **A correction.** The first reading of this run, in this file for a few hours, said vLLM-Omni kept no call
 within 80 ms, one call alone included. That was wrong by a frame. vLLM-Omni numbers its audio one frame
-behind cesium: its frame t is acoustic frame t, put together from step t and step t + 1 (its
+behind trio: its frame t is acoustic frame t, put together from step t and step t + 1 (its
 `stage_input_processors/personaplex.py` says so and drops the last frame, which is why 375 frames in give 374
-out), where cesium's frame t is what step t made whole, acoustic frame t - 1, as the reference numbers it. Both
+out), where trio's frame t is what step t made whole, acoustic frame t - 1, as the reference numbers it. Both
 hand a listener the same sound after the same step, so vLLM-Omni's position p is due a frame later than
-cesium's, and its numbers below are read that way (`scripts/modal_cesium_compare.py::calls` has the clock).
+trio's, and its numbers below are read that way (`scripts/modal_trio_compare.py::calls` has the clock).
 
 Three runs a level, each number the range over them (`personaplex-call-vllm-omni-*-24-x3.json`; that file was
 written before the correction and its lateness is 80 ms high, its "late at 160 ms" is late at 80):
@@ -179,19 +179,19 @@ written before the correction and its lateness is 80 ms high, its "late at 160 m
 | 16 | 69 to 71 / 111 to 117 / 125 to 152 ms | 14 to 18% | 0 | 16 |
 | 24 | 116 to 122 / 148 to 218 / 218 to 281 ms | 88 to 91% | 0 | 0 |
 
-And cesium through its server, the same three runs a level (`personaplex-call-*-x3.json`):
+And trio through its server, the same three runs a level (`personaplex-call-*-x3.json`):
 
-| calls | cesium: lateness p50 / p99 / max | frames later than 80 ms | calls with every frame within 80 ms | within 160 ms |
+| calls | trio: lateness p50 / p99 / max | frames later than 80 ms | calls with every frame within 80 ms | within 160 ms |
 |---|---|---|---|---|
 | 32 | 32 / 36 to 37 / 38 to 74 ms | 0, 0, 0 of 12 000 | 32, 32, 32 | 32 |
 | 64 | 40 to 42 / 47 to 62 / 50 to 98 ms | 64, 0, 28 of 24 000 | 0, 64, 36 | 64 |
 | 96 | 49 to 51 / 56 to 69 / 124 to 125 ms | 96 to 288 of 36 000 | 0 | 96 |
 | 128 | 60 to 65 / 94 to 123 / 121 to 150 ms | 800 to 986 of 48 000 (2%) | 0 | 128 |
 
-So on one H100, calls that share a frame clock: **within 80 ms cesium holds 32 calls in every run and 64 in one
+So on one H100, calls that share a frame clock: **within 80 ms trio holds 32 calls in every run and 64 in one
 of three (the other two miss by one frame time in 375); vLLM-Omni holds 8, in two runs of three. Within 160 ms
-cesium holds 128 and vLLM-Omni 16.** One call alone costs the two about the same, 25 and 29 ms. The difference
-is what a call added costs: 0.3 ms on cesium, 4 on vLLM-Omni.
+trio holds 128 and vLLM-Omni 16.** One call alone costs the two about the same, 25 and 29 ms. The difference
+is what a call added costs: 0.3 ms on trio, 4 on vLLM-Omni.
 
 The late frames are not where they were guessed to be. They are not a call's first frames: they come in runs
 of one to four frame times anywhere in the call, every call late together, which is a step that took twice
@@ -206,7 +206,7 @@ Everything above opens its calls at one instant, so every call's frame is due at
 time is one batch: the case the scheduler likes best. `call-spread` opens each call 13.7 ms after the one
 before, so the frames are spread over the frame time, as real callers' are. Two runs a level.
 
-| calls | cesium: lateness p50 / p99 / max | calls wholly within 80 ms / 160 ms | vLLM-Omni: p50 / p99 / max | wholly within 80 ms / 160 ms |
+| calls | trio: lateness p50 / p99 / max | calls wholly within 80 ms / 160 ms | vLLM-Omni: p50 / p99 / max | wholly within 80 ms / 160 ms |
 |---|---|---|---|---|
 | 8 | | | 68 to 69 / 85 / 129 to 144 ms | 0 / 8 |
 | 16 | | | 80 to 81 / 101 to 102 / 129 to 152 ms | 0 / 16 |
@@ -214,9 +214,9 @@ before, so the frames are spread over the frame time, as real callers' are. Two 
 | 64 | 91 / 106 to 108 / 114 to 143 ms | 0 / 64 | | |
 | 128 | 145 to 151 / 187 to 234 / 214 to 300 ms | 0 / 0 | | |
 
-Out of step, cesium holds about 32 calls within 80 ms and 64 within 160; vLLM-Omni none wholly within 80 at 8
+Out of step, trio holds about 32 calls within 80 ms and 64 within 160; vLLM-Omni none wholly within 80 at 8
 calls (95% of its frames are) and 16 within 160. At 24 calls out of step (`-24x2`, two runs) it does not keep
-up with the clock at all: it returns 7 200 to 7 400 of 9 000 frames and ends 12 to 13 s behind. cesium's own loss to callers out of
+up with the clock at all: it returns 7 200 to 7 400 of 9 000 frames and ends 12 to 13 s behind. trio's own loss to callers out of
 step is large: 64 calls go from a median of 41 ms to 91. The journal shows why: three batches of 21 rows a
 frame time where two of 32 would do, each paying the model's fixed step, overlapping on the card. The
 scheduler lets a batch go when its earliest deadline says, and with fixed-cost steps under load that is too
@@ -308,8 +308,8 @@ off too, two runs):
 | 8 | 68 to 74 / 88 to 89 / 98 to 105 ms | 13 to 22% | 1 and 0 / 8 |
 | 16 | 91 to 94 / 108 to 110 / 122 to 135 ms | 90% | 0 / 16 |
 
-**Callers out of step, one H100: within 80 ms cesium holds 32 calls whole and vLLM-Omni none of 8; within 160 ms
-cesium holds 96 (128 sending 40 ms at a time) and vLLM-Omni 16.**
+**Callers out of step, one H100: within 80 ms trio holds 32 calls whole and vLLM-Omni none of 8; within 160 ms
+trio holds 96 (128 sending 40 ms at a time) and vLLM-Omni 16.**
 
 ### What the numbers were waiting for: evidence
 
@@ -345,7 +345,7 @@ that began first hang up beside the ones still talking.
 
 ### Calls as long as calls are
 
-Every number above is a call of 30 s, and that flatters cesium. Its KV grows with a call until 2 048 frames,
+Every number above is a call of 30 s, and that flatters trio. Its KV grows with a call until 2 048 frames,
 2.7 minutes, and a 30 s call holds a third of what a long one does: 128 of them fit an H100, about 50 long
 ones do. vLLM-Omni sets a call's whole window aside when it opens, 24 calls on the card however short. So
 the comparison that matters was run at a length past both: 200 s, callers at moments of their own, 20 ms a
@@ -354,7 +354,7 @@ message, nothing asked of the client (`personaplex-call-spread-*-long-48.json`,
 
 | | calls | lateness p50 / p99 / max | frames later than 80 ms | later than 160 ms |
 |---|---|---|---|---|
-| cesium | 48 | 56 / 75 / 81 ms | **4 of 120 001** | 0 |
+| trio | 48 | 56 / 75 / 81 ms | **4 of 120 001** | 0 |
 | vLLM-Omni | 16 | 105 / 209 / 294 ms | 95% | 2% |
 
 vLLM-Omni at fewer calls, 200 s each, the same callers (`personaplex-call-spread-vllm-omni-NVIDIA-H200-24-long-4-8.json`,
@@ -368,12 +368,12 @@ more memory bandwidth, so these two rows flatter vLLM-Omni. The scripts now pin 
 | 16 (H100, above) | 105 / 209 / 294 ms | 95% | 2% | 0.8 / 15.7 |
 
 Goodput is on-time audio a second, each engine at its best level: calls times the share of frames on time.
-For calls of 200 s, **cesium 48 at 80 ms against vLLM-Omni's 7.9, six times, and 48 against 15.7 at 160 ms,
+For calls of 200 s, **trio 48 at 80 ms against vLLM-Omni's 7.9, six times, and 48 against 15.7 at 160 ms,
 three times.** By whole calls under 1% late, 48 against 4. vLLM-Omni's peak at 80 ms lies somewhere between
 8 and 16 calls, which were not run, so six times is what was measured and not a bound; and it was measured
 on the faster card.
 
-cesium's lateness climbs as the window fills, a median of 49 ms over a call's first 40 s and 62 over its last,
+trio's lateness climbs as the window fills, a median of 49 ms over a call's first 40 s and 62 over its last,
 and stops there. **Forty-eight calls of three minutes, every frame but four inside one frame time; vLLM-Omni
 with a third as many calls has one frame in twenty inside it.** How many calls vLLM-Omni holds within 80 ms
 at this length was not found; at 30 s it was 8 in step and none wholly out of step.
@@ -404,17 +404,17 @@ the same and were not run again.
 What is left at 96 and 128 is the engine's: its own given-to-made reached 118 ms once at 96 calls, a frame
 time or two in a call where a step takes twice its time. That one is real and still not understood.
 
-## Qwen3-Omni-30B, cesium and vLLM-Omni, two H100s (2026-11-10)
+## Qwen3-Omni-30B, trio and vLLM-Omni, two H100s (2026-11-10)
 
-`modal run scripts/modal_cesium_compare.py --gpu 'H100!:2' --engines cesium,vllm-omni-official --no-theirs`,
+`modal run scripts/modal_trio_compare.py --gpu 'H100!:2' --engines trio,vllm-omni-official --no-theirs`,
 `qwen3-omni-compare-HBM3x2-ruler.json`. Both servers on the same two cards with the same split (the thinker on
-cuda:0, the talker and code2wav on cuda:1): `cesium serve --pipeline qwen3-omni --device cuda:0,cuda:1`, and
+cuda:0, the talker and code2wav on cuda:1): `trio serve --pipeline qwen3-omni --device cuda:0,cuda:1`, and
 vLLM-Omni 0.32.0 as its recipe serves it (`vllm serve --omni`, its default deploy `qwen3_omni_moe.yaml`).
-One client for both, the ruler (`cesium.bench.client`, the `spoken-chat` workload): two prompts (a two-sentence
+One client for both, the ruler (`trio_engine.bench.client`, the `spoken-chat` workload): two prompts (a two-sentence
 answer, a short story), N sessions opened at once, greedy, Ethan's voice, wav chunks. The clock: the first
 word within 1 s and 20 a second after; audio from 2 s and never dry after (100 ms of tolerance).
 
-| sessions at once | on time, cesium | on time, vLLM-Omni | first audio p50, cesium / vLLM-Omni | RTF p50, cesium / vLLM-Omni | first word p50, cesium / vLLM-Omni |
+| sessions at once | on time, trio | on time, vLLM-Omni | first audio p50, trio / vLLM-Omni | RTF p50, trio / vLLM-Omni | first word p50, trio / vLLM-Omni |
 |---|---|---|---|---|---|
 | 2 | 2 | 2 | **0.08** / 0.17 s | 0.13 / **0.12** | 0.06 / 0.06 s |
 | 8 | 8 | 8 | **0.11** / 1.56 s | **0.17** / 0.21 | **0.09** / 0.59 s |
@@ -422,11 +422,11 @@ word within 1 s and 20 a second after; audio from 2 s and never dry after (100 m
 | 32 | **32** | 0 | **0.30** / 1.95 s | **0.32** / 0.39 | **0.19** / 0.88 s |
 | 64 | **64** | 0 | **0.38** / 1.80 s | **0.44** / 0.59 | **0.31** / 0.92 s |
 
-On this clock cesium keeps every session on time up to 64 here; vLLM-Omni keeps 16 and at 32 none: its audio
+On this clock trio keeps every session on time up to 64 here; vLLM-Omni keeps 16 and at 32 none: its audio
 starts in time and then runs dry (a listener 0.8 s behind at 32, 2.7 s at 64).
 
-cesium's own edge, from a second run of cesium alone (`qwen3-omni-compare-HBM3x2-ruler-ceiling.json`, the same
-command with `--engines cesium --levels 48,64,96`):
+trio's own edge, from a second run of trio alone (`qwen3-omni-compare-HBM3x2-ruler-ceiling.json`, the same
+command with `--engines trio --levels 48,64,96`):
 
 | sessions at once | on time (tight / target / loose) | first audio p50 | RTF p50 / max | first word p50 |
 |---|---|---|---|---|
@@ -434,7 +434,7 @@ command with `--engines cesium --levels 48,64,96`):
 | 128 | 44 / 44 / 47 | 0.60 s | 0.88 / 1.03 | 0.38 s |
 | 192 | 0 / 0 / 0 | 0.63 s | 1.27 / 1.48 | 0.46 s |
 
-The 96 did not hold when run again (`-ruler-ceiling-again`, cesium alone, 96 sessions twice and 128 once):
+The 96 did not hold when run again (`-ruler-ceiling-again`, trio alone, 96 sessions twice and 128 once):
 
 | sessions at once | on time, target | RTF p50 / max |
 |---|---|---|
@@ -444,27 +444,27 @@ The 96 did not hold when run again (`-ruler-ceiling-again`, cesium alone, 96 ses
 
 Three runs at 96 sessions gave 96, 48 and 62 on time; at 128, 44 and 0.
 
-Both engines again at the levels that decide it (`-ruler-again`: cesium at 64 twice; vLLM-Omni at 16, 32, 16, 32
+Both engines again at the levels that decide it (`-ruler-again`: trio at 64 twice; vLLM-Omni at 16, 32, 16, 32
 in that order on one server):
 
 | engine | sessions | on time | first audio p50 | RTF p50 |
 |---|---|---|---|---|
-| cesium | 64 | 64 | 0.31 s | 0.39 |
-| cesium | 64 | 64 | 0.22 s | 0.40 |
+| trio | 64 | 64 | 0.31 s | 0.39 |
+| trio | 64 | 64 | 0.22 s | 0.40 |
 | vLLM-Omni | 16 | 16 | 1.80 s | 0.28 |
 | vLLM-Omni | 32 | 0 | 2.71 s | 0.40 |
 | vLLM-Omni | 16 | 16 | 0.54 s | 0.20 |
 | vLLM-Omni | 32 | **32** | 0.76 s | 0.35 |
 
-**cesium held 64 sessions in three runs of three. vLLM-Omni held 16 in three of three, and 32 in one of
+**trio held 64 sessions in three runs of three. vLLM-Omni held 16 in three of three, and 32 in one of
 three**: the one that came last on its server, where its first audio was 0.5 to 0.8 s and not 1.8 to 2.7. Its
 server is slower over its first rounds than after them, and the first comparison above ran each of its
 levels once, soon after it came up, with one short request to warm it. So "64 against 16" is what was
-measured cold; warm, vLLM-Omni holds at least 32, and what it holds above that was not run. cesium's own edge
+measured cold; warm, vLLM-Omni holds at least 32, and what it holds above that was not run. trio's own edge
 is between 64 and 96. The honest reading is a factor of two to four, not yet pinned down.
 
 The reading carries each session's worst lateness, so the same run answers for other clocks. Asked for audio
-within 1 s instead of 2, cesium still keeps all 64; vLLM-Omni keeps 2 and no more, since from 8 sessions on its
+within 1 s instead of 2, trio still keeps all 64; vLLM-Omni keeps 2 and no more, since from 8 sessions on its
 first audio is at 1.6 s. Where they are level is one answer alone: the same first word, and vLLM-Omni's RTF a
 hair better.
 

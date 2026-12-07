@@ -25,7 +25,7 @@ use crate::stream::{Clock, Element, Payload};
 /// context, predicted seconds and jitter.
 type Foresight = (f64, Vec<(usize, u64, u64, u64, f64, f64)>);
 
-/// Knobs, from any object that says what `cesium.recipe.Knobs` says, by the same names; each is read here by
+/// Knobs, from any object that says what `trio_engine.recipe.Knobs` says, by the same names; each is read here by
 /// its name and nowhere else.  `release` is "hold", "greedy", "fifo" or "window" (with `window_ms`); `guard_ms`
 /// None is the measured guard; `sessions` None is as many as memory and time allow.
 fn knobs_of(knobs: &Bound<'_, PyAny>) -> Result<crate::sched::Knobs, String> {
@@ -266,7 +266,7 @@ fn by_index<T>(
 }
 
 /// One step of a batch.  Only the fields of its `kind` are set.
-#[pyclass(frozen, get_all, module = "cesium._core")]
+#[pyclass(frozen, get_all, module = "trio_engine._core")]
 pub(crate) struct Step {
     pub session: u64,
     pub node: usize,
@@ -305,7 +305,7 @@ pub(crate) struct Step {
     pub cond: Option<Py<PyAny>>,
 }
 
-#[pyclass(frozen, get_all, module = "cesium._core")]
+#[pyclass(frozen, get_all, module = "trio_engine._core")]
 pub(crate) struct Batch {
     pub id: u64,
     pub stepper: usize,
@@ -424,10 +424,10 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
     Py::new(py, step)
 }
 
-#[pyclass(module = "cesium._core")]
+#[pyclass(module = "trio_engine._core")]
 pub(crate) struct PyScheduler {
     inner: Scheduler,
-    /// The events' types (cesium.events): tuples whose places have names.
+    /// The events' types (trio_engine.events): tuples whose places have names.
     output: Py<PyAny>,
     paused: Py<PyAny>,
     finished: Py<PyAny>,
@@ -449,7 +449,7 @@ impl PyScheduler {
 impl PyScheduler {
     #[new]
     fn new(py: Python<'_>, arena_bytes: usize, chunk_bytes: usize) -> PyResult<PyScheduler> {
-        let events = py.import("cesium.events")?;
+        let events = py.import("trio_engine.events")?;
         Ok(PyScheduler {
             inner: Scheduler::new(Arena::new(arena_bytes, chunk_bytes)),
             output: events.getattr("Output")?.unbind(),
@@ -505,12 +505,12 @@ impl PyScheduler {
         self.inner.arena.free_all(class, &pages)
     }
 
-    /// Register a stepper by its manifest: any object that says what `cesium.stepper.Manifest` says, by the
+    /// Register a stepper by its manifest: any object that says what `trio_engine.stepper.Manifest` says, by the
     /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
     /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
     /// nowhere else on the way from the stepper: a new one is a field of the manifest, a field of the
     /// scheduler's `Manifest`, and a name in the list below.  `knobs`: how this deployment runs the stepper,
-    /// any object that says what `cesium.recipe.Knobs` says (`knobs_of`).
+    /// any object that says what `trio_engine.recipe.Knobs` says (`knobs_of`).
     #[pyo3(signature = (manifest, knobs, kv_class=None, state_class=None, emit_class=None, worker=0))]
     fn register(
         &mut self,
@@ -736,7 +736,7 @@ impl PyScheduler {
             .map_err(PyValueError::new_err)
     }
 
-    /// The knobs stepper `stepper` is run by, by the names `cesium.recipe.Knobs` has.
+    /// The knobs stepper `stepper` is run by, by the names `trio_engine.recipe.Knobs` has.
     fn knobs<'py>(&self, py: Python<'py>, stepper: usize) -> PyResult<Bound<'py, PyDict>> {
         use crate::sched::Release;
         if stepper >= self.inner.steppers().count() {

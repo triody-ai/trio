@@ -1,4 +1,4 @@
-"""What every server has, whatever it serves (cesium/front.py), over an engine whose steppers do no math."""
+"""What every server has, whatever it serves (trio_engine/front.py), over an engine whose steppers do no math."""
 
 import asyncio
 import re
@@ -21,10 +21,10 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from cesium import front, pipeline
-from cesium.engine import Clock, Engine, Refused
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine import front, pipeline
+from trio_engine.engine import Clock, Engine, Refused
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 #: Seconds a thread is waited for before it is taken never to end: so that a hang fails, and says nothing else.
@@ -71,7 +71,7 @@ def samples(text: str) -> dict[str, float]:
     """What a scrape said: every sample by its name and labels, as written."""
     lines = text.splitlines()
     said = [line for line in lines if not line.startswith("#")]
-    assert all(re.fullmatch(r'cesium:[a-z_]+(\{[a-z]+="[^"]*"(,[a-z]+="[^"]*")*\})? \S+', line) for line in said), text
+    assert all(re.fullmatch(r'trio:[a-z_]+(\{[a-z]+="[^"]*"(,[a-z]+="[^"]*")*\})? \S+', line) for line in said), text
     # Every metric says what it is and what kind, once, before its samples.
     names = {line.split("{")[0].split(" ")[0] for line in said}
     kinds = dict(line.split()[2:4] for line in lines if line.startswith("# TYPE"))
@@ -101,36 +101,36 @@ def test_metrics_say_what_the_engine_has_seen():
     scrape = client.get("/metrics")
     assert scrape.headers["content-type"].startswith("text/plain; version=0.0.4")
     m = samples(scrape.text)
-    assert (m["cesium:sessions"], m["cesium:sessions_free"], m["cesium:sessions_opened_total"]) == (0, 2, 2)
-    assert m['cesium:sessions_refused_total{reason="sessions"}'] == 1
-    assert m['cesium:sessions_refused_total{reason="late"}'] == 0  # every reason is there from the start, at 0
-    assert m['cesium:sessions_closed_total{how="finished"}'] == 2
+    assert (m["trio:sessions"], m["trio:sessions_free"], m["trio:sessions_opened_total"]) == (0, 2, 2)
+    assert m['trio:sessions_refused_total{reason="sessions"}'] == 1
+    assert m['trio:sessions_refused_total{reason="late"}'] == 0  # every reason is there from the start, at 0
+    assert m['trio:sessions_closed_total{how="finished"}'] == 2
     # The one number: of six tokens handed over, three came after their time.
-    assert m['cesium:positions_total{stream="count.text"}'] == 6
-    assert m['cesium:positions_late_total{stream="count.text"}'] == 3
+    assert m['trio:positions_total{stream="count.text"}'] == 6
+    assert m['trio:positions_late_total{stream="count.text"}'] == 3
     # On time is 0, the first bucket; ten seconds late is under no bound but the last, which has none; a bucket
     # holds all under it.
-    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.0"}'] == 3
-    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="2.56"}'] == 3
+    assert m['trio:lateness_seconds_bucket{stream="count.text",le="0.0"}'] == 3
+    assert m['trio:lateness_seconds_bucket{stream="count.text",le="2.56"}'] == 3
     assert (
-        m['cesium:lateness_seconds_bucket{stream="count.text",le="+Inf"}']
-        == m['cesium:lateness_seconds_count{stream="count.text"}']
+        m['trio:lateness_seconds_bucket{stream="count.text",le="+Inf"}']
+        == m['trio:lateness_seconds_count{stream="count.text"}']
         == 6
     )
-    assert m['cesium:first_position_seconds_count{stream="count.text"}'] == 2
+    assert m['trio:first_position_seconds_count{stream="count.text"}'] == 2
     # Three batches of the two answers' rows.
-    assert m['cesium:step_seconds_count{stepper="count"}'] == m['cesium:batch_size_count{stepper="count"}'] == 3
-    assert m['cesium:batch_size_sum{stepper="count"}'] == 6
-    assert m['cesium:arena_bytes{device="cpu"}'] == 8 * MB >= m['cesium:arena_used_bytes{device="cpu"}'] >= 0
-    assert m["cesium:preemptions_total"] == 0
+    assert m['trio:step_seconds_count{stepper="count"}'] == m['trio:batch_size_count{stepper="count"}'] == 3
+    assert m['trio:batch_size_sum{stepper="count"}'] == 6
+    assert m['trio:arena_bytes{device="cpu"}'] == 8 * MB >= m['trio:arena_used_bytes{device="cpu"}'] >= 0
+    assert m["trio:preemptions_total"] == 0
     # A session ended from outside is counted over by the word it was ended with.
     engine.abort(ask(), "idle")
-    assert samples(client.get("/metrics").text)['cesium:sessions_closed_total{how="idle"}'] == 1
+    assert samples(client.get("/metrics").text)['trio:sessions_closed_total{how="idle"}'] == 1
 
 
 def test_a_server_with_no_bound_exports_no_room():
     _, client = served(Counter())
-    assert "cesium:sessions_free" not in samples(client.get("/metrics").text)
+    assert "trio:sessions_free" not in samples(client.get("/metrics").text)
 
 
 def test_ready_is_the_door_seen_from_outside():
@@ -301,7 +301,7 @@ def test_a_server_whose_engine_broke_ends_with_a_status_that_says_so():
     assert not loop.is_alive() and engine.broken
     with pytest.raises(SystemExit) as status:
         front.serve(front.app(engine, []), engine, "127.0.0.1", 0)
-    assert status.value.code == f"cesium: {engine.broken}"  # a message is status 1: restarted by whoever restarts
+    assert status.value.code == f"trio: {engine.broken}"  # a message is status 1: restarted by whoever restarts
 
 
 def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
@@ -467,4 +467,4 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
         knock(engine)
         serving.join(HANG)
         stop.set()
-    assert engine.broken and ended == [f"cesium: {engine.broken}"]
+    assert engine.broken and ended == [f"trio: {engine.broken}"]

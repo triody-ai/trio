@@ -7,11 +7,6 @@ import pytest
 import torch
 from PIL import Image
 
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.models import minicpm_o as mo
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
 from support.minicpm_o import (
     CHUNK_EOS,
     HEARD,
@@ -29,6 +24,11 @@ from support.minicpm_o import (
     Reference,
     make,
 )
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models import minicpm_o as mo
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 

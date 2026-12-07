@@ -1,6 +1,6 @@
 # Text models
 
-A language model alone: chat and completions over OpenAI's API. cesium
+A language model alone: chat and completions over OpenAI's API. trio
 serves Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3, Qwen3-MoE, and Qwen3.5 and
 Qwen3.8 (hybrid linear attention). Each is token-exact against
 transformers on a tiny model built in the tests. Decode runs from CUDA
@@ -10,22 +10,22 @@ pages.
 ## What you need
 
 - **Anything.** A GPU for a real model; a CPU or Apple silicon is enough
-  for a small one, and cesium falls back to them when there is no CUDA.
+  for a small one, and trio falls back to them when there is no CUDA.
   What was measured: Qwen2.5-0.5B on an L4, Qwen2.5-1.5B on an A40,
   Qwen3.8-27B on an A100 80 GB.
-- Nothing beyond `pip install cesium-engine`.
+- Nothing beyond `pip install trio-engine`.
 
 ## Serve it
 
 ```bash
-cesium serve Qwen/Qwen2.5-0.5B-Instruct
+trio serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
 Any checkpoint whose `config.json` names one of the architectures above is
 served this way, from Hugging Face or from a directory:
 
 ```bash
-cesium serve ./my-finetune
+trio serve ./my-finetune
 ```
 
 ## Use it
@@ -51,7 +51,7 @@ python examples/chat.py "In two sentences, what is a page table?" --url http://l
 Once, from the command line, without a server:
 
 ```bash
-cesium generate Qwen/Qwen2.5-0.5B-Instruct --chat --prompt "Hello!"
+trio generate Qwen/Qwen2.5-0.5B-Instruct --chat --prompt "Hello!"
 ```
 
 ## Request parameters
@@ -69,7 +69,7 @@ One L4, Qwen2.5-0.5B-Instruct, the `chat` workload (first token within
 1 s, then 20 tokens a second): **186 sessions on time**. At 186, time to
 first token is 729 ms (777 ms p99), 55 ms a token, 3074 tokens a second.
 One session alone has its first token in 13 ms
-([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
 
 One A40, Qwen2.5-1.5B: within 5 to 8% of vLLM 0.32's throughput at 1 to
 64 streams.
@@ -77,9 +77,9 @@ One A40, Qwen2.5-1.5B: within 5 to 8% of vLLM 0.32's throughput at 1 to
 To measure your own machine and model:
 
 ```bash
-cesium bench llm --url http://localhost:8000   # a server already running, any engine's
-cesium bench llm                               # a server of its own, of Qwen/Qwen2.5-0.5B-Instruct
-cesium bench llm Qwen/Qwen2.5-1.5B-Instruct    # or of a model of your choosing
+trio bench llm --url http://localhost:8000   # a server already running, any engine's
+trio bench llm                               # a server of its own, of Qwen/Qwen2.5-0.5B-Instruct
+trio bench llm Qwen/Qwen2.5-1.5B-Instruct    # or of a model of your choosing
 ```
 
 The [quickstart](../get_started/quickstart.md#3-measure-it) says what it

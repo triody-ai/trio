@@ -1,6 +1,6 @@
 """MiniCPM-o's voice against the vendor's token2wav, on the checkpoint's own weights and a recorded run of the
 vendor's (`scripts/minicpm_o_voice.py` writes one, on a card), when both are at hand:
-CESIUM_MINICPM_O=/path/to/the/snapshot and CESIUM_MINICPM_O_VOICE=/path/to/voice.pt.
+TRIO_MINICPM_O=/path/to/the/snapshot and TRIO_MINICPM_O_VOICE=/path/to/voice.pt.
 
 The recording is of a voice and of a turn in it, a call of the vendor's `stream` a chunk: what the flow was given
 and made, what the vocoder was given and drew and made, and the waveform handed over.  It is made with the
@@ -17,14 +17,14 @@ import numpy as np
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import minicpm_o as mo
-from cesium.models.minicpm_o.hift import RATE, HiFT, Tail
-from cesium.recipe import START
+from trio_engine.engine import Engine
+from trio_engine.models import minicpm_o as mo
+from trio_engine.models.minicpm_o.hift import RATE, HiFT, Tail
+from trio_engine.recipe import START
 
-MODEL, VOICE = os.environ.get("CESIUM_MINICPM_O"), os.environ.get("CESIUM_MINICPM_O_VOICE")
+MODEL, VOICE = os.environ.get("TRIO_MINICPM_O"), os.environ.get("TRIO_MINICPM_O_VOICE")
 recorded = pytest.mark.skipif(
-    not (MODEL and VOICE), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no checkpoint and no recording"
+    not (MODEL and VOICE), reason="TRIO_MINICPM_O and TRIO_MINICPM_O_VOICE name no checkpoint and no recording"
 )
 GB = 1 << 30
 

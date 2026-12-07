@@ -1,6 +1,6 @@
-"""Chat with a model cesium serves, with OpenAI's client: the answer is printed as it is written.
+"""Chat with a model trio serves, with OpenAI's client: the answer is printed as it is written.
 
-cesium serve Qwen/Qwen2.5-0.5B-Instruct
+trio serve Qwen/Qwen2.5-0.5B-Instruct
 pip install openai
 python examples/chat.py "Why is the sky blue?"
 """

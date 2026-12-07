@@ -3,18 +3,18 @@
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models.llama import Llama
-from cesium.recipe import START
 from support.llama import hf_generate, make
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.models.llama import Llama
+from trio_engine.recipe import START
 
 transformers = pytest.importorskip("transformers")
 
 MB = 1 << 20
 
 
-def cesium_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
+def trio_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
     engine = Engine(START, "cpu", memory=32 * MB)
     engine.add(
         Llama(
@@ -65,12 +65,12 @@ def test_a_session_that_names_a_seed_draws_what_any_session_of_that_seed_draws(t
 def test_matches_transformers(kind, tmp_path):
     model = make(kind, tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    assert cesium_generate(tmp_path, [prompt], 8) == [hf_generate(model, prompt, 8)]
+    assert trio_generate(tmp_path, [prompt], 8) == [hf_generate(model, prompt, 8)]
 
 
 def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     model = make("llama", tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95]]
     expected = [hf_generate(model, p, 6) for p in prompts]
-    assert cesium_generate(tmp_path, prompts, 6) == expected
-    assert cesium_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
+    assert trio_generate(tmp_path, prompts, 6) == expected
+    assert trio_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected

@@ -18,9 +18,9 @@ def pytest_collection_modifyitems(config, items):
 def calls(tmp_path_factory):
     """A server that holds two calls, and a client of it."""
     pytest.importorskip("moshi")  # asked for here and not above: a machine without it skips the calls, not the suite
-    from cesium.models import moshi as pp
     from support.calls import Heard, Said, server_of
     from support.moshi import CARD, checkpoint, tiny_lm, voice
+    from trio_engine.models import moshi as pp
 
     path = tmp_path_factory.mktemp("personaplex")
     with pytest.MonkeyPatch.context() as patch:

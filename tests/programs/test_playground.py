@@ -1,5 +1,5 @@
 """The playground (playground/app.py): a program of its own that serves the pages and passes what they ask to a
-server.  Here the server is a stub that answers as cesium's does, each on a port of its own, as in use."""
+server.  Here the server is a stub that answers as trio's does, each on a port of its own, as in use."""
 
 import asyncio
 import importlib.util
@@ -29,7 +29,7 @@ spec.loader.exec_module(playground)
 
 
 def stub(pipelines):
-    """What a cesium server answers, as far as a page asks: what it makes, a stream, a refusal, a call."""
+    """What a trio server answers, as far as a page asks: what it makes, a stream, a refusal, a call."""
     seen = {}
 
     async def models(_):
@@ -308,30 +308,30 @@ def test_no_server_is_said_not_thrown():
     try:
         assert httpx.get(url + "/").status_code == 200  # the page still comes, and says so itself
         r = httpx.get(url + "/v1/models")
-        assert r.status_code == 502 and "no cesium server answers at http://127.0.0.1:9" in r.json()["error"]["message"]
+        assert r.status_code == 502 and "no trio server answers at http://127.0.0.1:9" in r.json()["error"]["message"]
 
         async def call():
             async with websockets.connect("ws" + url[4:] + "/v1/realtime") as ws:
                 return json.loads(await ws.recv())
 
-        assert "no cesium server answers" in asyncio.run(call())["error"]["message"]
+        assert "no trio server answers" in asyncio.run(call())["error"]["message"]
     finally:
         stop()
 
 
-def test_the_playground_is_not_cesium():
+def test_the_playground_is_not_trio():
     """It is a client: none of its files names the package, an interpreter in which the package cannot be imported
     loads it all the same, `room.py` and whatever else it loads with it, and the package holds none of it."""
     program = Path(playground.__file__)
     for source in (f.read_text() for f in sorted(program.parent.glob("*.py"))):
-        assert "import cesium" not in source and "from cesium" not in source
+        assert "import trio_engine" not in source and "from trio_engine" not in source
     load = (
         "import importlib.util, sys\n"
-        "sys.modules['cesium'] = None\n"  # an import of it, or of anything in it, raises from here on
+        "sys.modules['trio_engine'] = None\n"  # an import of it, or of anything in it, raises from here on
         f"spec = importlib.util.spec_from_file_location('playground_app', {str(program)!r})\n"
         "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
         "assert 'room' in sys.modules\n"
     )
     fresh = subprocess.run([sys.executable, "-c", load], capture_output=True, text=True)
     assert fresh.returncode == 0, fresh.stderr
-    assert not (Path(__file__).resolve().parents[2] / "python" / "cesium" / "static").exists()
+    assert not (Path(__file__).resolve().parents[2] / "python" / "trio_engine" / "static").exists()

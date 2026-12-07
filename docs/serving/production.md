@@ -1,7 +1,7 @@
 # In production
 
 A server in production is one of several, behind something that sends it
-sessions, watched by something that restarts it. This page is what cesium
+sessions, watched by something that restarts it. This page is what trio
 owes those layers, and how to read it: one sentence, kept on every server
 whatever it serves.
 
@@ -29,12 +29,12 @@ server, tries another server.
 ### The one number
 
 ```text
-cesium:positions_late_total{stream="mimi_dec.pcm"} 0
+trio:positions_late_total{stream="mimi_dec.pcm"} 0
 ```
 
 What the server handed over after its time: a frame of a call, a chunk of
 a spoken answer. It is what a server is for, and the one number to alarm
-on. Beside it is `cesium:positions_total`, what it handed over in all, so
+on. Beside it is `trio:positions_total`, what it handed over in all, so
 the two divide.
 
 A stream has a time for each of its positions when it has a clock: a
@@ -48,22 +48,22 @@ says why the one number is what it is.
 
 | Metric | |
 |---|---|
-| `cesium:sessions` | Sessions open now. |
-| `cesium:sessions_free` | How many more the door would let in by their number: what to scale on. Not there when the server takes as many as come. |
-| `cesium:sessions_opened_total` | Sessions the door let in. |
-| `cesium:sessions_refused_total{reason}` | Sessions it did not, by [its reason](deploy.md#sessions-at-once): `sessions`, `memory`, `late`, `closing`. |
-| `cesium:sessions_closed_total{how}` | Sessions over, by how: `finished`, `failed`, `aborted` (the client went), and the server's own reasons for ending a call: `idle`, `slow`, and `late`, a call the door let in whose prompt the server found no time to read while its line rang. Such a call was told `late` as one refused at the door is, and is counted here, opened and closed, not among the refused. |
-| `cesium:positions_total{stream}` | Elements handed over, by the stream a client reads them on. |
-| `cesium:positions_late_total{stream}` | Those handed over after their time. |
-| `cesium:lateness_seconds{stream}` | A histogram: how long after its time. On time is 0, the first bucket. |
-| `cesium:first_position_seconds{stream}` | A histogram: from a session's opening to its first element. A first token, a first frame, the first clip of a video. |
-| `cesium:step_seconds{stepper}` | A histogram: what a batch of a stepper took. |
-| `cesium:batch_size{stepper}` | A histogram: the steps in a batch. |
-| `cesium:arena_bytes{device}`, `cesium:arena_used_bytes{device}` | A device's arena, and what of it is held: weights, and the sessions' pages. |
-| `cesium:preemptions_total` | Running sessions whose pages were taken for an older one. On a server of calls it stays 0: a call is let in with its memory. |
+| `trio:sessions` | Sessions open now. |
+| `trio:sessions_free` | How many more the door would let in by their number: what to scale on. Not there when the server takes as many as come. |
+| `trio:sessions_opened_total` | Sessions the door let in. |
+| `trio:sessions_refused_total{reason}` | Sessions it did not, by [its reason](deploy.md#sessions-at-once): `sessions`, `memory`, `late`, `closing`. |
+| `trio:sessions_closed_total{how}` | Sessions over, by how: `finished`, `failed`, `aborted` (the client went), and the server's own reasons for ending a call: `idle`, `slow`, and `late`, a call the door let in whose prompt the server found no time to read while its line rang. Such a call was told `late` as one refused at the door is, and is counted here, opened and closed, not among the refused. |
+| `trio:positions_total{stream}` | Elements handed over, by the stream a client reads them on. |
+| `trio:positions_late_total{stream}` | Those handed over after their time. |
+| `trio:lateness_seconds{stream}` | A histogram: how long after its time. On time is 0, the first bucket. |
+| `trio:first_position_seconds{stream}` | A histogram: from a session's opening to its first element. A first token, a first frame, the first clip of a video. |
+| `trio:step_seconds{stepper}` | A histogram: what a batch of a stepper took. |
+| `trio:batch_size{stepper}` | A histogram: the steps in a batch. |
+| `trio:arena_bytes{device}`, `trio:arena_used_bytes{device}` | A device's arena, and what of it is held: weights, and the sessions' pages. |
+| `trio:preemptions_total` | Running sessions whose pages were taken for an older one. On a server of calls it stays 0: a call is let in with its memory. |
 
 An element of several positions, a chunk of audio, is one, and is as late
-as its first position, as [`cesium bench`](deploy.md#how-many-sessions-the-machine-holds)
+as its first position, as [`trio bench`](deploy.md#how-many-sessions-the-machine-holds)
 reads it. Late is judged when the engine hands an element over, against
 the time its clock gives it: the wire to the client is not in it.
 
@@ -73,7 +73,7 @@ call, so a scrape costs the sessions nothing.
 Reading them together:
 
 - `positions_late_total` rising with `sessions` near what the machine
-  holds: it holds fewer. Measure it (`cesium bench`) and lower
+  holds: it holds fewer. Measure it (`trio bench`) and lower
   `--sessions`.
 - `sessions_refused_total{reason="sessions"}` rising: the server is full
   and saying so, which is what it should do. Add a server, or scale on
@@ -145,8 +145,8 @@ minutes:
 
 ```yaml
 containers:
-  - name: cesium
-    image: ghcr.io/justkyriecai/cesium
+  - name: trio
+    image: ghcr.io/justkyriecai/trio
     args: ["serve", "nvidia/personaplex-7b-v1", "--sessions", "64", "--shutdown-timeout", "300"]
     ports: [{containerPort: 8000}]
     startupProbe:   {httpGet: {path: /health, port: 8000}, periodSeconds: 5, failureThreshold: 120}
@@ -162,7 +162,7 @@ terminationGracePeriodSeconds: 330   # --shutdown-timeout, and a little
   the calls it has stay up. A call over WebRTC is set up by one `POST`
   through the balancer and then carried outside it, between the caller
   and that server, which needs [a way to it](api.md#a-way-to-the-server).
-- **Scale on room.** `sum(cesium:sessions_free)` over the servers is how
+- **Scale on room.** `sum(trio:sessions_free)` over the servers is how
   many more calls the fleet takes. Add a server while there is still
   room for the calls that come during the minutes one takes to start.
 - **Scale in slowly.** A server taken away waits for its calls; one that
@@ -172,30 +172,30 @@ terminationGracePeriodSeconds: 330   # --shutdown-timeout, and a little
 
 ## Calls from the world
 
-A cesium server takes a call over two wires: a WebSocket
+A trio server takes a call over two wires: a WebSocket
 ([`/v1/realtime`](api.md#v1realtime)), PCM16 at the rates the line
 names, for a client near it; and WebRTC
 ([`/v1/realtime/calls`](api.md#v1realtimecalls)), Opus over UDP, for a
 browser across the internet. A telephone's SIP is a voice framework's,
-and the repository has the piece between cesium and one such framework:
-[`integrations/livekit`](https://github.com/justkyriecai/cesium/tree/main/integrations/livekit),
-a LiveKit realtime model that is a full-duplex model on a cesium server.
+and the repository has the piece between trio and one such framework:
+[`integrations/livekit`](https://github.com/justkyriecai/trio/tree/main/integrations/livekit),
+a LiveKit realtime model that is a full-duplex model on a trio server.
 The agent needs no speech recognition, turn detection or text-to-speech:
 the model hears and speaks itself.
 
 ## What a gateway is for
 
-cesium keeps what needs a session's state and its clock: who is let in,
+trio keeps what needs a session's state and its clock: who is let in,
 what is late, when the server may go. What needs to know who is asking,
 how many servers there are, or what network a call comes over is not an
-engine's, and cesium does not do it:
+engine's, and trio does not do it:
 
 | | Whose |
 |---|---|
-| Who may use the server, per-key limits, quotas, billing | A gateway's. cesium has [one key](deploy.md#where-it-listens) for the whole server, and gives every session's count and length in [its log](#a-line-a-session). |
-| Which server a session goes to, and how many servers there are | A balancer's and an autoscaler's. cesium tells them what they need: [`/ready`](api.md#ready), `cesium:sessions_free`, and a refusal that says try another. |
+| Who may use the server, per-key limits, quotas, billing | A gateway's. trio has [one key](deploy.md#where-it-listens) for the whole server, and gives every session's count and length in [its log](#a-line-a-session). |
+| Which server a session goes to, and how many servers there are | A balancer's and an autoscaler's. trio tells them what they need: [`/ready`](api.md#ready), `trio:sessions_free`, and a refusal that says try another. |
 | How fast new connections come | A balancer's. A server answers a line on the loop its calls' audio passes through: 128 lines opened in the same 15 ms held it for 30 ms, and in about one such burst in three the 64 calls that were talking had a frame late, by under 20 ms. Clients that all come back at once, after a failover, are spread out before the server. |
-| SIP, telephone codecs, a TURN relay | A voice framework's, and the network's. cesium takes a call over [a WebSocket or WebRTC](#calls-from-the-world), and is a backend to a framework for the rest. |
+| SIP, telephone codecs, a TURN relay | A voice framework's, and the network's. trio takes a call over [a WebSocket or WebRTC](#calls-from-the-world), and is a backend to a framework for the rest. |
 | Running the tools a model calls | The client's. |
 
 This is where vLLM and SGLang draw the line too.
@@ -205,4 +205,4 @@ This is where vLLM and SGLang draw the line too.
 Four things are what the outside holds a server by: the HTTP API, the
 command line's flags, the names of the metrics, and the events of a
 call. A change to one of them keeps the old for a minor release, says so
-when the old is used, and is in the [changelog](https://github.com/justkyriecai/cesium/blob/main/CHANGELOG.md).
+when the old is used, and is in the [changelog](https://github.com/justkyriecai/trio/blob/main/CHANGELOG.md).

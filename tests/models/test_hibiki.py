@@ -12,12 +12,12 @@ import torch
 pytest.importorskip("moshi")
 from moshi.models import lm as kyutai
 
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.models import hibiki as hb
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
 from support.hibiki import CARD, DEP_Q, N_Q, checkpoint, tiny_lm
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models import hibiki as hb
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 HEARD = N_Q - DEP_Q
@@ -44,8 +44,8 @@ def reference(m: kyutai.LMModel, frames: list, context: int) -> list:
 
 
 def walk(gen: kyutai.LMGen, heard: list, text: list, said: list, monkeypatch, ended: bool = True) -> list:
-    """kyutai's loop walked along a call cesium translated, its sampler told each of cesium's choices: (kyutai's
-    logits, cesium's choice), a choice each.  `heard`: the call's frames of codes; `text` and `said`: cesium's
+    """kyutai's loop walked along a call trio translated, its sampler told each of trio's choices: (kyutai's
+    logits, trio's choice), a choice each.  `heard`: the call's frames of codes; `text` and `said`: trio's
     outputs, the text one longer, ending where the call did: on the end of text if `ended`, else at its window,
     where kyutai's own choice stands.  What kyutai samples at step s comes out at frame
     s + 2 (the text and the first codebook) or at frame s (the codebooks said two frames late); the codebooks of
@@ -214,7 +214,7 @@ def test_config_is_read_from_the_release(tmp_path):
 @pytest.mark.parametrize(
     "key, value", [("conditioners", {"description": {}}), ("layer_scale", 0.01), ("text_card_out", 64)]
 )
-def test_a_release_cesium_does_not_run_is_refused(tmp_path, key, value):
+def test_a_release_trio_does_not_run_is_refused(tmp_path, key, value):
     """A setting the stepper does not compute is refused when the config is read, not met at the first step."""
     checkpoint(tiny_lm(), tmp_path)
     c = json.loads((tmp_path / "config.json").read_text())
@@ -223,10 +223,10 @@ def test_a_release_cesium_does_not_run_is_refused(tmp_path, key, value):
         hb.HibikiConfig.load(tmp_path)
 
 
-MIMI = os.environ.get("CESIUM_MIMI")
+MIMI = os.environ.get("TRIO_MIMI")
 
 
-@pytest.mark.skipif(not MIMI, reason="CESIUM_MIMI names no Mimi weights")
+@pytest.mark.skipif(not MIMI, reason="TRIO_MIMI names no Mimi weights")
 def test_silence_is_the_frame_mimi_says_most_for_silence():
     """`SILENCE`, what the model hears after the speaker has hung up: of a minute of zeros (past its first second),
     the frame Mimi codes most often."""
@@ -241,18 +241,18 @@ def test_silence_is_the_frame_mimi_says_most_for_silence():
     assert frame == hb.SILENCE
 
 
-HIBIKI, SPEECH = os.environ.get("CESIUM_HIBIKI"), os.environ.get("CESIUM_HIBIKI_SPEECH")
+HIBIKI, SPEECH = os.environ.get("TRIO_HIBIKI"), os.environ.get("TRIO_HIBIKI_SPEECH")
 
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
     not (HIBIKI and SPEECH and torch.cuda.is_available()),
-    reason="CESIUM_HIBIKI (the release's snapshot) and CESIUM_HIBIKI_SPEECH (a mono 24 kHz wav), on a GPU",
+    reason="TRIO_HIBIKI (the release's snapshot) and TRIO_HIBIKI_SPEECH (a mono 24 kHz wav), on a GPU",
 )
 def test_the_release_says_what_kyutai_says(monkeypatch):
     """The release, in float32, against kyutai's `LMGen`: speech as kyutai's Mimi codes it, streamed, then the
-    speaker hanging up, translated by cesium, greedy, to the end of its text.  Then kyutai's loop is walked along
-    what cesium said, its sampler told each of cesium's choices, and every one of them must be the one kyutai's
+    speaker hanging up, translated by trio, greedy, to the end of its text.  Then kyutai's loop is walked along
+    what trio said, its sampler told each of trio's choices, and every one of them must be the one kyutai's
     logits make: the most likely, or as likely as float32 can tell.  A free-running comparison ends at the first
     near-tie, after which the two say different, equally right things; this one reads every frame to the end.
     Both models hear the same codes: Mimi is the moshi steppers' to answer for (tests/models/test_moshi.py)."""
@@ -324,6 +324,6 @@ def test_the_release_says_what_kyutai_says(monkeypatch):
     worst = max(range(len(short)), key=short.__getitem__)
     print(
         f"{len(seen)} choices over {n} frames, {sum(x > 0 for x in short)} not kyutai's first; the furthest "
-        f"{short[worst]:.2e} below it (choice {worst}), allowed {eps:.2e}; cesium's translation:{words}"
+        f"{short[worst]:.2e} below it (choice {worst}), allowed {eps:.2e}; trio's translation:{words}"
     )
     assert short[worst] <= eps, f"choice {worst} of {len(seen)}: {short[worst]:.3g} below kyutai's best"

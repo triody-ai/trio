@@ -1,14 +1,14 @@
-# cesium in a LiveKit room
+# trio in a LiveKit room
 
-A cesium server speaks one wire format: PCM16 at 24 kHz over a
+A trio server speaks one wire format: PCM16 at 24 kHz over a
 WebSocket. A call from a browser comes over WebRTC, and one from a
 telephone over SIP, in Opus or G.711 at other rates, through jitter and
 loss. That is a voice framework's work, and LiveKit does it. This is the
 piece between the two: a LiveKit realtime model that is a full-duplex
-model on a cesium server.
+model on a trio server.
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1                # the model
+trio serve nvidia/personaplex-7b-v1                # the model
 pip install -r integrations/livekit/requirements.txt
 python integrations/livekit/agent.py dev             # the agent, in your LiveKit project
 ```
@@ -19,7 +19,7 @@ LiveKit server, as for any agent. Join a room of it and talk.
 In an agent of your own:
 
 ```python
-from cesium_livekit import RealtimeModel
+from trio_livekit import RealtimeModel
 
 session = AgentSession(llm=RealtimeModel(base_url="http://localhost:8000", voice="NATF2"))
 await session.start(room=ctx.room, agent=Agent(instructions="You are a wise and friendly teacher."))
@@ -27,16 +27,16 @@ await session.start(room=ctx.room, agent=Agent(instructions="You are a wise and 
 
 | Argument | Default | |
 |---|---|---|
-| `base_url` | `$CESIUM_API_BASE`, or `http://localhost:8000` | The server, or a balancer before several. `https://` calls over `wss://`. |
-| `api_key` | `$CESIUM_API_KEY` | The server's key, if it was started with one. |
+| `base_url` | `$TRIO_API_BASE`, or `http://localhost:8000` | The server, or a balancer before several. `https://` calls over `wss://`. |
+| `api_key` | `$TRIO_API_KEY` | The server's key, if it was started with one. |
 | `voice` | the server's first | One of the server's voices; `GET /v1/models` lists them. |
 | `instructions` | `""` | Who the model is. An agent's own instructions take their place. |
 | `temperature` | the server's | |
 
 ## What it is
 
-`cesium_livekit.py` is a client like any other. It imports nothing of
-cesium and is not in the wheel: it reaches a server through
+`trio_livekit.py` is a client like any other. It imports nothing of
+trio and is not in the wheel: it reaches a server through
 `/v1/realtime` and nothing else. Copy the file, or put this directory on
 your path.
 
@@ -64,7 +64,7 @@ your path.
 
 ## How far it has been taken
 
-`tests/programs/test_livekit.py` runs the plugin against a server as `cesium
+`tests/programs/test_livekit.py` runs the plugin against a server as `trio
 serve` makes one for calls (a tiny model on a CPU), over a real socket:
 a room's 48 kHz goes up and the model's frames come down, a full server
 is called again until there is room, new instructions are a new call.

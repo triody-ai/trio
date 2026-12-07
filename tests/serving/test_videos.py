@@ -4,8 +4,8 @@ import io
 
 import pytest
 
-from cesium.models import h3
 from support.h3 import PROMPT, canvas, keyframe_pair
+from trio_engine.models import h3
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -15,12 +15,12 @@ pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 @pytest.fixture(scope="module")
 def service(h3_checkpoint):
-    """cesium serve --pipeline h3 on CPU, the tiny checkpoint, as a client sees it; videos up to 141 frames of 64x64."""
+    """trio serve --pipeline h3 on CPU, the tiny checkpoint, as a client sees it; videos up to 141 frames of 64x64."""
     import argparse
 
     from starlette.testclient import TestClient
 
-    from cesium import assembly, videos
+    from trio_engine import assembly, videos
 
     root, _ = h3_checkpoint
     a = argparse.Namespace(model=str(root), device="cpu", memory="1G", steps=3)

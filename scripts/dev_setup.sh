@@ -23,7 +23,7 @@ if [ -n "$pin" ]; then
     {
         sed -n '/^#/p' scripts/constraints.txt
         pip freeze --exclude-editable \
-            | grep -viE '^(torch|torchaudio|torchvision|nvidia-|triton|cesium-engine|pip|setuptools|wheel|moshi)|@ file'
+            | grep -viE '^(torch|torchaudio|torchvision|nvidia-|triton|trio-engine|pip|setuptools|wheel|moshi)|@ file'
     } > scripts/constraints.txt.new
     mv scripts/constraints.txt.new scripts/constraints.txt
     exit 0

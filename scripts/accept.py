@@ -1,14 +1,14 @@
 """On time, or refused: the sentence a server in production is held to (plan/PRODUCTION.md), put to one that is
 running calls.
 
-    cesium serve nvidia/personaplex-7b-v1 --sessions 64 &
+    trio serve nvidia/personaplex-7b-v1 --sessions 64 &
     python scripts/accept.py --calls 80                       # more calls than it holds
     python scripts/accept.py --calls 64 --then 64 --after 25  # a second wave while the first is talking
     python scripts/accept.py --calls 64 --then 64 --after 25 --then-settle 0  # and speaking as it picks up
     python scripts/accept.py --calls 64 --scrape 5            # with /metrics read five times a second
     python scripts/accept.py --calls 64 --seconds 3600        # an hour of calls
 
-Calls are made as `cesium bench` makes them (the `call` workload, callers out of step with `--spread`), and read
+Calls are made as `trio bench` makes them (the `call` workload, callers out of step with `--spread`), and read
 by the same ruler.  Every caller is in the same quiet room and sends 20 ms of it at a time, as the playground
 does: a room each would be the client's work while another wave talks, and a client that sends a whole frame at
 a time waits out its phase with the server's beat, up to a frame, which is its own lateness and not the
@@ -42,9 +42,9 @@ from dataclasses import replace
 
 import httpx
 
-from cesium.bench.client import drive, quiet_room
-from cesium.bench.ruler import lateness, on_time, spread
-from cesium.bench.workload import Workload
+from trio_engine.bench.client import drive, quiet_room
+from trio_engine.bench.ruler import lateness, on_time, spread
+from trio_engine.bench.workload import Workload
 
 STREAM = 'stream="mimi_dec.pcm"'
 
@@ -61,21 +61,19 @@ def since(before: dict, after: dict) -> dict:
     """What the server counted between two scrapes: the counts that say whether it kept its word."""
     grew = {k: after[k] - before.get(k, 0.0) for k in after if k.endswith("_total") or "_total{" in k}
     return {
-        "opened": grew.get("cesium:sessions_opened_total"),
-        "refused": {k.split('"')[1]: v for k, v in grew.items() if k.startswith("cesium:sessions_refused_total") and v},
-        "closed": {k.split('"')[1]: v for k, v in grew.items() if k.startswith("cesium:sessions_closed_total") and v},
-        "frames": grew.get(f"cesium:positions_total{{{STREAM}}}"),
-        "frames_late": grew.get(f"cesium:positions_late_total{{{STREAM}}}"),
-        "preemptions": grew.get("cesium:preemptions_total"),
+        "opened": grew.get("trio:sessions_opened_total"),
+        "refused": {k.split('"')[1]: v for k, v in grew.items() if k.startswith("trio:sessions_refused_total") and v},
+        "closed": {k.split('"')[1]: v for k, v in grew.items() if k.startswith("trio:sessions_closed_total") and v},
+        "frames": grew.get(f"trio:positions_total{{{STREAM}}}"),
+        "frames_late": grew.get(f"trio:positions_late_total{{{STREAM}}}"),
+        "preemptions": grew.get("trio:preemptions_total"),
         "arena_used_gib": {
-            k.split('"')[1]: round(v / (1 << 30), 2)
-            for k, v in after.items()
-            if k.startswith("cesium:arena_used_bytes")
+            k.split('"')[1]: round(v / (1 << 30), 2) for k, v in after.items() if k.startswith("trio:arena_used_bytes")
         },
         "arena_gib": {
-            k.split('"')[1]: round(v / (1 << 30), 2) for k, v in after.items() if k.startswith("cesium:arena_bytes")
+            k.split('"')[1]: round(v / (1 << 30), 2) for k, v in after.items() if k.startswith("trio:arena_bytes")
         },
-        "sessions_open_after": after.get("cesium:sessions"),
+        "sessions_open_after": after.get("trio:sessions"),
     }
 
 
@@ -106,7 +104,7 @@ async def main(a: argparse.Namespace, room) -> dict:
         f.writeframes(quiet_room("accept", int(max(a.seconds, a.then_seconds if a.then else 0) * rate)))
     room.flush()
     w = replace(w, request=w.request | {"clip": room.name, "chunk": round(rate * a.message_ms / 1e3)})
-    headers = {"Authorization": f"Bearer {os.environ['CESIUM_API_KEY']}"} if os.environ.get("CESIUM_API_KEY") else {}
+    headers = {"Authorization": f"Bearer {os.environ['TRIO_API_KEY']}"} if os.environ.get("TRIO_API_KEY") else {}
     seen: list[tuple] = []  # (seconds in, calls open, arena held in GiB, frames late so far), a scrape each
 
     async with httpx.AsyncClient(base_url=a.url, headers=headers, timeout=30) as http:
@@ -117,15 +115,15 @@ async def main(a: argparse.Namespace, room) -> dict:
         async def scraping() -> None:
             while True:
                 m = await metrics()
-                held = sum(v for k, v in m.items() if k.startswith("cesium:arena_used_bytes"))
+                held = sum(v for k, v in m.items() if k.startswith("trio:arena_used_bytes"))
                 seen.append(
                     (
                         round(time.monotonic() - began, 1),
-                        int(m["cesium:sessions"]),
+                        int(m["trio:sessions"]),
                         round(held / (1 << 30), 3),
                         int(
-                            m.get(f"cesium:positions_late_total{{{STREAM}}}", 0)
-                            - before.get(f"cesium:positions_late_total{{{STREAM}}}", 0)
+                            m.get(f"trio:positions_late_total{{{STREAM}}}", 0)
+                            - before.get(f"trio:positions_late_total{{{STREAM}}}", 0)
                         ),
                     )
                 )

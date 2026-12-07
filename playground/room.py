@@ -15,7 +15,7 @@ model makes arrived, and (where what it makes has a clock) how long after it was
 The room measures delays and passes no verdict: what delay is late is the reader's to say (the page has a
 control for it), so the delays of the last `LATELY` seconds are kept, counted in bins of `BIN` seconds.
 
-The reading of a call is the benchmark's (`cesium bench personaplex`): frame k of the model's voice is due when
+The reading of a call is the benchmark's (`trio bench personaplex`): frame k of the model's voice is due when
 the microphone has given its frame k.  A call's first frames are not read: it is ringing (the model reads its
 system prompt) until a frame comes within a frame of when it was due, or for `RING` seconds at most, after
 which every frame counts.

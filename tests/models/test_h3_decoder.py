@@ -5,11 +5,11 @@ import io
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.recipe import START
 from support.h3 import MB, canvas, tokens
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.recipe import START
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -76,8 +76,8 @@ def test_the_mp4_comes_a_clip_at_a_time(h3_checkpoint):
         assert 0 < sum(1 for _ in box.decode(video=0)) < c.frames
 
 
-def test_the_vae_s_blocks_on_cesium_s_kernels_are_diffusers(h3_checkpoint):
-    """The decoder's blocks on cesium's kernels (`FusedAttention`: one projection, the norms and rotation in one
+def test_the_vae_s_blocks_on_trio_s_kernels_are_diffusers(h3_checkpoint):
+    """The decoder's blocks on trio's kernels (`FusedAttention`: one projection, the norms and rotation in one
     pass; the block's norms, SwiGLU and residual updates fused): the clip diffusers' own blocks make."""
     from diffusers import AutoencoderKLMiniMaxH3
 
@@ -96,7 +96,7 @@ def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(h3_ch
     """Three rows of three tiles, each row one batch: the frames diffusers' loop makes a tile at a time."""
     from diffusers import AutoencoderKLMiniMaxH3
 
-    from cesium.group import Group
+    from trio_engine.group import Group
 
     root, _ = h3_checkpoint
     vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()

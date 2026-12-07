@@ -348,9 +348,9 @@
     },
     "cpu_seconds": {
      "MainThread": 5.9,
-     "cesium-cuda": 17.62,
-     "cesium-mimi_dec": 2.6,
-     "cesium-engine": 0.41
+     "trio-cuda": 17.62,
+     "trio-mimi_dec": 2.6,
+     "trio-engine": 0.41
     },
     "allocator": {
      "num_device_alloc": 0,
@@ -541,7 +541,7 @@
   "startup_s": 0.04
  },
  "engine": {
-  "serve": "cesium serve --pipeline personaplex --sessions 128",
+  "serve": "trio serve --pipeline personaplex --sessions 128",
   "request": {}
  },
  "records": [

@@ -9,10 +9,10 @@ lands, and none of them is published; what the outside reads is
 |---|---|---|
 | [ROADMAP.md](ROADMAP.md) | kept current | What comes next, each item with the model that forces it |
 | [STREAMS.md](STREAMS.md) | kept current | Where the four data structures go when the input is the world |
-| [H3.md](H3.md) | 2026-11-03 | MiniMax-H3 on cesium: one video end to end, then served by deadline |
+| [H3.md](H3.md) | 2026-11-03 | MiniMax-H3 on trio: one video end to end, then served by deadline |
 | [FIRST-DEMO.md](FIRST-DEMO.md) | 2026-11-04 | Which model the first demo is, across five directions |
 | [DUPLEX.md](DUPLEX.md) | 2026-11-09 | Full duplex: PersonaPlex and MiniCPM-o in one scheduler |
-| [BENCH.md](BENCH.md) | 2026-11-10 | The ruler `cesium bench` reads from; the code cites its sections |
+| [BENCH.md](BENCH.md) | 2026-11-10 | The ruler `trio bench` reads from; the code cites its sections |
 | [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
 | [WEBRTC.md](WEBRTC.md) | 2026-11-17 | A browser's call over WebRTC: why a WebSocket stutters across the internet |
 | [MINICPM-O.md](MINICPM-O.md) | 2026-11-24 | MiniCPM-o 4.5: a turn is a stream opened and closed; microphone and camera in, speech out |

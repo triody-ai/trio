@@ -1,5 +1,5 @@
-"""The LiveKit plugin (integrations/livekit/cesium_livekit.py), a program of its own, against a server as
-`cesium serve` makes one for calls: what a room gives it goes up, what the model says comes down, and what the
+"""The LiveKit plugin (integrations/livekit/trio_livekit.py), a program of its own, against a server as
+`trio serve` makes one for calls: what a room gives it goes up, what the model says comes down, and what the
 server says of itself and of the call is what the agent hears."""
 
 import asyncio
@@ -17,13 +17,13 @@ pytest.importorskip("moshi")
 pytest.importorskip("livekit.agents")
 from livekit import rtc
 
-from cesium.api import create_app
 from support.calls import emptied
+from trio_engine.api import create_app
 
 spec = importlib.util.spec_from_file_location(
-    "cesium_livekit", Path(__file__).resolve().parents[2] / "integrations" / "livekit" / "cesium_livekit.py"
+    "trio_livekit", Path(__file__).resolve().parents[2] / "integrations" / "livekit" / "trio_livekit.py"
 )
-plugin = sys.modules["cesium_livekit"] = importlib.util.module_from_spec(spec)  # its dataclasses look it up there
+plugin = sys.modules["trio_livekit"] = importlib.util.module_from_spec(spec)  # its dataclasses look it up there
 spec.loader.exec_module(plugin)
 
 #: Ten milliseconds of a quiet room, as LiveKit hands a model its audio: 48 kHz.

@@ -3,11 +3,11 @@
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Clock, Engine
-from cesium.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine import pipeline
+from trio_engine.engine import Clock, Engine
+from trio_engine.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 pytestmark = pytest.mark.model
 pytest.importorskip("snac")

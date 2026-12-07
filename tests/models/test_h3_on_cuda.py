@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.pipeline import Pipeline
-from cesium.recipe import START
 from support.h3 import MB, PROMPT, canvas, denoised, reference_hidden, tokens
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.pipeline import Pipeline
+from trio_engine.recipe import START
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -93,8 +93,8 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(h3_checkpoin
     assert close(ours[0], want[0][0]) < 0.05 and close(ours[1], want[1][0]) < 0.05
 
 
-def test_cesium_generate_on_cuda(h3_checkpoint, tmp_path, capsys):
-    from cesium import cli
+def test_trio_generate_on_cuda(h3_checkpoint, tmp_path, capsys):
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     out = tmp_path / "h3.mp4"
@@ -134,7 +134,7 @@ def test_keyframes_and_references_on_two_gpus(h3_checkpoint, tmp_path, task):
     condition rows broadcast over NCCL, ref2va's clean audio with them."""
     from PIL import Image
 
-    from cesium import cli
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     g = np.random.default_rng(3)
@@ -177,7 +177,7 @@ def test_keyframes_and_references_on_two_gpus(h3_checkpoint, tmp_path, task):
 def test_on_two_gpus_the_split_transformer_stays_close(h3_checkpoint, tmp_path, capsys):
     """NCCL, bfloat16 and the CUDA kernels under the split, against one CPU device in float32; then the whole
     command line on two GPUs."""
-    from cesium import cli
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     assert close(denoised(root, 2, "cuda", torch.bfloat16), denoised(root, 1)) < 0.05

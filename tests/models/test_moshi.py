@@ -1,6 +1,6 @@
 """PersonaPlex's three steppers against the reference: the model's loop over kyutai's `LMModel` on a tiny random
 checkpoint in the checkpoint's own layout, and Mimi, as kyutai streams it, on its real weights when they are at
-hand (CESIUM_MIMI=/path/to/tokenizer-e351c8d8-checkpoint125.safetensors)."""
+hand (TRIO_MIMI=/path/to/tokenizer-e351c8d8-checkpoint125.safetensors)."""
 
 import copy
 import json
@@ -15,12 +15,6 @@ import torch
 pytest.importorskip("moshi")
 from moshi.models import lm as kyutai
 
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.graph import ladder, position_rows
-from cesium.models import moshi as pp
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
 from support.moshi import (
     CARD,
     VOICE_FRAMES,
@@ -28,6 +22,12 @@ from support.moshi import (
     tiny_lm,
     voice,
 )
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.graph import ladder, position_rows
+from trio_engine.models import moshi as pp
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 
@@ -317,16 +317,16 @@ def test_a_checkpoint_says_which_moshi_it_is(tmp_path):
 
 
 def test_a_full_batch_is_a_graph_whatever_the_server_holds():
-    """`cesium serve --sessions 100` runs its hundred calls as a graph of a hundred rows.  The largest was the
+    """`trio serve --sessions 100` runs its hundred calls as a graph of a hundred rows.  The largest was the
     bucket below, 96, and the four calls more ran the model a kernel at a time."""
     assert position_rows(64) == (1, 2, 4, 8, 16, 24, 32, 40, 48, 64)
     assert position_rows(100)[-2:] == (96, 100)
 
 
-MIMI = os.environ.get("CESIUM_MIMI")
+MIMI = os.environ.get("TRIO_MIMI")
 
 
-@pytest.mark.skipif(not MIMI, reason="CESIUM_MIMI names no Mimi weights")
+@pytest.mark.skipif(not MIMI, reason="TRIO_MIMI names no Mimi weights")
 def test_mimi_steppers_stream_as_kyutai_does():
     from moshi.models import loaders
 
@@ -513,31 +513,31 @@ def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatc
                 assert d <= 2, f"frame {k}: pcm differs by {d:.1f}"
 
 
-MOSHI = os.environ.get("CESIUM_MOSHI")
+MOSHI = os.environ.get("TRIO_MOSHI")
 
 
 @pytest.mark.gpu
 @pytest.mark.model
-@pytest.mark.skipif(not MOSHI, reason="CESIUM_MOSHI names no Moshi checkpoint (kyutai/moshiko-pytorch-bf16)")
+@pytest.mark.skipif(not MOSHI, reason="TRIO_MOSHI names no Moshi checkpoint (kyutai/moshiko-pytorch-bf16)")
 def test_moshi_agrees_with_kyutai_on_its_weights():
-    """kyutai's Moshi on its real weights, in bf16 on one GPU: the microphone (CESIUM_CLIP, a wav at 24 kHz; or
-    seconds of quiet noise) through cesium's whole call, Mimi's two ends and the model in its graphs, and kyutai's
-    own loop (`LMGen`, greedy) fed what cesium's Mimi heard of it, so that the model is held to its oracle and Mimi
+    """kyutai's Moshi on its real weights, in bf16 on one GPU: the microphone (TRIO_CLIP, a wav at 24 kHz; or
+    seconds of quiet noise) through trio's whole call, Mimi's two ends and the model in its graphs, and kyutai's
+    own loop (`LMGen`, greedy) fed what trio's Mimi heard of it, so that the model is held to its oracle and Mimi
     to its own (`test_mimi_steppers_stream_as_kyutai_does`).  Two bf16 implementations part after a while; what is
     held to is the first seconds, and how far they go together is printed, with how far kyutai's Mimi on the card
-    hears what cesium's does."""
+    hears what trio's does."""
     import wave
 
     from moshi.models import loaders
     from moshi.models.lm import LMGen
 
-    from cesium.models import loader
+    from trio_engine.models import loader
 
     torch.manual_seed(0)
     path = loader.resolve(MOSHI)
     seconds = 12.0
     n = int(seconds * pp.FRAME_RATE)
-    if clip := os.environ.get("CESIUM_CLIP"):
+    if clip := os.environ.get("TRIO_CLIP"):
         with wave.open(clip) as w:
             assert w.getframerate() == pp.SAMPLE_RATE
             pcm = np.frombuffer(w.readframes(n * pp.FRAME), dtype=np.int16)
@@ -594,8 +594,8 @@ def test_moshi_agrees_with_kyutai_on_its_weights():
 
     agree = {"text": together(text, said), "codes": together(codes, want)}
     print(
-        f"\nkyutai and cesium agree on the first {agree} of {n} frames; {pcm_frames} frames of pcm; their Mimis "
-        f"hear {sum(a == b for a, b in zip(heard, kyutai_heard))} frames alike\n  cesium {text[:40]}\n  kyutai {said[:40]}"
+        f"\nkyutai and trio agree on the first {agree} of {n} frames; {pcm_frames} frames of pcm; their Mimis "
+        f"hear {sum(a == b for a, b in zip(heard, kyutai_heard))} frames alike\n  trio {text[:40]}\n  kyutai {said[:40]}"
     )
     assert len(heard) == len(text) == len(codes) == pcm_frames == n
     assert min(agree.values()) >= 2 * pp.FRAME_RATE, agree

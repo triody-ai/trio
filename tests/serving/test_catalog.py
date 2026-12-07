@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from cesium import assembly, catalog, cli
-from cesium.bench.workload import HERE
-from cesium.models import loader
-from cesium.recipe import START
+from trio_engine import assembly, catalog, cli
+from trio_engine.bench.workload import HERE
+from trio_engine.models import loader
+from trio_engine.recipe import START
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,7 +50,7 @@ def test_what_no_row_serves_is_refused_with_the_table(tmp_path):
 
 def test_a_missing_extra_is_refused_with_its_fix():
     row = catalog.Row("x", "", "", (), lambda: None, extra=("no_such_module_anywhere", "tts"))
-    with pytest.raises(loader.Unavailable, match=r"pip install 'cesium-engine\[tts\]'"):
+    with pytest.raises(loader.Unavailable, match=r"pip install 'trio-engine\[tts\]'"):
         row.check()
 
 
@@ -69,7 +69,7 @@ def test_every_row_is_whole():
 def test_the_docs_hold_the_table():
     """The table in the docs and the README is the catalog's, and every row has its page in the cookbook."""
     for page in ("README.md", "docs/index.md"):
-        assert catalog.table() in (ROOT / page).read_text(), f"{page}: paste the output of `cesium models`"
+        assert catalog.table() in (ROOT / page).read_text(), f"{page}: paste the output of `trio models`"
     for row in catalog.ROWS:
         assert (ROOT / "docs" / "cookbook" / f"{row.pipeline}.md").exists()
 
@@ -82,14 +82,14 @@ def test_the_command_line_reads_the_table(tmp_path, capsys):
     assert capsys.readouterr().out
     with pytest.raises(SystemExit) as e:  # what cannot be served is said in a line, not a traceback
         cli.main(["serve", checkpoint(tmp_path / "x", "bert")])
-    assert str(e.value).startswith("cesium: cesium does not know how to serve")
+    assert str(e.value).startswith("trio: trio does not know how to serve")
 
 
 def test_a_dit_as_diffusers_ships_it_is_told_how_to_be_served(tmp_path):
-    """The repository the dit row is tried with holds pickled weights: asked to serve it, cesium says the two
+    """The repository the dit row is tried with holds pickled weights: asked to serve it, trio says the two
     commands that do, and not that it does not know the model."""
     shipped = ("scheduler/scheduler_config.json", "transformer/diffusion_pytorch_model.bin")
-    with pytest.raises(loader.Unavailable, match="cesium convert-dit .* --out ./dit-xl-2-256\n  cesium serve"):
+    with pytest.raises(loader.Unavailable, match="trio convert-dit .* --out ./dit-xl-2-256\n  trio serve"):
         catalog.find(checkpoint(tmp_path / "DiT-XL-2-256", None, *shipped))
 
 
@@ -149,7 +149,7 @@ def test_every_row_has_a_server():
     import importlib
 
     for row in catalog.ROWS:
-        assert callable(importlib.import_module(f"cesium.{row.server}").serving)
+        assert callable(importlib.import_module(f"trio_engine.{row.server}").serving)
 
 
 def test_explain_prints_three_nodes_and_fl2va_five(capsys):

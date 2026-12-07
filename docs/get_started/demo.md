@@ -6,7 +6,7 @@ a laptop in another country, through the playground, over WebRTC. About
 twenty minutes from nothing, and about $4.50 an hour while it is up.
 
 ```text
-browser ──UDP──▶ TURN relay ──TCP──▶ cesium on the GPU
+browser ──UDP──▶ TURN relay ──TCP──▶ trio on the GPU
           the internet        one data center
 ```
 
@@ -48,7 +48,7 @@ max-port=65535
 fingerprint
 lt-cred-mech
 user=USER:PASS
-realm=cesium
+realm=trio
 no-tls
 no-dtls
 no-cli
@@ -66,12 +66,12 @@ sudo systemctl restart coturn
 
 ```bash
 export PIP_BREAK_SYSTEM_PACKAGES=1 HF_HOME=/workspace/.cache/huggingface
-git clone https://github.com/justkyriecai/cesium && cd cesium
+git clone https://github.com/justkyriecai/trio && cd trio
 pip install -q --ignore-installed cryptography
-pip install -q 'cesium-engine[duplex]' -r playground/requirements.txt   # or from the checkout: pip install -e '.[duplex]', with Rust
+pip install -q 'trio-engine[duplex]' -r playground/requirements.txt   # or from the checkout: pip install -e '.[duplex]', with Rust
 hf auth login        # PersonaPlex's weights are gated: accept them on Hugging Face first
 
-cesium serve nvidia/personaplex-7b-v1 --host 127.0.0.1 --port 8011 \
+trio serve nvidia/personaplex-7b-v1 --host 127.0.0.1 --port 8011 \
   --ice-server 'turn:USER:PASS@RELAY_IP:3478?transport=tcp' &
 python playground/app.py --api-base http://127.0.0.1:8011 --host 0.0.0.0 --port 8000 \
   --ice-server stun:RELAY_IP:3478 &

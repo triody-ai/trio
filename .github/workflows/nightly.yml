@@ -1,7 +1,7 @@
 name: nightly
 
 # What a pull request is not made to wait for, run on main every night: the whole CPU suite on the oldest Python
-# cesium takes and the newest it is tested with, and the wheels, the sdist and the image a release would be made
+# trio takes and the newest it is tested with, and the wheels, the sdist and the image a release would be made
 # of.  A pull request runs the tests its labels select, once; what several of them broke together, or what only
 # another Python or another platform shows, is found here the next morning and fixed before anything else merges.
 on:
@@ -33,7 +33,7 @@ jobs:
             pyproject.toml
             integrations/livekit/requirements.txt
       # The latest of every dependency, where a pull request takes the versions the suite last passed on: an
-      # upstream change that breaks cesium is heard of here, at night, and not in somebody's pull request.
+      # upstream change that breaks trio is heard of here, at night, and not in somebody's pull request.
       - run: scripts/dev_setup.sh --cpu --latest
       - run: pytest -m "not gpu and not model" -n auto --dist worksteal
         env:

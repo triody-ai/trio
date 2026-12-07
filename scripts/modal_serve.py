@@ -1,4 +1,4 @@
-"""What a user does, on real GPUs: `cesium serve <model>` with nothing else, then the example for that model.
+"""What a user does, on real GPUs: `trio serve <model>` with nothing else, then the example for that model.
 
     modal run scripts/modal_serve.py                      # every case, on two H100s
     modal run scripts/modal_serve.py --only qwen3-omni    # one of them
@@ -20,7 +20,7 @@ import modal
 
 ROOT = Path(__file__).resolve().parent.parent
 HF = "/root/.cache/huggingface"
-REPO = "/root/cesium"
+REPO = "/root/trio"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -61,7 +61,7 @@ image = (
     .run_commands(f"cd {REPO} && pip install --no-build-isolation --no-deps -e .")
 )
 
-app = modal.App("cesium-serve", image=image)
+app = modal.App("trio-serve", image=image)
 volumes = {
     HF: modal.Volume.from_name("cesium-hf-cache", create_if_missing=True),
     "/vol": modal.Volume.from_name("hf-models", create_if_missing=True),
@@ -167,7 +167,7 @@ def serve(names: list[str]) -> list[dict]:
         caller("/tmp/caller.wav")
         log = open(f"/tmp/{name}.log", "w")
         t0 = time.perf_counter()
-        server = subprocess.Popen(["cesium", "serve", model], stderr=log, stdout=log, cwd=REPO)
+        server = subprocess.Popen(["trio", "serve", model], stderr=log, stdout=log, cwd=REPO)
         try:
             while True:
                 if server.poll() is not None:
@@ -178,11 +178,11 @@ def serve(names: list[str]) -> list[dict]:
                 except httpx.HTTPError:
                     time.sleep(2)
             said = Path(f"/tmp/{name}.log").read_text()
-            first = next((line for line in said.splitlines() if line.startswith("cesium: ")), "")
+            first = next((line for line in said.splitlines() if line.startswith("trio: ")), "")
             result.update(
                 ready_s=round(time.perf_counter() - t0, 1),
                 first=first,
-                banner=said[said.find("\n  cesium ") : said.find("INFO:")].strip("\n") if "\n  cesium " in said else "",
+                banner=said[said.find("\n  trio ") : said.find("INFO:")].strip("\n") if "\n  trio " in said else "",
             )
             if server.poll() is not None:
                 result["error"] = said[-3000:]

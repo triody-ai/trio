@@ -1,10 +1,10 @@
-"""Serving benchmark on Modal: cesium and vLLM on the same GPU, same model, same load.
+"""Serving benchmark on Modal: trio and vLLM on the same GPU, same model, same load.
 
     modal run scripts/modal_bench.py --gpu L4 --model Qwen/Qwen2.5-0.5B-Instruct
     modal run scripts/modal_bench.py --engine vllm ...
 
 Each run starts the server in the container, waits for /health, drives it
-with cesium.bench.client at several numbers of sessions and returns the numbers.
+with trio_engine.bench.client at several numbers of sessions and returns the numbers.
 """
 
 from __future__ import annotations
@@ -14,18 +14,18 @@ from pathlib import Path
 
 import modal
 from modal_gpu import hf_cache
-from modal_gpu import image as cesium_image
+from modal_gpu import image as trio_image
 
 ROOT = Path(__file__).resolve().parent.parent
-RULER = ROOT / "python" / "cesium" / "bench"  # the ruler imports no engine: it goes into vLLM's image as it is
+RULER = ROOT / "python" / "trio_engine" / "bench"  # the ruler imports no engine: it goes into vLLM's image as it is
 
 vllm_image = (
     modal.Image.from_registry("vllm/vllm-openai:v0.11.0", add_python="3.12").pip_install("httpx").entrypoint([])
 )
 # This file imports modal_gpu, in the container too: both images carry it.
-cesium_image, vllm_image = (i.add_local_python_source("modal_gpu") for i in (cesium_image, vllm_image))
+trio_image, vllm_image = (i.add_local_python_source("modal_gpu") for i in (trio_image, vllm_image))
 
-app = modal.App("cesium-bench")
+app = modal.App("trio-bench")
 CONCURRENCIES = (1, 8, 32, 64)
 
 
@@ -61,13 +61,13 @@ def _drive(cmd: list[str], model: str, env: dict | None = None) -> list[dict]:
 
 
 @app.function(
-    image=cesium_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]),
+    image=trio_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]),
     gpu="L4",
     timeout=3600,
     volumes={"/root/.cache/huggingface": hf_cache},
 )
-def cesium_bench(model: str) -> list[dict]:
-    out = _drive(["cesium", "serve", model, "--host", "127.0.0.1", "--port", "8000"], model)
+def trio_bench(model: str) -> list[dict]:
+    out = _drive(["trio", "serve", model, "--host", "127.0.0.1", "--port", "8000"], model)
     hf_cache.commit()
     return out
 
@@ -87,8 +87,8 @@ def vllm_bench(model: str) -> list[dict]:
 
 
 @app.local_entrypoint()
-def main(engine: str = "cesium", gpu: str = "L4", model: str = "Qwen/Qwen2.5-0.5B-Instruct"):
-    fn = {"cesium": cesium_bench, "vllm": vllm_bench}[engine]
+def main(engine: str = "trio", gpu: str = "L4", model: str = "Qwen/Qwen2.5-0.5B-Instruct"):
+    fn = {"trio": trio_bench, "vllm": vllm_bench}[engine]
     results = fn.with_options(gpu=gpu).remote(model)
     out = ROOT / "bench" / "results"
     out.mkdir(exist_ok=True)

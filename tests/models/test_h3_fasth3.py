@@ -5,12 +5,12 @@ from pathlib import Path
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.pipeline import Pipeline
-from cesium.recipe import START
 from support.h3 import LAYER, MB, TRANSFORMER, canvas, reference_hidden, tokens
 from support.vsa import fastvideo_vsa
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.pipeline import Pipeline
+from trio_engine.recipe import START
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -61,7 +61,7 @@ def test_fasth3_steps_between_its_rungs_each_modality_shifted():
 
 def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(h3_checkpoint, h3_fasth3):
     """The rungs come from the manifest, and how a variant attends: dense, or VSA with 90% of the video's tiles
-    skipped.  VSA in tiles other than cesium's, a VSA adapter that sets no gates, a variant the bundle lacks, and a
+    skipped.  VSA in tiles other than trio's, a VSA adapter that sets no gates, a variant the bundle lacks, and a
     student put on ref2va's transformer are refused."""
     root, _ = h3_checkpoint
     bundle, _ = h3_fasth3
@@ -85,8 +85,8 @@ def test_the_adapter_is_fused_into_the_weights_as_its_format_says(h3_checkpoint,
     rule, and the others as they were."""
     from diffusers import MiniMaxH3Transformer3DModel
 
-    from cesium.group import Group
-    from cesium.models import loader
+    from trio_engine.group import Group
+    from trio_engine.models import loader
 
     root, _ = h3_checkpoint
     bundle, fused = h3_fasth3
@@ -207,8 +207,8 @@ def test_fasth3_denoising_matches_diffusers_step_for_step(h3_checkpoint, h3_fast
 def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(h3_checkpoint, h3_fasth3):
     """`fp8`: the blocks' GEMMs in float8 a row scaled at a time, near the full-precision ones; with it off, the
     same model gives exactly what one bound without it does."""
-    from cesium.group import Group
-    from cesium.kernels.reference import fp8_linear, quantize_rows
+    from trio_engine.group import Group
+    from trio_engine.kernels.reference import fp8_linear, quantize_rows
 
     g = torch.Generator().manual_seed(0)
     x, w = torch.randn(37, 64, generator=g), torch.randn(48, 64, generator=g)
@@ -216,7 +216,7 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(h3
     assert q.dtype == torch.float8_e4m3fn and scale.shape == (48, 1)
     exact = x @ w.T
     assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
-    from cesium.kernels.reference import mx_blocked, quantize_mx
+    from trio_engine.kernels.reference import mx_blocked, quantize_mx
 
     q, scale = quantize_mx(w)  # MX: a power of two a block of 32, as many of them blocked for cuBLAS
     assert scale.dtype == torch.float8_e8m0fnu and scale.shape == (48, 2) and mx_blocked(scale).numel() == 128 * 4
@@ -276,8 +276,8 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(h3_checkpoint, h3_fasth3, 
     """A VSA student's forward, its rows in tiles from the embedding to the output heads, against the same weights
     on the rows as packed with every block's attention FastVideo's backend (`test_vsa.fastvideo_vsa`), gates and
     all: a 128x256 canvas, 37 x 4 x 8 patches, 20 video tiles of which a video query keeps 2."""
-    from cesium.group import Group
-    from cesium.kernels import reference
+    from trio_engine.group import Group
+    from trio_engine.kernels import reference
 
     root, _ = h3_checkpoint
     bundle, fused = h3_fasth3
@@ -347,10 +347,10 @@ class NativeVSA:
 
 def test_a_vsa_student_on_the_native_kernel_s_slots_is_the_same(h3_checkpoint, h3_fasth3, tmp_path, monkeypatch):
     """With the native fine pass (`kernels.native`, its kernel here its contract in torch), a VSA student's forward
-    is the one on cesium's own: q, k and v into 64-row slots, the means from them, every query tile's key tiles a
+    is the one on trio's own: q, k and v into 64-row slots, the means from them, every query tile's key tiles a
     list, the output back where the rows are, gate and all."""
-    from cesium.group import Group
-    from cesium.kernels import native
+    from trio_engine.group import Group
+    from trio_engine.kernels import native
 
     root, _ = h3_checkpoint
     bundle, fused = h3_fasth3
@@ -378,7 +378,7 @@ def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(h3_chec
     student's forward."""
     from dataclasses import replace
 
-    from cesium.group import Group
+    from trio_engine.group import Group
 
     root, _ = h3_checkpoint
     bundle, fused = h3_fasth3

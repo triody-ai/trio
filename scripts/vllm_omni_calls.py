@@ -1,10 +1,10 @@
-"""PersonaPlex calls against vLLM-Omni's duplex endpoint, with vLLM-Omni's own client, timed as cesium's are.
+"""PersonaPlex calls against vLLM-Omni's duplex endpoint, with vLLM-Omni's own client, timed as trio's are.
 
-Run by scripts/modal_cesium_compare.py::calls in vLLM-Omni's environment.  The workload is the ruler's `call`
-(python/cesium/bench/workloads/call.json): the same clip a frame every 80 ms, the same persona with a mark of
+Run by scripts/modal_trio_compare.py::calls in vLLM-Omni's environment.  The workload is the ruler's `call`
+(python/trio_engine/bench/workloads/call.json): the same clip a frame every 80 ms, the same persona with a mark of
 its own, the same clock started `settle` seconds after the line opens, shared by calls that come in together.
 What it writes are the ruler's records, [session, pos, t, n] a frame of audio back, and how late this client
-itself was giving each frame; cesium.bench.ruler reads them.
+itself was giving each frame; trio_engine.bench.ruler reads them.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def microphone(clip: str, seconds: float) -> list[bytes]:
 
 
 async def call(a, i: int, t0: float, mic: list[bytes], out: dict) -> None:
-    # When this call opens: cesium.bench.workload.arrival, written out here since this runs without cesium.
+    # When this call opens: trio_engine.bench.workload.arrival, written out here since this runs without trio.
     at = i * a.stagger + a.within * int(hashlib.sha256(f"{a.nonce}/{i}/at".encode()).hexdigest()[:12], 16) / (1 << 48)
     await asyncio.sleep(at)
     mark = hashlib.sha256(f"{a.nonce}/{i}".encode()).hexdigest()[:12]

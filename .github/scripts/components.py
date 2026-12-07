@@ -1,4 +1,4 @@
-"""The components of cesium, in the order they depend on one another.
+"""The components of trio, in the order they depend on one another.
 
 A component is a part that can be changed, tested and measured alone: the scheduler, the kernels, the models,
 the servers.  A row says where it lives, which earlier rows it may import (`needs`), and how it is tested on
@@ -7,7 +7,7 @@ reaches only the rows below it.
 
 Three things are read from here, and from nowhere else:
 
-    check     every import in python/cesium goes to a row its own row needs, and no module is in a cycle
+    check     every import in python/trio_engine goes to a row its own row needs, and no module is in a cycle
     select    what a change has to run: the tests of the rows it touched, and of the rows that need them.
               A model is not a row.  A change to one runs the tests named for it; a change under the models
               runs a model of each way to advance, however many models there are
@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "python/cesium"
+PACKAGE = "python/trio_engine"
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ class Component:
     gpu: tuple[str, ...] = ()
     run: tuple[str, ...] = ()
     alone: bool = False
-    """It imports nothing of cesium, and reaches what it needs through an API."""
+    """It imports nothing of trio, and reaches what it needs through an API."""
 
 
 def modules(*names: str) -> tuple[str, ...]:
@@ -143,7 +143,7 @@ COMPONENTS = (
     ),
     Component(
         "bench",
-        "`cesium bench`: a server started and measured from outside",
+        "`trio bench`: a server started and measured from outside",
         modules("bench/local"),
         ("catalog", "readings", "serving"),
         ("tests/bench/",),
@@ -219,7 +219,7 @@ def owner(path: str, components: tuple[Component, ...] | None = None) -> Compone
 
 
 def imports(path: Path, module: str, package: bool) -> list[tuple[int, str]]:
-    """Every module of cesium `path` imports, wherever in the file, with its line: (line, "cesium.x.y")."""
+    """Every module of trio `path` imports, wherever in the file, with its line: (line, "trio_engine.x.y")."""
     found = []
 
     def walk(node: ast.AST) -> None:
@@ -233,10 +233,10 @@ def imports(path: Path, module: str, package: bool) -> list[tuple[int, str]]:
                     stem = ".".join(base + ([child.module] if child.module else []))
                 else:
                     stem = child.module or ""
-                if stem.split(".")[0] == "cesium":
+                if stem.split(".")[0] == "trio_engine":
                     found.extend((child.lineno, f"{stem}.{alias.name}") for alias in child.names)
             elif isinstance(child, ast.Import):
-                found.extend((child.lineno, a.name) for a in child.names if a.name.split(".")[0] == "cesium")
+                found.extend((child.lineno, a.name) for a in child.names if a.name.split(".")[0] == "trio_engine")
             walk(child)
 
     walk(ast.parse(path.read_text(), str(path)))
@@ -244,7 +244,7 @@ def imports(path: Path, module: str, package: bool) -> list[tuple[int, str]]:
 
 
 def file_of(name: str, root: Path) -> str | None:
-    """The file a dotted name of cesium is, or is in: `cesium.models.h3.Requests` is models/h3/__init__.py."""
+    """The file a dotted name of trio is, or is in: `trio_engine.models.h3.Requests` is models/h3/__init__.py."""
     parts = name.split(".")[1:]
     while True:
         base = root.joinpath(PACKAGE, *parts)
@@ -265,7 +265,7 @@ def graph(root: Path = ROOT) -> dict[str, list[tuple[int, str]]]:
     for path in sorted((root / PACKAGE).rglob("*.py")):
         relative = path.relative_to(root / PACKAGE).with_suffix("").parts
         package = path.name == "__init__.py"
-        module = ".".join(("cesium", *relative[: -1 if package else None]))
+        module = ".".join(("trio_engine", *relative[: -1 if package else None]))
         here = str(path.relative_to(root))
         seen = {}
         for line, name in imports(path, module, package):
@@ -362,9 +362,9 @@ def problems(root: Path = ROOT, components: tuple[Component, ...] = COMPONENTS) 
                             if isinstance(node, ast.Import)
                             else []
                         )
-                        if any(name.split(".")[0] == "cesium" for name in names):
+                        if any(name.split(".")[0] == "trio_engine" for name in names):
                             wrong.append(
-                                f"{path.relative_to(root)}:{node.lineno}: imports cesium.  {c.name} is a program "
+                                f"{path.relative_to(root)}:{node.lineno}: imports trio_engine.  {c.name} is a program "
                                 f"of its own and reaches a server through its API."
                             )
     for ring in cycles(edges):

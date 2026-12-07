@@ -1,7 +1,7 @@
 {
  "gpu": "NVIDIA H100 80GB HBM3",
  "gpus": 2,
- "cesium": {
+ "trio": {
   "ours": [
    {
     "workload": "spoken-chat",

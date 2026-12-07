@@ -2,7 +2,7 @@
 
 Qwen2.5-Omni hears, sees and speaks. An encoder reads audio clips and
 pictures, the thinker writes the answer, the talker turns it into speech
-codes and token2wav into sound. cesium runs all four as one graph under
+codes and token2wav into sound. trio runs all four as one graph under
 one scheduler, with the deadline of every sample set by when a listener
 will play it.
 
@@ -14,20 +14,20 @@ Text, speech and pictures in; text and speech out.
   aloud, first audio after 2.7 s) and on an L4. Neither holds a spoken
   answer on the ruler's clock, which wants audio from 2 s after the
   question: on the L4 the first audio came at 3.1 s
-  ([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+  ([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
   Text is on time on both. Larger cards were not measured with this
   model.
 - **The `omni` extra.** token2wav, the encoder and the feature extractor
   that reads a clip are built from `transformers`' classes:
 
     ```bash
-    pip install 'cesium-engine[omni]'
+    pip install 'trio-engine[omni]'
     ```
 
 ## Serve it
 
 ```bash
-cesium serve Qwen/Qwen2.5-Omni-3B
+trio serve Qwen/Qwen2.5-Omni-3B
 ```
 
 It takes one GPU.
@@ -100,13 +100,13 @@ none. One spoken answer's first audio is at 3.1 s; once it starts, the
 audio comes at a real-time factor of 0.67, and the text is on time (49 ms
 to the first word, 35 ms a token). On an A10G, before token2wav batched
 across requests, one answer's first audio was at 4.5 s
-([bench/results/cesium-voices](https://github.com/justkyriecai/cesium/tree/main/bench/results/cesium-voices)).
+([bench/results/trio-voices](https://github.com/justkyriecai/trio/tree/main/bench/results/trio-voices)).
 
 So measure the card you have:
 
 ```bash
-cesium bench qwen-omni --url http://localhost:8000   # against a server already running
-cesium bench qwen-omni                               # or one of its own: stop yours first
+trio bench qwen-omni --url http://localhost:8000   # against a server already running
+trio bench qwen-omni                               # or one of its own: stop yours first
 ```
 
 ## Limits

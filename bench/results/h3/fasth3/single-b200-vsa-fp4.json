@@ -29,7 +29,7 @@
  "quantize_rows_exact": true,
  "load_s": 36.7,
  "step_fp8": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 1.5865,
   "kinds_s": {
    "attention": 0.7309,
@@ -90,7 +90,7 @@
   }
  },
  "step_fp4": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 1.4367,
   "kinds_s": {
    "attention": 0.6976,

@@ -912,7 +912,7 @@
   "startup_s": 46.3
  },
  "engine": {
-  "serve": "cesium serve --pipeline personaplex --sessions 128",
+  "serve": "trio serve --pipeline personaplex --sessions 128",
   "startup_s": 267,
   "switch_interval": "default"
  },

@@ -1,9 +1,9 @@
 # Playground
 
-A cesium server tried from a browser, by a program that is not the server.
+A trio server tried from a browser, by a program that is not the server.
 
 ```bash
-cesium serve Qwen/Qwen2.5-0.5B-Instruct                      # the server, on 8000
+trio serve Qwen/Qwen2.5-0.5B-Instruct                      # the server, on 8000
 python playground/app.py --api-base http://localhost:8000    # the pages, on 7860
 ```
 
@@ -23,7 +23,7 @@ opens the page with the room filling.
 
 The playground passes what the page asks (`/v1/...`, the `/v1/realtime`
 WebSocket) to the server at `--api-base`, and opens the room's sessions
-there itself. It imports nothing of cesium and is not in the wheel: it is
+there itself. It imports nothing of trio and is not in the wheel: it is
 a client, and what it shows is what the API gives any client.
 
 | File | |

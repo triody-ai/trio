@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.pipeline import Pipeline
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.pipeline import Pipeline
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -138,7 +138,7 @@ def canvas(root, frames=124, height=32, width=64) -> h3.Canvas:
 
 
 def tokens(root) -> list[int]:
-    from cesium.tokenizer import Tokenizer
+    from trio_engine.tokenizer import Tokenizer
 
     return Tokenizer(root / "tokenizer").encode(PROMPT)
 
@@ -152,7 +152,7 @@ def fasth3(h3_checkpoint, tmp_path_factory):
     """A FastH3 bundle laid out as FastVideo's, for the tiny transformer: its manifest, and a dense variant with
     edits of every kind the real one makes (low-rank pairs on every block's attention, MLP and AdaLN projections,
     full-rank diffs on the patch, text, time and output projections and on norms, bias diffs).  With it, the
-    fused weights by the format's rule, `W + B @ A + diff` in float32, written out here and not by cesium."""
+    fused weights by the format's rule, `W + B @ A + diff` in float32, written out here and not by trio."""
     from diffusers import MiniMaxH3Transformer3DModel
     from safetensors.torch import save_file
 

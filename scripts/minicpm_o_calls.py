@@ -1,6 +1,6 @@
-"""MiniCPM-o 4.5 calls on cesium's engine: held to the vendor's loop token for token, then read as SGLang-Omni's are.
+"""MiniCPM-o 4.5 calls on trio's engine: held to the vendor's loop token for token, then read as SGLang-Omni's are.
 
-A call is its microphone, PCM16 at 16 kHz, heard by cesium's ear (`--mic`), and its answer the waveform cesium's
+A call is its microphone, PCM16 at 16 kHz, heard by trio's ear (`--mic`), and its answer the waveform trio's
 flow and vocoder make of the speech decoder's codes (`--wave`): the whole model.  Without `--mic` a call is
 given as the backbone reads one (`heard`: ten vectors a second, what the vendor's audio encoder made of the
 microphone, written down by scripts/minicpm_o_vendor.py) and `Heard` stands in for the ear and does no math;
@@ -8,7 +8,7 @@ without `--wave` it ends at the codes.  A result says which it was (`scope`).
 
     check   one call, greedy, a second at a time: `omni.text` and `speech.s3` against the vendor's.  The vendor
             never speaks a unit that ends a turn and then listens, and leaves its speech decoder in the turn
-            that is over (tests/support/minicpm_o.py says why cesium does not follow it): the codes are
+            that is over (tests/support/minicpm_o.py says why trio does not follow it): the codes are
             compared up to the first such unit, the text to the end.
     calls   N calls at once in real time, each opened where scripts/sglang_omni_calls.py opens it and given a
             tenth of a second at a time on the one beat a server gives every call's audio on; a level a
@@ -37,14 +37,14 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from cesium._core import Refused
+from trio_engine._core import Refused
 
-from cesium import pipeline
-from cesium.engine import Clock, Engine, chunk_for
-from cesium.models import minicpm_o as mo
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
-from cesium.tokenizer import Tokenizer
+from trio_engine import pipeline
+from trio_engine.engine import Clock, Engine, chunk_for
+from trio_engine.models import minicpm_o as mo
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
+from trio_engine.tokenizer import Tokenizer
 
 UNIT = 1.0
 SLICES = 10  # positions of the microphone to a unit: a tenth of a second each
@@ -255,7 +255,7 @@ def units_of(text: list[tuple[float, int]], t: mo.Tokens) -> list[tuple[float, l
 
 def check(a) -> None:
     call = torch.load(a.call, weights_only=False)
-    assert call["greedy"], "the vendor's call was drawn, not greedy: nothing to hold cesium to"
+    assert call["greedy"], "the vendor's call was drawn, not greedy: nothing to hold trio to"
     dtype = getattr(torch, a.dtype)
     engine, p, omni, speech, prompt, ear = served(a, call, dtype, 4)
     ear.made = [] if a.mic else None
@@ -300,7 +300,7 @@ def check(a) -> None:
     text = [token for _, token in tokens_of(events, "omni.text")]
     codes = [code for _, code in tokens_of(events, "speech.s3")]
     want_text = [token for ids, _, _, _ in call["units"] for token in ids]
-    # The vendor's codes are cesium's until the vendor drops a turn's last words: a unit with words that listened.
+    # The vendor's codes are trio's until the vendor drops a turn's last words: a unit with words that listened.
     left = next((k for k, (ids, _, _, listened) in enumerate(call["units"]) if listened and ids[0] != t.listen), None)
     held = call["units"][:left]
     want_codes = [code for _, spoken, _, _ in held for code in spoken or []]
@@ -313,11 +313,11 @@ def check(a) -> None:
         "dtype": a.dtype,
         "vendor_dtype": call["dtype"],
         "seconds": len(call["units"]),
-        "text": {"vendor": len(want_text), "cesium": len(text), "agree": same_text},
-        "codes": {"vendor": len(want_codes), "cesium": len(codes), "agree": same_codes, "units_held": len(held)},
+        "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
+        "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
         "turns": {
             "vendor": sum(end for _, _, end, _ in call["units"]),
-            "cesium": sum(e.kind == "paused" and e.stream == "speech.s3" for _, e in events),
+            "trio": sum(e.kind == "paused" and e.stream == "speech.s3" for _, e in events),
         },
         "token_for_token": text == want_text and codes[: len(want_codes)] == want_codes,
         "took_s": round(took, 2),
@@ -328,7 +328,7 @@ def check(a) -> None:
             out[name]["first_difference"] = {
                 "at": same,
                 "vendor": want[same : same + 8],
-                "cesium": got[same : same + 8],
+                "trio": got[same : same + 8],
             }
     if a.mic:
         # The ear's own vectors against the vendor's, which are float32: the largest difference, beside how
@@ -576,7 +576,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
         for s, v in after["streams"].items()
     }
     return {
-        "engine": "cesium",
+        "engine": "trio",
         "scope": ("the ear, " if a.mic else "the audio encoder's vectors given, ")
         + ("the eye (a frame a second), " if a.camera is not None else "")
         + "the backbone, the speech decoder"
@@ -726,21 +726,21 @@ def main() -> None:
         )
         s.add_argument("--dtype", default="bfloat16", choices=["float32", "bfloat16"])
         s.add_argument("--device", default="cuda")
-        s.add_argument("--wave", action="store_true", help="the codes spoken, by cesium's flow and vocoder")
+        s.add_argument("--wave", action="store_true", help="the codes spoken, by trio's flow and vocoder")
         s.add_argument("--steps", type=int, default=10, help="the flow's Euler steps; the checkpoint's own is 10")
         s.add_argument("--flow-dtype", default="float32", choices=["float32", "float16", "bfloat16"])
         s.add_argument("--flow-rows", type=int, default=64, help="the most turns the flow speaks as one batch")
         s.add_argument("--memory", type=float, default=0.9, help="the arena's share of the device")
         s.add_argument("--slots", type=int, help="the most calls the server is made for, of all that come")
         s.add_argument(
-            "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by cesium's ear"
+            "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by trio's ear"
         )
         s.add_argument(
             "--camera",
             type=Path,
             nargs="*",
             help="with --mic: what the call's camera shows, a picture a second in turn (two of the checkpoint's "
-            "own unless named), seen by cesium's eye",
+            "own unless named), seen by trio's eye",
         )
         s.add_argument(
             "--voice", type=Path, help="the voice's reference, a wav; the checkpoint's HT_ref_audio.wav unless said"

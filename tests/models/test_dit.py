@@ -5,11 +5,11 @@ import json
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models.dit import Dit
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.models.dit import Dit
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
 

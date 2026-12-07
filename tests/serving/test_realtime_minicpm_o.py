@@ -1,4 +1,4 @@
-"""Calls of MiniCPM-o's on a CPU: the tiny checkpoint of the model's own tests, served as `cesium serve` serves
+"""Calls of MiniCPM-o's on a CPU: the tiny checkpoint of the model's own tests, served as `trio serve` serves
 one, with a stand-in that does no math for the flow and the vocoder.  What is held here is the server's side of
 a call of this model, which is not PersonaPlex's: it hears at one rate and speaks at another, tells three of
 its steppers something when a call begins, and answers a second with a second of sound or with nothing."""
@@ -12,13 +12,13 @@ import pytest
 import torch
 from starlette.testclient import TestClient
 
-from cesium.api import create_app
-from cesium.calls import Duplex, Sees
-from cesium.models import minicpm_o as mo
-from cesium.models.minicpm_o import call as line
-from cesium.server import Server
-from cesium.stepper import Binding, Manifest, Stepper
 from support.minicpm_o import make
+from trio_engine.api import create_app
+from trio_engine.calls import Duplex, Sees
+from trio_engine.models import minicpm_o as mo
+from trio_engine.models.minicpm_o import call as line
+from trio_engine.server import Server
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 SECOND = 24000

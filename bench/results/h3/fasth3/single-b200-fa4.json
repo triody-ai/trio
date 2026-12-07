@@ -53,7 +53,7 @@
   }
  },
  "step": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 2.794,
   "kinds_s": {
    "attention": 1.5966,

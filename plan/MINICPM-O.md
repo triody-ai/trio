@@ -5,8 +5,8 @@
 `plan/DUPLEX.md` 把全双工定成「输入流不关」，PersonaPlex 已按它做完；MiniCPM-o 4.5
 那一半（四个 stepper、`response.cancel`）没动，`per_element=0`（取一个元素、采到停、
 等下一个）在 core 里建好了却没有使用者。这条分支把它接进来：麦克风加摄像头进，文字加
-语音出，`/v1/realtime` 同一个端点，`cesium serve openbmb/MiniCPM-o-4_5` 一条命令。
-语音通话、`response.cancel`、摄像头一条分支做完；声带（flow + HiFT）在 cesium 里原生
+语音出，`/v1/realtime` 同一个端点，`trio serve openbmb/MiniCPM-o-4_5` 一条命令。
+语音通话、`response.cancel`、摄像头一条分支做完；声带（flow + HiFT）在 trio 里原生
 重写，厂商包只当 oracle。动手之前先量 SGLang-Omni 在同一张卡上的路数，冻结成基线。
 
 ## 一句话
@@ -134,7 +134,7 @@ stepper 怎么说「这一段完了」：`step` 返回的输出可以带关闭�
 
 ## 模型代码
 
-`python/cesium/models/minicpm_o/`，一个文件一个部分，从 `cesium.models.minicpm_o` 取名字：
+`python/trio_engine/models/minicpm_o/`，一个文件一个部分，从 `trio_engine.models.minicpm_o` 取名字：
 
 | 文件 | 内容 | 复用 |
 |---|---|---|
@@ -191,13 +191,13 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
   对拍 `omni.text` 和 `speech.s3` 逐 token 相等：听、说、被预算切断、轮末、连着两轮、
   带画面、滑窗、三路并发与前缀共享。`hear`、`see` 的向量对厂商编码器 `atol`。
 - **flow / hift**：对 `stepaudio2.Token2wav.stream`，同样的切块、注入同一个噪声缓冲，波形
-  `atol`；厂商包和真权重在场才跑（`-m model`，照 `CESIUM_MIMI` 那条）。
+  `atol`；厂商包和真权重在场才跑（`-m model`，照 `TRIO_MIMI` 那条）。
 - **kernels**：不新增 kernel；若 DiT 或 HiFT 要快的，先有 torch 参考和对比测试。
 - **serving**（`tests/serving/test_realtime.py`）：tiny MiniCPM-o 加不做数学的 `flow`，
   在 CPU 上走完整通话：每段一个 response、`response.cancel` 之后不再有这一轮的音频、
   画面事件进 `cam`、两个采样率、容量满时拒绝。`test_catalog.py` 守住文档的表。
 - **GPU**（真权重，H200）：一段录音回放，贪心下 text 和 S3 与厂商代码逐 token 相等；对着
-  麦克风和摄像头打一通；`cesium bench minicpm-o` 量零迟到路数，结果进
+  麦克风和摄像头打一通；`trio bench minicpm-o` 量零迟到路数，结果进
   `bench/results/minicpm-o/`。
 - 每一步结束：`pre-commit run --all-files`，`core/src/sched/` 里没有任何模型的名字，
   `mkdocs build --strict`。
@@ -208,7 +208,7 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 |---|---|---|
 | 0 | worktree、分支、`plan/MINICPM-O.md` | 这份稿在仓库里 |
 | 1 | 第 1、2 条 core 改动，带测试 | `cargo test` 过，PersonaPlex 不变 |
-| 2 | `layout`、`hear`、`omni`、`speech`，tiny 对拍；`pipeline.minicpm_o`（先只有 `mic`） | `cesium explain minicpm-o`；text 与 S3 和参考逐 token 一致 |
+| 2 | `layout`、`hear`、`omni`、`speech`，tiny 对拍；`pipeline.minicpm_o`（先只有 `mic`） | `trio explain minicpm-o`；text 与 S3 和参考逐 token 一致 |
 | 3 | `flow`、`hift`、`voice`，对拍厂商 | 一段 S3 出一段波形，和参考一致 |
 | 4 | 服务：`duplex` 的约定、两个采样率、每段一个 response、assembly、catalog、cookbook、playground | 浏览器里打一通语音电话 |
 | 5 | GPU：真权重对拍、CUDA graph、bench | 一张卡的零迟到路数 |
@@ -244,7 +244,7 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 |---|---|---|
 | SGLang-Omni，文档默认 / 它自己记录里的内存配方 / 加 torch.compile | 48 | 64 路迟到 1.4% 到 2.0% |
 | SGLang-Omni，再加声码半精度（它列出的最强一档） | 64 | 72 路迟到 8.9%，80 路 15.9% |
-| cesium，主干加 speech decoder（没有耳朵和声带） | 104 | 96 路零迟到，112 路迟到 1.4% |
+| trio，主干加 speech decoder（没有耳朵和声带） | 104 | 96 路零迟到，112 路迟到 1.4% |
 
 真权重第一次加载，fp32 贪心下 `omni.text` 282 个、`speech.s3` 50 个与厂商的 `MiniCPMODuplex`
 逐 token 相等；bf16 下文字全等，码在第 14 个分叉。
@@ -292,10 +292,10 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 | | 守得住的路数 | 备注 |
 |---|---|---|
 | SGLang-Omni（最强一档） | 64 | 4/5760 迟到，中位 88 ms、第 99 百分位 830 ms；72 路迟到 8.9% |
-| cesium，整个模型 | 112 | 0/10080 迟到，138 / 576 ms；要更多时接入 119 到 144 路，全部准时，其余拒绝 |
-| cesium，检查点自己的 10 步 | 96 | 11/8640 迟到，132 / 726 ms |
+| trio，整个模型 | 112 | 0/10080 迟到，138 / 576 ms；要更多时接入 119 到 144 路，全部准时，其余拒绝 |
+| trio，检查点自己的 10 步 | 96 | 11/8640 迟到，132 / 726 ms |
 
-提问到第一声：cesium 中位 1.30 到 1.35 秒，它 1.76 秒。
+提问到第一声：trio 中位 1.30 到 1.35 秒，它 1.76 秒。
 
 **沿路的六处。**
 
@@ -359,7 +359,7 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 `tests/serving/test_realtime_minicpm_o.py` 在 CPU 上用微型权重和不做数学的声带打一通电话。
 
 **没做的。** `response.cancel`（第 4 条的截断）；WebRTC 的视频轨；playground 通话页、LiveKit 插件、
-`bench/client.py` 还按 24 kHz / 1920 收发，没有读 `session.created`；`cesium bench minicpm-o`
+`bench/client.py` 还按 24 kHz / 1920 收发，没有读 `session.created`；`trio bench minicpm-o`
 没有 workload；一个音色第一次被点到时在事件循环上加载（几秒，一次）。
 
 **第四轮量到的。**（数字和读法在 `bench/results/minicpm-o/README.md` 的 "The fourth round"。）
@@ -367,10 +367,10 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 | | 守得住的路数 | 备注 |
 |---|---|---|
 | SGLang-Omni（最强一档，音频） | 64 | 冻结的基线 |
-| cesium，音频，声码器任意长度成批 | 144 | 3/12960 迟到，150 / 640 ms；要 160 路时接入 149 路，全部准时 |
-| cesium，带摄像头（每秒一帧，context 8192） | 32 | 1/2880 迟到，154 / 592 ms；没有再往上要 |
+| trio，音频，声码器任意长度成批 | 144 | 3/12960 迟到，150 / 640 ms；要 160 路时接入 149 路，全部准时 |
+| trio，带摄像头（每秒一帧，context 8192） | 32 | 1/2880 迟到，154 / 592 ms；没有再往上要 |
 
-真权重上：带帧的 30 秒电话与厂商逐 token 相等（文字 119、码 163）；`cesium serve` 起来后用
+真权重上：带帧的 30 秒电话与厂商逐 token 相等（文字 119、码 163）；`trio serve` 起来后用
 `examples/realtime.py` 走 WebSocket 打了一通，30 秒麦克风上行、9.3 秒语音下行、零迟到。
 
 **这一轮才看见的两件事。**

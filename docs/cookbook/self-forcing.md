@@ -4,7 +4,7 @@
 distilled to make a video three latent frames at a time, each block in
 four denoising steps over the keys and values of the blocks before it. A
 video can be watched while it is made, and its prompt changed while it
-plays. In cesium a block is a step of an autoregressive node, its keys
+plays. In trio a block is a step of an autoregressive node, its keys
 and values a page, and the video's frames a stream on a clock: every
 block is due when it plays, 0.75 s apart at 16 fps.
 
@@ -28,13 +28,13 @@ What that gives a server:
 - **A GPU.** One H200 keeps one video at 16 fps, 832×480: its first
   frames come 0.40 s after it is asked for, and over thirty seconds no
   frame came after a player that started at the first would have shown
-  it (`cesium bench self-forcing`, three runs). A second video is
-  refused; the recipe (`cesium/cookbook/self-forcing/h200.toml`) sets
+  it (`trio bench self-forcing`, three runs). A second video is
+  refused; the recipe (`trio_engine/cookbook/self-forcing/h200.toml`) sets
   one. Smaller cards were not measured.
 - **The `self-forcing` extra:**
 
     ```bash
-    pip install 'cesium-engine[self-forcing]'
+    pip install 'trio-engine[self-forcing]'
     ```
 
 - The weights of
@@ -46,7 +46,7 @@ What that gives a server:
 ## Serve it
 
 ```bash
-cesium serve gdhe17/Self-Forcing
+trio serve gdhe17/Self-Forcing
 ```
 
 The server makes one video to time a block before it says it is up: a
@@ -91,7 +91,7 @@ leaves unsaid:
 | Field | |
 |---|---|
 | `seconds` | As long as asked. The model was trained on five, and holds its window of seven blocks after that. |
-| `size` | The server's (`cesium serve --size`), 832×480 by default. |
+| `size` | The server's (`trio serve --size`), 832×480 by default. |
 | `seed` | The noise of every block is a function of the seed, the block and the step, so a seed makes one video, alone or beside others. |
 
 ## How it was checked
@@ -101,7 +101,7 @@ token for token in float32 (`tests/models/test_self_forcing.py`): the
 generator against Wan's transformer run over the whole video under the
 mask the vendor's loop amounts to, past its window and across a change
 of prompt; the decoder against the VAE's decode of the whole video. On
-the real weights, `scripts/self_forcing_vendor.py` runs cesium and the
+the real weights, `scripts/self_forcing_vendor.py` runs trio and the
 vendor's `CausalInferencePipeline` from the same noise and says how far
 apart they are, a block at a time, from the same prompt states. In bf16
 they are about as far apart as the vendor is from itself with another
@@ -136,7 +136,7 @@ own past does.
   server's first video), it holds none, and the blocks run ahead.
 - **Prompts given faster than blocks are made are each encoded**, in
   turn, and each steers a block: the encoder does not skip to the newest.
-- **One size a server**, `cesium serve --size WIDTHxHEIGHT` (832×480 by
+- **One size a server**, `trio serve --size WIDTHxHEIGHT` (832×480 by
   default, what the model was distilled at; any frame of whole 16-pixel
   patches), always at the model's 16 fps. Only 832×480 is checked against
   the vendor's loop.

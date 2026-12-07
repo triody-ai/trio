@@ -140,4 +140,4 @@ makes the cache work for them too.
 ## Vision for the text models
 
 Qwen3.5's vision encoder is a window stepper with its own layout of
-positions (interleaved mrope); the mechanism is the cesium encoder's.
+positions (interleaved mrope); the mechanism is the trio encoder's.

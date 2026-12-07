@@ -55,7 +55,7 @@
   }
  },
  "step_bf16": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 2.0615,
   "kinds_s": {
    "gemm": 1.0569,
@@ -90,7 +90,7 @@
   "S": 37917
  },
  "step_fp8": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 1.6164,
   "kinds_s": {
    "attention": 0.7245,

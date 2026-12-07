@@ -9,7 +9,7 @@ import torch
 pytest.importorskip("moshi")
 from moshi.models import lm as kyutai
 
-from cesium.models import moshi as pp
+from trio_engine.models import moshi as pp
 
 DIM, LAYERS, HEADS, FFN = 64, 2, 4, 176
 DEP_DIM, DEP_LAYERS, DEP_HEADS, DEP_FFN = 32, 2, 2, 88

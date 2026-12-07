@@ -254,7 +254,7 @@
   "startup_s": 0.03
  },
  "engine": {
-  "serve": "cesium serve --pipeline personaplex --sessions 128",
+  "serve": "trio serve --pipeline personaplex --sessions 128",
   "request": {
    "chunk": 480,
    "seconds": 200

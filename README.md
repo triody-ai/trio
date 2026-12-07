@@ -1,4 +1,4 @@
-<h1 align="center">cesium</h1>
+<h1 align="center">trio</h1>
 <h3 align="center">
 The first realtime-native inference engine for live models
 </h3>
@@ -7,17 +7,17 @@ The first realtime-native inference engine for live models
 </p>
 
 <p align="center">
-<a href="https://pypi.org/project/cesium-engine/"><img alt="PyPI" src="https://img.shields.io/pypi/v/cesium-engine"></a>
+<a href="https://pypi.org/project/trio-engine/"><img alt="PyPI" src="https://img.shields.io/pypi/v/trio-engine"></a>
 <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
 <!-- Discord badge goes here once the server exists. -->
 </p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <b>Discord</b> (soon) |
+| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <b>Discord</b> (soon) |
 </p>
 
 <p align="center">
-<b>2026-12</b>: cesium is open source, as a research preview. Tech blog coming soon.
+<b>2026-12</b>: trio is open source, as a research preview. Tech blog coming soon.
 </p>
 
 <!-- Demo video goes here: a call with PersonaPlex, interrupted mid-answer, ~20 s. -->
@@ -26,13 +26,13 @@ The first realtime-native inference engine for live models
 
 ## About
 
-**cesium is the first realtime-native inference engine for live models:**
+**trio is the first realtime-native inference engine for live models:**
 voices that listen while they speak, and next, video steered as it plays
 and robots that act as they see. A live model
 holds a session for minutes and answers on a clock, where a late step is
 a stutter the user hears. Today's engines split it into a chain of stages,
 each with its own scheduler and its own slice of GPU memory, so nobody
-schedules for the moment the user hears the answer. cesium runs every
+schedules for the moment the user hears the answer. trio runs every
 stage of every session under [one deadline scheduler](docs/DESIGN.md) and
 one memory arena per GPU: 128 full-duplex calls on one H100 at 46 ms, no
 frame late, and first audio 8.5x sooner than vLLM-Omni
@@ -46,9 +46,9 @@ machine with an NVIDIA GPU. Its weights are gated: accept the license on
 first.
 
 ```bash
-pip install 'cesium-engine[duplex]'
+pip install 'trio-engine[duplex]'
 hf auth login
-cesium serve nvidia/personaplex-7b-v1
+trio serve nvidia/personaplex-7b-v1
 ```
 
 When the server says it is ready, start the playground from a clone of
@@ -60,14 +60,14 @@ python playground/app.py --api-base http://localhost:8000
 
 Open <http://localhost:7860>, press **Call** and talk. Interrupt it.
 
-No GPU? `cesium serve Qwen/Qwen2.5-0.5B-Instruct` answers on a laptop
+No GPU? `trio serve Qwen/Qwen2.5-0.5B-Instruct` answers on a laptop
 CPU, through OpenAI's API. The [quickstart](docs/get_started/quickstart.md)
 goes on from here, and [installation](docs/get_started/installation.md)
 has the other extras, the Docker image and building from source.
 
 ## Models
 
-Each row is one `cesium serve` away and has a page in the
+Each row is one `trio serve` away and has a page in the
 [cookbook](docs/cookbook/): what it needs, how to call it, and what a
 machine was measured to keep.
 
@@ -92,12 +92,12 @@ Qwen3.8.
 
 | | |
 |---|---|
-| [Get started](docs/get_started/quickstart.md) | Serve a model, call it from OpenAI's client, measure it with `cesium bench` |
+| [Get started](docs/get_started/quickstart.md) | Serve a model, call it from OpenAI's client, measure it with `trio bench` |
 | [Deploy](docs/serving/deploy.md) | Which GPUs, how much memory, how many sessions at once, Docker |
 | [In production](docs/serving/production.md) | Admission, `/metrics`, health checks, draining, Kubernetes |
 | [A demo across the internet](docs/get_started/demo.md) | A rented GPU and a TURN relay, so anyone can call it |
 | [API reference](docs/serving/api.md) | Every endpoint, including OpenAI's Realtime API |
-| [Design](docs/DESIGN.md) | What cesium holds to, and why |
+| [Design](docs/DESIGN.md) | What trio holds to, and why |
 | [Roadmap](plan/ROADMAP.md) | What comes next, and what is not supported yet |
 
 ## One more thing: taco
@@ -105,12 +105,12 @@ Qwen3.8.
 taco is a voice in the Mac's notch. Say what you want done; what it
 cannot do itself, it hands to Claude Code, and it tells you what came of
 it when the work is done. Its voice runs on MOSS-Live today and moves to
-a model served by cesium next. It lives on the
-[`island` branch](https://github.com/justkyriecai/cesium/tree/island/island).
+a model served by trio next. It lives on the
+[`island` branch](https://github.com/justkyriecai/trio/tree/island/island).
 
 ## Contributing
 
-cesium welcomes contributions from people and from agents. Each component
+trio welcomes contributions from people and from agents. Each component
 is tested against its own oracle (kernels against torch, models token
 for token against transformers), and one command tells a change what it
 has to pass:
@@ -127,12 +127,12 @@ the components, the checks and what CI runs.
 ## Community
 
 - **Discord**: coming soon.
-- **Questions and bugs**: [GitHub Issues](https://github.com/justkyriecai/cesium/issues).
+- **Questions and bugs**: [GitHub Issues](https://github.com/justkyriecai/trio/issues).
 - **Security issues**: privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Acknowledgements
 
-cesium learns from and builds on [vLLM](https://github.com/vllm-project/vllm),
+trio learns from and builds on [vLLM](https://github.com/vllm-project/vllm),
 [SGLang](https://github.com/sgl-project/sglang),
 [transformers](https://github.com/huggingface/transformers),
 [diffusers](https://github.com/huggingface/diffusers), kyutai's

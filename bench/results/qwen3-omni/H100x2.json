@@ -845,7 +845,7 @@
       }
     ]
   },
-  "cesium": {
+  "trio": {
     "ours": [
       {
         "concurrency": 1,

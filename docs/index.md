@@ -1,4 +1,4 @@
-# cesium
+# trio
 
 The real-time inference engine for live intelligence: full-duplex speech,
 omni models, TTS, text, images and video, with one scheduler for the whole
@@ -9,8 +9,8 @@ piece is due, and the scheduler has one job: nothing is late.
 ## One command
 
 ```bash
-pip install cesium-engine
-cesium serve Qwen/Qwen2.5-0.5B-Instruct
+pip install trio-engine
+trio serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
 A model this small answers on a CPU. When the server is up it says what it
@@ -34,11 +34,11 @@ checkpoint.
 | `h3`           | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`               | `/v1/videos`                               |
 | `self-forcing` | Video played as it is made, steered as it plays   | `gdhe17/Self-Forcing`                | `/v1/videos`                               |
 
-`cesium models` prints this table. Each row has a page in the cookbook:
+`trio models` prints this table. Each row has a page in the cookbook:
 how to serve the model, how to use it, how many sessions a machine was
 measured to keep, and what it needs beside the command: a library, access
 to gated weights (PersonaPlex), or a checkpoint converted first.
-`facebook/DiT-XL-2-256` is served from the directory `cesium convert-dit`
+`facebook/DiT-XL-2-256` is served from the directory `trio convert-dit`
 writes of it, not from the repository as it is
 ([DiT](cookbook/dit.md#what-you-need)).
 

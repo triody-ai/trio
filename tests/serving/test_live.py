@@ -16,10 +16,10 @@ def words(text: str) -> list[int]:
 
 @pytest.fixture(scope="module")
 def service(tmp_path_factory):
-    """cesium serve gdhe17/Self-Forcing on CPU, the tiny checkpoint, as a client sees it."""
+    """trio serve gdhe17/Self-Forcing on CPU, the tiny checkpoint, as a client sees it."""
     from starlette.testclient import TestClient
 
-    from cesium import live
+    from trio_engine import live
 
     root = tmp_path_factory.mktemp("self-forcing")
     make(root)

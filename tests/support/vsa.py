@@ -1,4 +1,4 @@
-"""FastVideo's video sparse attention, written out: the oracle of cesium's."""
+"""FastVideo's video sparse attention, written out: the oracle of trio's."""
 
 import math
 

@@ -30,7 +30,7 @@
  "load_s": 57.6,
  "native": true,
  "step_fp8": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 1.3285,
   "kinds_s": {
    "gemm": 0.5829,
@@ -91,7 +91,7 @@
   }
  },
  "step_fp4": {
-  "attention_kernel": "cesium.kernels.flash.full_attention_fa4",
+  "attention_kernel": "trio_engine.kernels.flash.full_attention_fa4",
   "forward_s": 1.1864,
   "kinds_s": {
    "gemm": 0.4555,

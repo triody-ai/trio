@@ -2,7 +2,22 @@
 
 ## Unreleased
 
-Self-Forcing is served (`cesium serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
+cesium is now trio. The package is `trio-engine` (`import trio_engine`),
+the command is `trio`, the core crate is `trio-core`, the image is
+`ghcr.io/justkyriecai/trio`, the environment variables begin `TRIO_`, the
+metrics `trio:`, the logger is `trio`, and the realtime event a second of
+the microphone is answered by is `trio.unit.done`. Nothing answers to the
+old names: a client that waits for `cesium.unit.done`, or a deployment that
+sets `CESIUM_API_KEY`, is to be changed with the server. Runs kept before
+the rename are read as they are (`trio_engine.bench.goodcall` reads the
+`cesium` wire as `trio`, and `cesium-moshi` as `trio-moshi`). The entries of
+0.9.0 and before keep the names they were written in.
+
+Docs and links name the repository `justkyriecai/trio`
+(https://github.com/justkyriecai/trio,
+https://justkyriecai.github.io/trio/).
+
+Self-Forcing is served (`trio serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
 distilled to make a video three latent frames at a time, played as it is
 made and steered as it plays (`POST /v1/videos/{id}/prompt`). A block is a
 step of an autoregressive node and a page of keys and values, the video's
@@ -11,7 +26,7 @@ one batch, the one due soonest goes first, and a video the card could not
 keep on time is refused at the door. The scheduler gained what it needed
 and no more: a node conditioned on the newest element of its input
 (`Manifest.reads_newest`), rolled back only as far as its window still
-holds, and a beat from a dated stream a node writes. `cesium bench
+holds, and a beat from a dated stream a node writes. `trio bench
 self-forcing` counts a video's frames as its viewer gets them (the
 `video` workload): on an H200 one video plays on time, its first frames
 0.40 s after it is asked for, and a second is refused. A block after the
@@ -19,7 +34,7 @@ first is made as late as it can be (a step the world may still steer
 waits until it has to start), so a prompt plays within about a second
 and a half of being given, however long the video has played.
 
-`cesium serve kyutai/moshiko-pytorch-bf16` (or `moshika`) serves kyutai's
+`trio serve kyutai/moshiko-pytorch-bf16` (or `moshika`) serves kyutai's
 Moshi as a call on `/v1/realtime`, on the model code that serves
 PersonaPlex: what differs between the two checkpoints is read from the
 checkpoint. A Moshi call says nothing of who it is; one that does is
@@ -41,7 +56,7 @@ engine, and the server ends with a status that is not 0, to be
 restarted. It went on before, every step failing and every call let in
 failing with them.
 
-cesium serves Hibiki-Zero, kyutai's simultaneous translator from French,
+trio serves Hibiki-Zero, kyutai's simultaneous translator from French,
 Spanish, Portuguese and German into English (`kyutai/hibiki-zero-3b-pytorch-bf16`),
 as calls on `/v1/realtime`: every call's frame of a beat is one batch
 through Mimi, the model and Mimi again. On one H200 it carries 101 calls
@@ -63,20 +78,20 @@ later. Under random arrivals on an H200 a call's p99 is now 36 ms alone
 and 62 ms at 64 calls.
 
 Every knob the scheduler decides a model's batches and calls by is that
-model's, read from its recipe for the card (`cesium/cookbook/<model>/<card>.toml`),
-and `cesium serve` prints which recipe it serves by. A model with no
+model's, read from its recipe for the card (`trio_engine/cookbook/<model>/<card>.toml`),
+and `trio serve` prints which recipe it serves by. A model with no
 recipe for its card is served by where a tune starts from, and says so.
 
-`cesium serve --context N` keeps N positions of a call in place of the
+`trio serve --context N` keeps N positions of a call in place of the
 model's own, and `--flow-steps` sets MiniCPM-o's Euler steps a chunk, so
 two servers compared keep the same window. MiniCPM-o says when each
-second of the microphone is answered (`cesium.unit.done`), as SGLang-Omni
+second of the microphone is answered (`trio.unit.done`), as SGLang-Omni
 says `sglang.unit.done`. A server prints every thread's stack to its log
 on `SIGUSR1`.
 
-`python -m cesium.bench.caller` drives any of the realtime servers (cesium,
+`python -m trio_engine.bench.caller` drives any of the realtime servers (trio,
 vLLM-Omni, SGLang-Omni) with calls that come and go at random, 20 ms of
-microphone a packet, and `python -m cesium.bench.goodcall` reads its runs:
+microphone a packet, and `python -m trio_engine.bench.goodcall` reads its runs:
 how many Erlangs a card carries with 99 % of calls good within a latency
 budget, and each call's latency against the calls on the line
 (`bench/results/goodcall`).
@@ -107,7 +122,7 @@ the steps it left would be a batch of their own on every beat after, and
 from 192 calls of PersonaPlex up the server fell behind and stayed behind.
 
 How the scheduler sends batches is a value, and a server started with
-`CESIUM_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
+`TRIO_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
 and still does), `greedy` (a batch goes as soon as it can), `window` (a
 fixed time after a stepper first had a step) or `fifo` (every stepper a
 queue by arrival), with the guard a held batch leaves itself and a factor
@@ -122,13 +137,13 @@ beside it: a call holds no more than its window. The door had owed each
 call its window and its prompt again, a sixth more for MiniCPM-o at a
 context of 3200, and let 123 calls onto an H200 that holds 144.
 
-MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
+MiniCPM-o 4.5 is served as a call: `trio serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
 second at a time, with the frame the camera sent in it
 (`input_image_buffer.append`, or a video track over WebRTC); the backbone
 reads a second and says a unit; a turn of speech is a stretch of the
 streams behind it, and the client is told a stretch is whole. `pip
-install 'cesium-engine[minicpm-o]'` brings what a voice is read with.
+install 'trio-engine[minicpm-o]'` brings what a voice is read with.
 
 A caller who has heard enough closes what the model is saying.
 `response.cancel`, of a model that takes turns, closes the stream of its
@@ -168,8 +183,8 @@ now returns a `Served` and knows no server, and `Server` lists no
 modality. For code that drove a `Server` itself: `server.tok`,
 `server.lm`, `server.duplex` and the like are `server.served.tok` and so
 on, `server.playback()` is `server.served.playback()`, `Row.serving` is
-gone (`cesium serve` imports the module a row names), and
-`cesium.server.serving` is `cesium.api.serving`. Nothing a client of the
+gone (`trio serve` imports the module a row names), and
+`trio_engine.server.serving` is `trio_engine.api.serving`. Nothing a client of the
 HTTP API sees has changed.
 
 A manifest reaches the scheduler as it is. `PyScheduler.register` took a
@@ -193,10 +208,10 @@ China missed 676 of its 950 beats). Over UDP a lost packet is silence in
 its place and nothing waits for it; aiortc's own audio jitter buffer,
 which held everything for 320 ms after a lost packet, is replaced by one
 that holds nothing. A server that cannot take UDP (a pod behind a TCP
-proxy) is reached through a TURN relay, `cesium serve --ice-server`. The
+proxy) is reached through a TURN relay, `trio serve --ice-server`. The
 playground calls this way, says under the button which wire a call is
 on and what the browser measures of it, and falls back to the WebSocket
-where it finds no way over UDP. `pip install 'cesium-engine[duplex]'`
+where it finds no way over UDP. `pip install 'trio-engine[duplex]'`
 brings aiortc.
 
 A request may name a `seed` (`/v1/chat/completions`, `/v1/completions`). What
@@ -210,7 +225,7 @@ same speech. Without one, as before.
 the codec does not make a position of every position it reads (seven tokens
 a frame): it now reads again from the frame the cut fell in.
 
-A run can be kept for the schedulers after it to be held to. `cesium bench
+A run can be kept for the schedulers after it to be held to. `trio bench
 ... --keep PATH` writes the engine's journal and, beside it, what its
 replay gives at each number of sessions; a run kept in `bench/journals/`
 is replayed by the tests through the scheduler as it is, on a CPU, in
@@ -218,7 +233,7 @@ seconds, and a session that was on time and is late fails them. A change
 to how the scheduler packs or dates a step is checked where there is no
 card.
 
-`cesium bench` says what a batch of each stepper costs (a batch, a row, a
+`trio bench` says what a batch of each stepper costs (a batch, a row, a
 token), which is what to read before and after a change to one model; and
 it installs with what it imports (httpx), as the MiniCPM-o extra does
 (transformers).
@@ -238,16 +253,16 @@ Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
 `flash-linear-attention` is installed. They were registered behind the
 torch references and never selected.
 
-Every model that needs a library cesium does not install has an extra
-that brings it: `cesium-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
-(transformers) and `cesium-engine[dit]` for DiT (diffusers) are new, and a
+Every model that needs a library trio does not install has an extra
+that brings it: `trio-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
+(transformers) and `trio-engine[dit]` for DiT (diffusers) are new, and a
 server asked for one of them without it says so in a line before it loads
 anything, where it stopped with `ModuleNotFoundError`. The Docker image
 has every extra: it serves MiniCPM-o and takes a call over WebRTC, which
 it did not.
 
-For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
-since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
+For anyone upgrading: `Engine.submit` and `trio.plan`, which have warned
+since 0.9.0, are gone. They are `Engine.open` and `trio_engine.pipeline`.
 
 ## 0.9.0: on time, or refused
 
