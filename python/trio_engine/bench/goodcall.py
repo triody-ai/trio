@@ -38,7 +38,7 @@ RING_S = 5.0
 #: Samples a message, for runs from before a run said so: each wire's packet then.
 PACKET_BEFORE = {"trio": 1920, "vllm-omni": 1920, "trio-minicpm-o": 1600, "sglang-omni": 1280}
 #: Wires by the names runs from before the engine was called trio gave them, so those runs are read as they are.
-RENAMED = {"cesium": "trio", "cesium-minicpm-o": "trio-minicpm-o"}
+RENAMED = {"cesium": "trio", "cesium-moshi": "trio-moshi", "cesium-minicpm-o": "trio-minicpm-o"}
 
 
 def pct(xs, q: float) -> float | None:
