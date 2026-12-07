@@ -11,7 +11,7 @@ and Mimi again.
 
 - **A GPU.** Every number below was measured on one H100 80 GB, with bf16
   weights
-  ([bench/results/personaplex](https://github.com/justkyriecai/cesium/tree/main/bench/results/personaplex)).
+  ([bench/results/personaplex](https://github.com/justkyriecai/trio/tree/main/bench/results/personaplex)).
   Smaller cards were not measured.
 - **CPU cores beside it.** The kept runs reserved eight. A run on a
   container short of cores had every Mimi batch three times slower.
@@ -135,7 +135,7 @@ One H100, calls of 30 s, every caller the same clip:
 A frame is late when its audio comes more than a frame time (80 ms) after
 the microphone gave it. The first row is the engine alone; the others are
 what a client of the server gets
-([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
 Through the server 128 calls of 30 s stay within two frame times but not
 within one.
 
@@ -154,7 +154,7 @@ trio serve nvidia/personaplex-7b-v1 --sessions 128 --max-session-seconds 60
 One H200, calls that come and go at random (Poisson arrivals, calls of 45 s
 at the median), every call sending 20 ms of microphone a packet, both
 servers driven and read by the same client
-([bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall)).
+([bench/results/goodcall](https://github.com/justkyriecai/trio/tree/main/bench/results/goodcall)).
 vLLM-Omni is #8329's stack, at the best of its chunk sizes at each load.
 Each call's p99 latency, from the packet that completes a frame to all of
 its answer, averaged over the calls:

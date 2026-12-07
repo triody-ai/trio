@@ -13,7 +13,7 @@ the other calls'.
 
 - **A GPU.** Every number below was measured on one H200 141 GB, the
   backbone in bf16
-  ([bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o)).
+  ([bench/results/minicpm-o](https://github.com/justkyriecai/trio/tree/main/bench/results/minicpm-o)).
   A server sets aside about 1.7 GB a call: 1.2 GB of the backbone's keys
   and values, a context of 8192 positions, 147 MB of the ear's, and a
   third of a gigabyte for the turn it may be speaking. The calls measured
@@ -121,7 +121,7 @@ model on the same card at five steps, keeps 64. With the camera on, a
 frame a second, 32 calls were asked for and kept, one unit late of 2880.
 The
 runs, and what each found, are in
-[bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o).
+[bench/results/minicpm-o](https://github.com/justkyriecai/trio/tree/main/bench/results/minicpm-o).
 
 These were calls on the engine, driven by `scripts/minicpm_o_calls.py`.
 
@@ -129,7 +129,7 @@ Through the server, against SGLang-Omni's on the same H200, both at 96
 slots and five steps, with calls that come and go at random (Poisson
 arrivals, 45 s at the median) and 20 ms of microphone a packet, each
 call's p99 latency of a unit averaged over the calls
-([bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall)):
+([bench/results/goodcall](https://github.com/justkyriecai/trio/tree/main/bench/results/goodcall)):
 
 | Calls on the line | 1 | 16 | 32 | 48 | 56 | 64 | 72 |
 |---|---|---|---|---|---|---|---|

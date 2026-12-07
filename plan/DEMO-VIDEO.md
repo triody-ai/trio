@@ -25,7 +25,7 @@
 | 5 | 0:50–1:02 | **Low latency 动画。** 一条时间轴：麦克风这一帧进来，扬声器这一帧出去，中间 46 ms，旁边画出 80 ms 一帧的预算条。再切一张对比条：首段音频 trio 0.14 s，vLLM-Omni 1.19 s。 | **Less latency**<br>46 ms mic to speaker<br>First audio 8.5× sooner than vLLM-Omni | tick 回来，和第 1 段呼应 |
 | 6 | 1:02–1:15 | **Live intelligence 的世界。** 通话那一格缩回去，四周长出别的格子：会看摄像头的 MiniCPM-o、开口回答的 Qwen3-Omni、带声音的视频 MiniMax-H3（实心，已经支持）；边看边被操控的视频生成、看着摄像头行动的机器人（空心，接下来）。所有格子连到中间同一个 trio。 | **Live intelligence**<br>One engine for every live model | 音乐起 |
 | 7 | 1:15–1:27 | **One more thing。** 切到 Mac 屏幕录屏：刘海里的 taco 听你说一件事，卡片出现，按 Tab 交给 Claude Code，做完刘海亮起，taco 告诉你结果。 | One more thing<br>**taco**, a voice in your notch, powered by trio | taco 的真实声音 |
-| 8 | 1:27–1:30 | 收尾卡片。 | **trio**<br>More concurrency, less latency, same hardware.<br>`pip install trio-engine` · github.com/justkyriecai/cesium | tick 停 |
+| 8 | 1:27–1:30 | 收尾卡片。 | **trio**<br>More concurrency, less latency, same hardware.<br>`pip install trio-engine` · github.com/justkyriecai/trio | tick 停 |
 
 一共 1 分 30 秒。哪里超时就先砍第 6 段的时长，第 4 段的真实通话不动。
 

@@ -66,7 +66,7 @@ sudo systemctl restart coturn
 
 ```bash
 export PIP_BREAK_SYSTEM_PACKAGES=1 HF_HOME=/workspace/.cache/huggingface
-git clone https://github.com/justkyriecai/cesium && cd cesium
+git clone https://github.com/justkyriecai/trio && cd trio
 pip install -q --ignore-installed cryptography
 pip install -q 'trio-engine[duplex]' -r playground/requirements.txt   # or from the checkout: pip install -e '.[duplex]', with Rust
 hf auth login        # PersonaPlex's weights are gated: accept them on Hugging Face first

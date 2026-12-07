@@ -23,7 +23,7 @@ It downloads the weights, loads them, warms up, and says:
   try      curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
   play     python playground/app.py --api-base http://localhost:8000
   measure  trio bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
-  docs     https://justkyriecai.github.io/cesium/cookbook/llm/
+  docs     https://justkyriecai.github.io/trio/cookbook/llm/
 ```
 
 ## 2. Use it
@@ -56,7 +56,7 @@ for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-The repository's [`examples/`](https://github.com/justkyriecai/cesium/tree/main/examples)
+The repository's [`examples/`](https://github.com/justkyriecai/trio/tree/main/examples)
 has one short program for each kind of model: `chat.py`, `spoken_chat.py`,
 `speech.py`, `image.py`, `video.py`, `realtime.py`.
 

@@ -91,7 +91,7 @@ frame of voice back, a call's p99, the median over calls:
   lets in is whole.
 
 Every run is in
-[bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall).
+[bench/results/goodcall](https://github.com/justkyriecai/trio/tree/main/bench/results/goodcall).
 
 ## Limits
 

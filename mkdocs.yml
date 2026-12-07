@@ -1,8 +1,8 @@
 site_name: trio
 site_description: The real-time inference engine for live intelligence
-site_url: https://justkyriecai.github.io/cesium/
-repo_url: https://github.com/justkyriecai/cesium
-repo_name: justkyriecai/cesium
+site_url: https://justkyriecai.github.io/trio/
+repo_url: https://github.com/justkyriecai/trio
+repo_name: justkyriecai/trio
 edit_uri: edit/main/docs/
 site_dir: target/site
 

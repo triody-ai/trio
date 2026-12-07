@@ -69,7 +69,7 @@ One L4, Qwen2.5-0.5B-Instruct, the `chat` workload (first token within
 1 s, then 20 tokens a second): **186 sessions on time**. At 186, time to
 first token is 729 ms (777 ms p99), 55 ms a token, 3074 tokens a second.
 One session alone has its first token in 13 ms
-([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
 
 One A40, Qwen2.5-1.5B: within 5 to 8% of vLLM 0.32's throughput at 1 to
 64 streams.

@@ -67,8 +67,8 @@ For development, or for a change that is not released yet. This needs a
 Rust toolchain ([rustup.rs](https://rustup.rs)).
 
 ```bash
-git clone https://github.com/justkyriecai/cesium.git
-cd cesium
+git clone https://github.com/justkyriecai/trio.git
+cd trio
 pip install maturin
 maturin develop --release        # builds the Rust core into the environment; run it again after a change in core/
 pip install -e '.[dev]'

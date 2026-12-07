@@ -13,7 +13,7 @@ The first realtime-native inference engine for live models
 </p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <b>Discord</b> (soon) |
+| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <b>Discord</b> (soon) |
 </p>
 
 <p align="center">
@@ -106,7 +106,7 @@ taco is a voice in the Mac's notch. Say what you want done; what it
 cannot do itself, it hands to Claude Code, and it tells you what came of
 it when the work is done. Its voice runs on MOSS-Live today and moves to
 a model served by trio next. It lives on the
-[`island` branch](https://github.com/justkyriecai/cesium/tree/island/island).
+[`island` branch](https://github.com/justkyriecai/trio/tree/island/island).
 
 ## Contributing
 
@@ -127,7 +127,7 @@ the components, the checks and what CI runs.
 ## Community
 
 - **Discord**: coming soon.
-- **Questions and bugs**: [GitHub Issues](https://github.com/justkyriecai/cesium/issues).
+- **Questions and bugs**: [GitHub Issues](https://github.com/justkyriecai/trio/issues).
 - **Security issues**: privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Acknowledgements

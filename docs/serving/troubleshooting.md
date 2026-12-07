@@ -228,4 +228,4 @@ audio to ride out.
 
 Say what you ran, the first line trio printed (`trio: <model> as
 <pipeline> on <devices>`), and the whole message. Issues are at
-<https://github.com/justkyriecai/cesium/issues>.
+<https://github.com/justkyriecai/trio/issues>.

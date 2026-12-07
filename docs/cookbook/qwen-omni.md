@@ -14,7 +14,7 @@ Text, speech and pictures in; text and speech out.
   aloud, first audio after 2.7 s) and on an L4. Neither holds a spoken
   answer on the ruler's clock, which wants audio from 2 s after the
   question: on the L4 the first audio came at 3.1 s
-  ([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+  ([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
   Text is on time on both. Larger cards were not measured with this
   model.
 - **The `omni` extra.** token2wav, the encoder and the feature extractor
@@ -100,7 +100,7 @@ none. One spoken answer's first audio is at 3.1 s; once it starts, the
 audio comes at a real-time factor of 0.67, and the text is on time (49 ms
 to the first word, 35 ms a token). On an A10G, before token2wav batched
 across requests, one answer's first audio was at 4.5 s
-([bench/results/trio-voices](https://github.com/justkyriecai/cesium/tree/main/bench/results/trio-voices)).
+([bench/results/trio-voices](https://github.com/justkyriecai/trio/tree/main/bench/results/trio-voices)).
 
 So measure the card you have:
 

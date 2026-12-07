@@ -19,7 +19,7 @@ from . import pipeline as pipelines
 from .models import DECODERS, loader
 
 #: Where the docs are published; a row's page is `{DOCS}/cookbook/{pipeline}/`.
-DOCS = "https://justkyriecai.github.io/cesium"
+DOCS = "https://justkyriecai.github.io/trio"
 JSON = "-H 'Content-Type: application/json'"
 
 

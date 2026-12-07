@@ -14,7 +14,7 @@ for this model yet.
 
 - **Two GPUs, or one large one.** The measured deploy is two H100 80 GB:
   the thinker on the first, the talker and code2wav on the second
-  ([bench/results/qwen3-omni](https://github.com/justkyriecai/cesium/tree/main/bench/results/qwen3-omni)).
+  ([bench/results/qwen3-omni](https://github.com/justkyriecai/trio/tree/main/bench/results/qwen3-omni)).
   It also runs on one card; the one-card run that is kept was on an H200.
   Smaller cards were not measured.
 - **The `omni` extra.** code2wav is built from `transformers`' class and
@@ -123,7 +123,7 @@ flight):
 With the ruler's `spoken-chat` workload (audio from 2 s after the
 question, and never dry), trio held 64 sessions on time in three runs of
 three; three runs at 96 sessions kept 96, 48 and 62
-([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
 These are single runs; differences under about 10% are noise.
 
 To measure your own machine:
