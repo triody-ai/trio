@@ -137,6 +137,15 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "sophon-realtime-v2",
+        "Full-duplex speech that thinks while it talks",
+        "adventists-ai/Sophon-Realtime-v2-29B",
+        ("/v1/realtime",),
+        pipelines.sophon_realtime,
+        names=("sophon-realtime-v2-29b",),
+        server="sophon",
+    ),
+    Row(
         "qwen3-omni",
         "Text in; text and speech out",
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",

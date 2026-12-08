@@ -83,8 +83,11 @@ def serve(a: argparse.Namespace) -> None:
     row.check()
     a.device = _device(a.device, row.devices)
     print(f"trio: {a.model} as {row.pipeline} on {_hardware(a.device)}", file=sys.stderr)
+    module = importlib.import_module(f".{row.server}", __package__)
+    if hasattr(module, "run"):
+        return module.run(a)
     t0 = time.perf_counter()
-    with importlib.import_module(f".{row.server}", __package__).serving(a) as (app, engine):
+    with module.serving(a) as (app, engine):
         _ready(a, row, time.perf_counter() - t0, engine)
         front.serve(app, engine, a.host, a.port, a.shutdown_timeout, a.ssl_keyfile, a.ssl_certfile)
 

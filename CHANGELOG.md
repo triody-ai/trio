@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Sophon-Realtime v2 is served (`trio serve
+adventists-ai/Sophon-Realtime-v2-29B`) through the `serve.sh` shipped in its
+weight pack. trio selects the v2 29B pipeline and starts its thinker, talker,
+and OpenAI Realtime gateway without putting model-specific work in the
+scheduler. The same-series 29B 4-bit pack is recognized as the smaller
+fallback; v1 and 4B-Flash-v1 are not.
+
 Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):
 MiniCPM-o's call, with a model that hands a task off by `<|delegate|>`.
 The span is not spoken. The line asks the client to call `delegate`, the
