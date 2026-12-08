@@ -28,7 +28,7 @@ It downloads the weights, loads them, warms up, and says:
 
 ## 2. Use it
 
-**In a browser.** The server has no page of its own. The
+In a browser, the server has no page of its own. The
 [playground](playground.md) is a program beside it, in the repository and
 not in the wheel. In a clone, in another terminal:
 
@@ -39,9 +39,9 @@ python playground/app.py --api-base http://localhost:8000
 Open <http://localhost:7860>. The page becomes
 [what the model is](playground.md#what-the-page-is).
 
-**With curl.** The line after `try` is a first request; paste it.
+With curl, the line after `try` is a first request; paste it.
 
-**With OpenAI's client.** The server speaks OpenAI's API, so the client you
+With OpenAI's client, the server speaks OpenAI's API, so the client you
 already have works (`pip install openai`). Point it at the server:
 
 ```python
