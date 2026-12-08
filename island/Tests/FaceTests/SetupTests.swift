@@ -60,11 +60,17 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         #expect(Page(.voice, standing: unmet.merging([.voice: .refused("Not this one.")]) { $1 }).trouble == "Not this one.")
     }
 
-    @Test func aMacWithoutClaudeCodeIsToldWhereToGetItAndLookedAtAgain() {
+    @Test func aMacWithoutCodexOffersTheCodexInstallerByDefault() {
         let page = Page(.claude, standing: unmet.merging([.claude: .absent]) { $1 })
         #expect(page.main?.deed == .wish(.find))
+        #expect(page.other.map(\.deed) == [.wish(.site(.codex))])
+    }
+
+    @Test func aMacWithoutClaudeCodeIsToldWhereToGetItAndLookedAtAgain() {
+        let page = Page(.claude, standing: unmet.merging([.claude: .absent]) { $1 }, codingName: "Claude Code")
+        #expect(page.main?.deed == .wish(.find))
         #expect(page.other.map(\.deed) == [.wish(.site(.claude))])
-        #expect(Page(.claude, standing: unmet).main?.deed == .wish(.claude(true)))
+        #expect(Page(.claude, standing: unmet, codingName: "Claude Code").main?.deed == .wish(.claude(true)))
     }
 
     @Test func theLastPageSaysWhatThereIsToTry() {
@@ -89,7 +95,8 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         // What Claude Code is doing is said where what comes of it will be.
         #expect(Page(.ready, standing: voiced, first: .working("Bash  git log")).steps[2].words == "Bash  git log")
         // Until taco has said what came of it the page can only be skipped; then it is done.
-        #expect(Page(.ready, standing: voiced).main == nil)
+        #expect(Page(.ready, standing: voiced).main?.deed == .wish(.project))
+        #expect(Page(.ready, standing: voiced, place: "cesium").main == nil)
         #expect(Page(.ready, standing: voiced).other.map(\.deed) == [.done])
         #expect(Page(.ready, standing: voiced, first: .told).main?.deed == .done)
     }
@@ -123,7 +130,7 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         #expect(lesson(at: 1).island.line.order != nil)
         #expect(lesson(at: 1).island.table.rows.isEmpty)
         // It was sent: Claude Code is at work on it, and nothing waits.
-        for beat in 2..<Lesson.beats.count {
+        for beat in Lesson().beatIndices where beat >= 2 {
             let at = lesson(at: beat)
             #expect(at.island.line.order == nil)
             #expect(at.island.table.rows.map(\.phase) == [.working], "\(beat)")

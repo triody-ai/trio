@@ -74,7 +74,7 @@ struct Told: View {
                 .padding(.top, 10)
 
             Rectangle().fill(Ink.wash1).frame(height: 1).padding(.top, 26)
-            Text("Said to the notch. Done by Claude Code.")
+            Text("Said to the notch.")
                 .font(Ink.text(12)).foregroundStyle(Ink.ink3)
                 .padding(.top, 14)
         }
@@ -97,7 +97,7 @@ struct Told: View {
 
     private var handed: String {
         let tools = story.tools == 0 ? "" : " \u{00B7} \(story.tools) \(story.tools == 1 ? "tool" : "tools")"
-        return "Handed to Claude Code \u{00B7} \(story.project)\(tools)"
+        return "Project \u{00B7} \(story.project)\(tools)"
     }
 
     private func beat(_ label: String) -> some View {

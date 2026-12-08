@@ -1,5 +1,8 @@
 # 岛：开口说，Tab 交给 Claude Code，刘海上看它做完
 
+这份笔记记录了 Claude Code 版本的设计。当前 taco 默认把任务交给本机 Codex。
+后端选择和安装方式见 [taco README](../island/README.md)。
+
 2026-12-02 起 · 12-03 改成委派和 Tab · 分支 `island` · 设计稿
 
 ## 一句话

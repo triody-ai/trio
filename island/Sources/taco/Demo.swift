@@ -1,12 +1,13 @@
 import AppKit
 import Face
+import Hand
 import Sessions
 
 /// The lesson the first run shows, played on the real notch with nobody behind it: no call, no
-/// Claude Code.  What a recording is made of, and what is looked at while a view is changed.
+/// coding session. What a recording is made of, and what is looked at while a view is changed.
 @MainActor
 final class Demo {
-    private let lesson = Lesson()
+    private let lesson = Lesson(codingName: CodingBackend().name)
     private var island: Island { lesson.island }
     private var notch: Notch?
 

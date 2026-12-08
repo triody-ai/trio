@@ -2,30 +2,34 @@
 
 ## Unreleased
 
+taco hands jobs to the local Codex CLI by default with `gpt-6.2-sol`.
+The notch shows progress and results from Codex, and finished sessions
+can be resumed in a terminal. Set `TACO_CODING_BACKEND=claude` to use
+Claude Code with its plugin and approval replies.
+
 The island (`island/`): taco, an app for the Mac's notch, and a program
 of its own beside the engine. While it is on it hears you, with no name
-to call: what it cannot do itself it offers to Claude Code on a card under
+to call: what it cannot do itself it offers to Codex on a card under
 the notch: the agent, the project and the session it goes to, and what
 is to be done. Tab sends it and Esc drops it, from any app; saying more
 edits it where it stands, what is added written in and what is taken out
-struck through, and while it goes the card shows how far it has got. It goes to a new Claude Code
-session in the background, with the words you said. The notch shows the
+struck through, and while it goes the card shows how far it has got. It goes to a new
+background session, with the words you said. The notch shows the
 sessions taco began, a dot and a row each, and under a session at work
 the tool it is using now; while one works the notch widens around it, its
 name on one side and the tool, what it is used on and how far it has got
-on the other; taco knows the same and says it when asked. The
+on the other; taco knows the same and says it when asked. With Claude Code selected, the
 notch answers a session's question where it is, and goes to a session
 when its row is clicked. When
 one stops the notch lights up, and Tab has taco say what came of it, in
 the voice and on the line of the conversation; at the row's end two keys
 say so, `tab` Hear it and `hold` See it, the second filling while Tab is held. A session clicked opens in
-a window of taco's, to be read as it goes: what was asked, what Claude
-Code said in its Markdown (tables, lists, quotes, code), the tools it
-used between, the commands run in it. What a session asks is answered
+a window of taco's, to be read as it goes: what was asked, what the session said in its Markdown (tables, lists, quotes, code), the tools it
+used between, the commands run in it. What a Claude Code session asks is answered
 there with all of it to read: the whole command, the edit, the plan, the
 questions with their answers to choose; yes, yes and don't ask again, or
-no and what to do instead. A slash lists the commands the session takes,
-and Terminal (⌘T, or a right-click on a session) opens it in Claude Code. The notch widens the moment the Mac
+no and what to do instead. A slash lists the Claude Code session’s commands.
+Terminal (⌘T, or a right-click on a session) opens the session in the selected CLI. The notch widens the moment the Mac
 hears a voice (a voice, as the Mac tells it from keys being struck) and
 comes down with taco's answer. Under a mouse the notch lists the newest
 three sessions (as many as Settings says) and any that asks; the rest are
@@ -33,7 +37,7 @@ folded into a line. What
 is next is typed or said into the session's window, and goes to the
 session. A job not yet heard stays done until it is, and taco, told
 what came of it the moment it stopped, knows when asked. Tab held shows
-it as well: Claude Code makes a short animation of what came of each job
+it as well. With Claude Code selected, it makes a short animation of what came of each job
 as it stops, and the job is done on the notch once it is made; the notch
 swells under a held Tab, the card is made ready, unseen, while the key is
 down, and it pours out of the notch as a
@@ -48,15 +52,14 @@ it lacks (the microphone, Speech Recognition) rather than
 only saying so, and three bars by its switch say how quickly MOSS-Live
 answers; an account out of credit is said, with the way to top it up,
 rather than dialled again every three seconds.
-A session that asks leave is answered out loud, with a yes or a no.
+A Claude Code session that asks leave is answered out loud, with a yes or a no.
 A job that is done is sent to someone as a picture from its window (Share):
-what was said out loud, what Claude Code did, and what came of it.
+what was said out loud, what the session did, and what came of it.
 taco is seal red, as Triody's mark is, or pine green.
 `island/scripts/dmg.sh` makes a disk image of it for both kinds of Mac. The first time it is opened a
 window asks for what it needs, a page each: the microphone, a key for
 MOSS-Live (which it speaks through for now; the key is asked of MOSS-Live
-and then kept in a file of taco's only you can read), and a place in Claude Code, which it
-takes as a plugin Claude Code installs itself. The line to the model is
+and then kept in a file of taco's only you can read), and a local coding CLI. The Claude Code setup page can also install taco’s plugin. The line to the model is
 closed while taco is off (the ring in the notch, Triody's mark set
 turning, is the switch), while the Mac sleeps, and while the screen is
 locked. The first run ends on a job of your own:

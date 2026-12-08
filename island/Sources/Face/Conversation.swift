@@ -56,7 +56,7 @@ struct Conversation: View {
             }
             .buttonStyle(Word())
             .keyboardShortcut("t", modifiers: .command)
-            .help("Open this session in Claude Code, in a terminal (\u{2318}T)")
+            .help("Open this session in a terminal (\u{2318}T)")
             .padding(.top, 6).padding(.leading, 14)
             .overlay(alignment: .leading) { Rectangle().fill(Ink.wash1).frame(width: 1, height: 12).padding(.top, 6) }
         }
@@ -149,7 +149,7 @@ struct Conversation: View {
     private func nothing(_ row: Row) -> some View {
         HStack(spacing: 14) {
             Hole(voice: .off, size: 22, cells: 22)
-            Text(row.phase == .working ? "Claude Code has only just begun. What it says shows here as it says it." : "Nothing of this session is written down where taco can read it.")
+            Text(row.phase == .working ? "The session has only just begun. What it says shows here as it says it." : "Nothing of this session is written down where taco can read it.")
                 .font(Ink.text(12.5)).foregroundStyle(Ink.ink3).lineSpacing(3)
             Spacer(minLength: 0)
         }
@@ -256,7 +256,7 @@ private struct Composer: View {
                 }
                 .buttonStyle(Lit())
                 .disabled(!ready)
-                .help(ask == nil ? "Send to Claude Code (Return)" : "Answer with this (Return)")
+                .help(ask == nil ? "Send to this session (Return)" : "Answer with this (Return)")
             }
             .padding(.leading, 6).padding(.trailing, 6).padding(.vertical, 5)
             .background {
@@ -294,9 +294,9 @@ private struct Composer: View {
         if let ask {
             if case .questions = ask.kind { return "Or type an answer of your own" }
             if case .plan = ask.kind { return "Or say what to change in the plan" }
-            return "Or tell Claude Code what to do instead"
+            return "Or say what to do instead"
         }
-        return row.phase == .working ? "Add to it. It goes when Claude Code is done." : "Tell Claude Code what\u{2019}s next, or / for a command"
+        return row.phase == .working ? "Add to it. It goes when this turn is done." : (reading.commands.isEmpty ? "Say what\u{2019}s next" : "Say what\u{2019}s next, or / for a command")
     }
 
     /// The microphone: the ring, lit and turning, while it hears.

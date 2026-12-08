@@ -35,6 +35,16 @@ public struct Table: Equatable, Sendable {
         }
     }
 
+    /// A listing with its own progress and outcome, dated by the start of each turn.
+    public mutating func replace(with snapshots: [Row]) {
+        rows = snapshots.map { snapshot in
+            guard let old = self[snapshot.id], old.phase == .idle, old.at == snapshot.at, snapshot.phase == .done else { return snapshot }
+            var seen = snapshot
+            seen.phase = .idle
+            return seen
+        }
+    }
+
     /// One event of a session's.  The row after it, or nil when the session is over.
     @discardableResult
     public mutating func take(_ event: Event) -> Row? {

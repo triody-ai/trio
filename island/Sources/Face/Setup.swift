@@ -59,11 +59,12 @@ public enum First: Equatable, Sendable {
 
 /// Somewhere a person is sent for what taco cannot give.
 public enum Site: Hashable, Sendable {
-    case moss, claude, deepseek
+    case moss, claude, codex, deepseek
 
     public var url: URL {
         switch self {
         case .moss: URL(string: "https://platform.moss.cn")!
+        case .codex: URL(string: "https://developers.openai.com/codex/cli")!
         case .claude: URL(string: "https://claude.com/claude-code")!
         case .deepseek: URL(string: "https://platform.deepseek.com/api_keys")!
         }
@@ -132,6 +133,7 @@ public enum Wish: Equatable, Sendable {
     case terminal(Row)
     /// Jobs no project is named for go to this folder from now on.
     case usual(String)
+    case project
     /// What taco heard, said and did, as it wrote it down.
     case log
     /// taco is drawn in this colour from now on.
@@ -163,6 +165,7 @@ public enum Room: String, CaseIterable, Sendable {
 /// each need stands; the views only read, and say what was wished.
 @MainActor
 public final class Setup: ObservableObject {
+    @Published public var codingName = "Codex"
     @Published public var standing: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .claude: .unmet]
     /// The stage of the first run a person is at; nil once it is over, and the window is settings.
     @Published public var stage: Stage?
@@ -259,11 +262,11 @@ struct Page: Equatable {
     var waiting: String?
     var other: [Act] = []
 
-    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, first: First = .asking, login: Bool = false, place: String? = nil) {
+    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, first: First = .asking, login: Bool = false, place: String? = nil, codingName: String = "Codex") {
         switch (stage, stage.need.flatMap { standing[$0] } ?? .unmet) {
         case (.hello, _):
             title = "taco"
-            words = "A voice in your Mac\u{2019}s notch. Say what you want done. What it can\u{2019}t do itself, it hands to Claude Code."
+            words = "A voice in your Mac\u{2019}s notch. Say what you want done. What it can\u{2019}t do itself, it hands to \(codingName)."
             main = Act(label: "Get Started", deed: .next)
 
         case (.microphone, .met):
@@ -290,6 +293,21 @@ struct Page: Equatable {
             main = standing == .asking ? nil : Act(label: "Continue", deed: .key)
             waiting = "Asking MOSS-Live\u{2026}"
             other = [Act(label: "Get a Key", deed: .wish(.site(.moss)))]
+
+        case (.claude, .absent) where codingName == "Codex":
+            title = "Codex isn’t here yet"
+            words = "Install the Codex CLI and sign in, then come back here."
+            main = Act(label: "Check Again", deed: .wish(.find))
+            other = [Act(label: "Get Codex", deed: .wish(.site(.codex)))]
+        case (.claude, let standing) where codingName == "Codex":
+            title = standing == .met ? "Codex is installed" : "Looking for Codex"
+            words = "taco uses the Codex CLI on this Mac."
+            main = switch standing {
+            case .asking: nil
+            case .met: Act(label: "Continue", deed: .next)
+            default: Act(label: "Check Again", deed: .wish(.find))
+            }
+            waiting = "Checking for Codex…"
 
         case (.claude, .absent):
             title = "Claude Code isn\u{2019}t here yet"
@@ -328,7 +346,7 @@ struct Page: Equatable {
             case .working(let now):
                 beat = 2
                 doing = now
-                title = "Claude Code has it"
+                title = "\(codingName) has it"
                 words = "Go back to what you were doing. The notch lights up when it\u{2019}s done."
             case .done:
                 beat = 2
@@ -350,6 +368,9 @@ struct Page: Equatable {
                 main = Act(label: "Done", deed: .done)
             } else {
                 waiting = ""
+                if codingName == "Codex", place == nil {
+                    main = Act(label: "Choose Project", deed: .wish(.project))
+                }
                 other = [Act(label: "Skip", deed: .done)]
             }
         }

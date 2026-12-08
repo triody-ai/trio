@@ -236,6 +236,11 @@ enum Mac {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!)
     }
 
+    static var codexProject: String? {
+        get { UserDefaults.standard.string(forKey: "codexProject") }
+        set { UserDefaults.standard.set(newValue, forKey: "codexProject") }
+    }
+
     /// The folder the last job went to: where the next goes when nobody says.
     static var usual: String? {
         get { UserDefaults.standard.string(forKey: "usual") }

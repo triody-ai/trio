@@ -12,13 +12,17 @@ public final class Lesson: ObservableObject {
         public let words: String
     }
 
-    public static let beats = [
+    public let beats: [Beat]
+    public let beatIndices: [Int]
+    private let codingName: String
+
+    private static func beats(_ codingName: String) -> [Beat] { [
         Beat(title: "Say it", words: "Out loud, as you would to a person. The notch listens while you speak, and taco answers."),
-        Beat(title: "Tab sends it", words: "The job waits under the notch. Say more and it changes; Tab sends it to Claude Code."),
-        Beat(title: "Keep working", words: "Claude Code works on its own. Ask taco how it\u{2019}s going, whenever you like."),
+        Beat(title: "Tab sends it", words: "The job waits under the notch. Say more and it changes; Tab sends it to \(codingName)."),
+        Beat(title: "Keep working", words: "\(codingName) works on its own. Ask taco how it\u{2019}s going, whenever you like."),
         Beat(title: "Say yes or no", words: "When Claude Code needs leave, answer out loud: \u{201C}yes\u{201D} lets it, \u{201C}no\u{201D} doesn\u{2019}t."),
         Beat(title: "Tab to hear it", words: "The notch lights up when it\u{2019}s done. Tab, and taco tells you; hold Tab, and you see it."),
-    ]
+    ] }
 
     public let island: Island
     @Published public private(set) var beat = 0
@@ -33,7 +37,10 @@ public final class Lesson: ObservableObject {
     private let session = "tests"
     private let ask = "push"
 
-    public init(island: Island = Island()) {
+    public init(island: Island = Island(), codingName: String = "Codex") {
+        self.codingName = codingName
+        beats = Self.beats(codingName)
+        beatIndices = beats.indices.filter { codingName == "Claude Code" || $0 != 3 }
         self.island = island
         island.answer = { [island] ask, _ in island.change { $0.answered(ask.id) } }
         begin(0)
@@ -59,7 +66,7 @@ public final class Lesson: ObservableObject {
     /// The lesson, once, from a beat on.
     public func run(from start: Int = 0) async throws {
         over = false
-        for at in start..<Lesson.beats.count {
+        for at in beatIndices where at >= start {
             begin(at)
             try await perform(at)
         }
@@ -81,7 +88,7 @@ public final class Lesson: ObservableObject {
         }
         if at == 1 {
             (line.talking, line.said, line.replied, line.keyed) = (true, "好，我来。", true, true)
-            line.order = Order(task: "看看 cesium 的测试为什么挂了", project: "cesium")
+            line.order = Order(task: "看看 cesium 的测试为什么挂了", project: "cesium", agent: codingName)
         }
         island.line = line
         if at >= 2 { island.follow(session) }
@@ -94,13 +101,14 @@ public final class Lesson: ObservableObject {
             try await you("cesium 的测试挂了，帮我看看。", for: 1.8)
             try await taco("好，我来。")
             island.line.keyed = true
-            island.line.order = Order(task: "看看 cesium 的测试为什么挂了", project: "cesium")
+            island.line.order = Order(task: "看看 cesium 的测试为什么挂了", project: "cesium", agent: codingName)
             (island.line.heard, island.line.said, island.line.taco) = ("", "", 0)
             try await wait(2.4)
         case 1:
-            try await amend("修好了顺便推上去。", for: 1.4)
+            let pushes = codingName == "Claude Code"
+            try await amend(pushes ? "修好了顺便推上去。" : "修好了顺便跑下测试。", for: 1.4)
             try await wait(0.8)
-            var order = Order(task: "看看 cesium 的测试为什么挂了\n修好了推上去", project: "cesium")
+            var order = Order(task: pushes ? "看看 cesium 的测试为什么挂了\n修好了推上去" : "看看 cesium 的测试为什么挂了\n修好了跑下测试", project: "cesium", agent: codingName)
             (island.line.order, island.line.amend) = (order, "")
             try await wait(2)
             key = "tab"
@@ -138,7 +146,8 @@ public final class Lesson: ObservableObject {
             try await tools([("Bash", "git push origin main")])
         default:
             island.line.hears = [session]
-            island.change { $0.take(Event(kind: .stopped, session: session, said: "修好了：deadline 取整差了一拍。四十一个测试全过，已经推上去了。")) }
+            let result = "修好了：deadline 取整差了一拍，改完四十一个测试全过" + (codingName == "Claude Code" ? "，已经推上去了。" : "。")
+            island.change { $0.take(Event(kind: .stopped, session: session, said: result)) }
             try await wait(3)
             key = "tab"
             island.play(.pickup)
@@ -148,7 +157,7 @@ public final class Lesson: ObservableObject {
             island.change { $0.seen(session) }
             island.line.hears = []
             island.line.talking = true
-            try await taco("修好了：deadline 取整差了一拍，改完四十一个测试全过，已经推上去了。")
+            try await taco(result)
             try await wait(1.6)
             (island.line.talking, island.line.said, island.line.replied) = (false, "", false)
             try await wait(1.5)
@@ -245,14 +254,14 @@ struct LessonView: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: lesson.key)
 
             HStack(spacing: 6) {
-                ForEach(Lesson.beats.indices, id: \.self) { at in
+                ForEach(lesson.beatIndices, id: \.self) { at in
                     Button { lesson.play(from: at) } label: {
                         Capsule().fill(at < lesson.beat ? Ink.ink3 : at == lesson.beat ? Ink.accent : Ink.wash2)
                             .frame(height: 3)
                             .contentShape(Rectangle().inset(by: -8))
                     }
                     .buttonStyle(.plain)
-                    .help(Lesson.beats[at].title)
+                    .help(lesson.beats[at].title)
                 }
             }
             .frame(width: LessonView.screen.width)
@@ -260,8 +269,8 @@ struct LessonView: View {
             .animation(.easeOut(duration: 0.25), value: lesson.beat)
 
             VStack(spacing: 10) {
-                Text(Lesson.beats[lesson.beat].title).font(Ink.text(22, .semibold)).foregroundStyle(Ink.ink)
-                Text(Lesson.beats[lesson.beat].words).font(Ink.text(13.5)).foregroundStyle(Ink.ink2).lineSpacing(4)
+                Text(lesson.beats[lesson.beat].title).font(Ink.text(22, .semibold)).foregroundStyle(Ink.ink)
+                Text(lesson.beats[lesson.beat].words).font(Ink.text(13.5)).foregroundStyle(Ink.ink2).lineSpacing(4)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .id(lesson.beat)
