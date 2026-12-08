@@ -25,7 +25,7 @@ Website: <a href="https://triody.io"><b>https://triody.io</b></a>
 </p>
 
 <p align="center">
-<img src="docs/assets/t0/readme_hero.png" alt="Trio Engine — 128 duplex calls on one H100 at 46 ms — in-process." width="100%">
+<img src="docs/assets/t0/readme_hero.png" alt="Trio — The first realtime-native inference engine for live models" width="100%">
 </p>
 <p align="center"><i>Demo film: later.</i></p>
 
