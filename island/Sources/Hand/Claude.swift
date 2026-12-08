@@ -26,15 +26,8 @@ public struct Claude: Sendable {
     /// shell: it has the system's PATH and not the user's, and a session begun with that would
     /// find neither `git` nor `node`.  So the shell is asked for its own.
     public init?(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        var environment = environment
-        if environment["SHLVL"] == nil, let path = Claude.path(of: environment["SHELL"] ?? "/bin/zsh") {
-            environment["PATH"] = path
-        }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let dirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-            + ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin"]
-        guard let found = dirs.map({ "\($0)/claude" }).first(where: FileManager.default.isExecutableFile) else { return nil }
-        self.init(executable: URL(fileURLWithPath: found), environment: environment)
+        guard let (executable, environment) = CodingBackend.claude.locate(environment) else { return nil }
+        self.init(executable: executable, environment: environment)
     }
 
     /// The PATH a login shell has, with what the user's own files add to it.
@@ -202,28 +195,10 @@ public struct Claude: Sendable {
     }
 
     private func run(_ arguments: [String], input: String? = nil, in cwd: String? = nil, within seconds: Double? = nil) throws -> String {
-        let process = Process()
-        let (out, into) = (Pipe(), Pipe())
-        process.executableURL = executable
-        process.arguments = arguments
-        process.environment = environment
-        process.currentDirectoryURL = cwd.map { URL(fileURLWithPath: $0) }
-        process.standardInput = input == nil ? FileHandle.nullDevice : into
-        process.standardOutput = out
-        process.standardError = out
-        do { try process.run() } catch { throw Refused(description: "\(executable.path): \(error.localizedDescription)") }
-        if let input {
-            // A `claude` that ends before it has read it all is no reason for taco to end.
-            _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-            DispatchQueue.global().async {
-                try? into.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-                try? into.fileHandleForWriting.close()
-            }
+        do {
+            return try CodingCLI(executable: executable, environment: environment).run(arguments, input: input, in: cwd, within: seconds)
+        } catch {
+            throw Refused(description: String(describing: error))
         }
-        if let seconds { DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { if process.isRunning { process.terminate() } } }
-        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw Refused(description: said.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        return said
     }
 }

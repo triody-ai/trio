@@ -27,8 +27,8 @@ enum Taco {
         taco shot <dir>                                 the notch and the window in every state, as pictures
         taco icon <dir>                                 the app's icon and the disk image's background, as pictures
         taco draw <session> <page.html>                 what came of a session, drawn as its card is
-        taco watch                                      the sessions, as Claude Code's hooks tell of them
-        taco hand [--to <session>] [--in <dir>] <task>  a task, handed to Claude Code in the background
+        taco watch                                      the selected backend’s sessions
+        taco hand [--to <session>] [--in <dir>] <task>  a task for Codex in the background, or Claude Code when selected
         taco connect | disconnect                       Claude Code is given taco's plugin, or has it taken away
         taco doctor                                     what taco needs of this Mac, and how each stands
         """
@@ -71,20 +71,20 @@ enum Taco {
                     Demo().run(silent: flag("--mute"), film: film)
                 }
             case "watch":
-                try await watch(claude())
+                try await watch(coding())
             case "draw":
                 guard arguments.count == 3 else { throw Wrong(description: usage) }
-                let claude = try claude()
-                guard let row = try claude.rows().first(where: { $0.id.hasPrefix(arguments[1]) }) else { throw Wrong(description: "no session \(arguments[1])") }
-                let said = claude.said(in: row)
+                let id = arguments[1]
+                let (coding, row) = try session(id) { $0.id.hasPrefix(id) }
+                let said = coding.said(in: row)
                 let started = Date()
-                let page = try claude.draw(row, said: said, accent: Theme.seal.hex.accent, tint: Theme.seal.hex.tint)
+                let page = try coding.draw(row, said: said, accent: Theme.seal.hex.accent, tint: Theme.seal.hex.tint)
                 try page.write(toFile: arguments[2], atomically: true, encoding: .utf8)
                 print("drawn in \(Int(Date().timeIntervalSince(started))) seconds: \(arguments[2])")
             case "hand":
                 let (to, dir) = (option("--to"), option("--in"))
                 guard arguments.count == 2 else { throw Wrong(description: usage) }
-                try hand(arguments[1], to: to, in: dir, claude())
+                try hand(arguments[1], to: to, in: dir)
             case "connect":
                 try claude().connect(marketplace: App.plugin().market)
                 print("Claude Code has taco's plugin: every session it runs from now on shows in the notch")
@@ -121,6 +121,19 @@ enum Taco {
         print("\(frames.count) frames of 20 ms in 5 s")
     }
 
+    static func codingPreference(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        defaults: UserDefaults = .standard
+    ) -> (backend: CodingBackend, overridden: Bool) {
+        CodingBackend.resolve(environment: environment, saved: Mac.savedCodingBackend(in: defaults))
+    }
+
+    static func coding() throws -> Coding {
+        let backend = codingPreference().backend
+        guard let coding = backend.open() else { throw Wrong(description: "there is no \(backend.rawValue) on PATH") }
+        return coding
+    }
+
     static func claude() throws -> Claude {
         guard let claude = Claude() else { throw Wrong(description: "there is no claude on PATH") }
         return claude
@@ -145,7 +158,14 @@ enum Taco {
         } else {
             key = "none"
         }
-        let claude = Claude().map { "\($0.executable.path), \($0.connected() ? "with" : "without") taco's plugin" } ?? "none"
+        let backend = codingPreference().backend
+        let coding = backend.open()
+        let path: String
+        switch coding {
+        case .codex(let cli): path = "\(cli.executable.path), model \(Codex.model)"
+        case .claude(let cli): path = "\(cli.executable.path), \(cli.connected() ? "with" : "without") taco's plugin"
+        case nil: path = "none"
+        }
         let wake: String
         switch Mac.wake {
         case .met: wake = "taco hears its name on this Mac, and sleeps after \(Mac.sleep.map { "\(Int($0)) s" } ?? "never") with nothing said"
@@ -154,26 +174,59 @@ enum Taco {
         default: wake = "refused: System Settings, Privacy & Security, Speech Recognition"
         }
         let login = Mac.login.map { $0 ? "taco opens at login" : "taco does not open at login" } ?? "taco is not run as an app"
-        let places = Claude().map { Places(folders: $0.folders()) }
-        let projects = places.map { $0.folders.isEmpty ? "none Claude Code has worked in" : $0.folders.map($0.name).joined(separator: ", ") } ?? "none"
-        print("microphone   \(microphone)\nkey          \(key)\nClaude Code  \(claude)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
+        let places: Places
+        switch coding {
+        case .claude(let cli): places = Places(folders: cli.folders())
+        case .codex(let cli): places = Places(sessions: (try? cli.rows()) ?? [], folders: [Mac.codexProject].compactMap { $0 })
+        case nil: places = Places()
+        }
+        let projects = places.folders.isEmpty ? "none" : places.folders.map(places.name).joined(separator: ", ")
+        print("microphone   \(microphone)\nkey          \(key)\n\(backend.name)  \(path)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
     }
 
-    static func hand(_ task: String, to session: String?, in dir: String?, _ claude: Claude) throws {
-        let to: Destination
-        if let session {
-            let rows = try claude.rows().filter { $0.id.hasPrefix(session) || $0.name == session }
-            guard rows.count == 1 else { throw Wrong(description: "\(rows.count) sessions are \(session)") }
-            to = Destination(rows[0])
-        } else {
-            to = .new(in: dir ?? FileManager.default.currentDirectoryPath)
+    static func session(_ name: String, matching matches: (Row) -> Bool) throws -> (Coding, Row) {
+        var found: [(Coding, Row)] = []
+        for backend in CodingBackend.allCases {
+            guard let coding = backend.open(), let rows = try? coding.rows() else { continue }
+            found += rows.filter(matches).map { (coding, $0) }
         }
-        let id = try claude.hand(Brief(task: task, to: to))
-        print("handed over: claude attach \(id)")
+        guard found.count == 1 else { throw Wrong(description: "\(found.count) sessions are \(name)") }
+        return found[0]
+    }
+
+    static func hand(_ task: String, to name: String?, in dir: String?) throws {
+        let cli: Coding
+        let to: Destination
+        if let name {
+            let (coding, row) = try session(name) { $0.id.hasPrefix(name) || $0.name == name }
+            (cli, to) = (coding, Destination(row))
+        } else {
+            (cli, to) = (try coding(), .new(in: dir ?? FileManager.default.currentDirectoryPath))
+        }
+        let id = try cli.hand(Brief(task: task, to: to))
+        print(cli.backend == .codex ? "handed to Codex: \(id)" : "handed over: claude attach \(id)")
+    }
+
+    static func watch(_ coding: Coding) async throws {
+        if case .claude(let cli) = coding {
+            try await watchClaude(cli)
+            return
+        }
+        var rows: [Row]?
+        while !Task.isCancelled {
+            let listed = try coding.rows()
+            if rows != listed {
+                rows = listed
+                var table = Sessions.Table()
+                table.replace(with: listed)
+                show(table)
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
     }
 
     /// The table, printed as it changes.  A line of `y` or `n` answers the session that has asked longest.
-    static func watch(_ claude: Claude) async throws {
+    static func watchClaude(_ claude: Claude) async throws {
         enum Input: Sendable { case event(Event), line(String) }
         var table = Sessions.Table()
         table.seed(try claude.rows())

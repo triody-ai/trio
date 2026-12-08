@@ -15,7 +15,7 @@ public struct Front: View {
             if let stage = setup.stage {
                 Welcome(
                     setup: setup, stage: stage,
-                    page: Page(stage, standing: setup.standing, heard: setup.heard, first: setup.first, login: setup.login != nil, place: setup.place))
+                    page: Page(stage, standing: setup.standing, heard: setup.heard, first: setup.first, login: setup.login != nil, place: setup.place, codingName: setup.codingName))
                     .frame(width: Front.width)
             } else {
                 Home(setup: setup)
@@ -40,7 +40,7 @@ struct Welcome: View {
     var body: some View {
         VStack(spacing: 0) {
             if stage == .lesson {
-                Teaching().padding(.top, 36).transition(.words)
+                Teaching(codingName: setup.codingName).padding(.top, 36).transition(.words)
             } else {
                 written
             }
@@ -154,7 +154,11 @@ struct Welcome: View {
 
 /// The lesson, played once when its page is shown and again whenever a person asks.
 private struct Teaching: View {
-    @StateObject private var lesson = Lesson()
+    @StateObject private var lesson: Lesson
+
+    init(codingName: String) {
+        _lesson = StateObject(wrappedValue: Lesson(codingName: codingName))
+    }
 
     var body: some View {
         VStack(spacing: 0) {

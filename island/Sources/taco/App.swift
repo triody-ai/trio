@@ -37,7 +37,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     private let options: Options
     private let island = Island()
-    private let setup = Setup()
+    let setup = Setup()
     private lazy var window = Window(setup: setup)
     /// The session a person is reading, and the window they read it in; when it was last read.
     private let reading = Reading()
@@ -76,7 +76,17 @@ final class App: NSObject, NSApplicationDelegate {
     private var measured: Int?
 
     private var door: Door?
-    private var claude: Claude?
+    private let backendDefaults: UserDefaults
+    private let environment: [String: String]
+    private var backend: CodingBackend { setup.coding.backend }
+    // Session I/O has to stay with the CLI that owns the session when the preference changes.
+    private var codings: [CodingBackend: Coding] = [:]
+    private var owners: [String: CodingBackend] = [:]
+    private var codingStanding: [CodingBackend: Standing] = [:]
+
+    private func coding(for row: Row) -> Coding? {
+        owners[row.id].flatMap { codings[$0] }
+    }
     /// taco as Claude Code is given it: the marketplace it installs from, and the plugin in it.
     private var plugin: (market: String, dir: String)?
     /// The folders Claude Code has worked in, and the places a job can go as the model was last
@@ -128,7 +138,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// When the model was last told how each session's job is going.
     private var noted: [String: Double] = [:]
     /// The session taco was asked to say the outcome of, and when, until it begins to.
-    private var telling: (session: String, since: Double)?
+    private var telling: (row: Row, since: Double)?
     /// The session whose stopping was last sounded: it is sounded when Tab can hear it, once.
     private var chimed: String?
     /// taco was asked to tell, and has not been heard to begin yet.
@@ -144,8 +154,17 @@ final class App: NSObject, NSApplicationDelegate {
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    init(_ options: Options) {
+    init(
+        _ options: Options,
+        backendDefaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         self.options = options
+        self.backendDefaults = backendDefaults
+        self.environment = environment
+        super.init()
+        setup.coding = Taco.codingPreference(environment: environment, defaults: backendDefaults)
+        setup.wish = { [weak self] in self?.grant($0) }
     }
 
     func run() {
@@ -195,7 +214,6 @@ final class App: NSObject, NSApplicationDelegate {
         (setup.ahead, setup.sight) = (Mac[.ahead], Reader.trusted ? .met : .unmet)
         // Wanted and not allowed, it is asked for while a person is there to answer.
         if setup.ahead, !Reader.trusted, options.tape.isEmpty { Reader.ask() }
-        setup.wish = { [weak self] in self?.grant($0) }
         reading.hear = { [weak self] in self?.hear($0) }
         reading.attach = { [weak self] in self?.attach($0) }
         reading.send = { [weak self] in self?.send($1, to: $0) }
@@ -230,7 +248,7 @@ final class App: NSObject, NSApplicationDelegate {
         (setup.login, setup.wake) = (Mac.login, Mac.wake)
         setup.sight = Reader.trusted ? .met : .unmet
         writeAhead()
-        // Or to install Claude Code.
+        // Or to install the selected CLI.
         if setup.standing[.claude] == .absent { grant(.find) }
         settle()
     }
@@ -243,6 +261,11 @@ final class App: NSObject, NSApplicationDelegate {
     // MARK: the sessions
 
     private func sessions() {
+        sessionDoor()
+        for backend in CodingBackend.allCases { find(backend) }
+    }
+
+    private func sessionDoor() {
         do {
             let door = try Door()
             self.door = door
@@ -254,10 +277,11 @@ final class App: NSObject, NSApplicationDelegate {
             Task {
                 for await event in door.events {
                     // What a session taco did not begin asks, it asks where it is.
-                    guard began(event.session) else {
+                    guard began(event.session), owners[event.session] != .codex else {
                         if event.kind == .asked { door.answer(event.id, nil) }
                         continue
                     }
+                    owners[event.session] = .claude
                     island.change { door.take(event, into: &$0) }
                     if event.kind == .tool { progress(event.session) }
                     if event.kind == .asked { asked(event.session) }
@@ -265,36 +289,48 @@ final class App: NSObject, NSApplicationDelegate {
                     tell()
                 }
             }
-            plugin = try App.plugin()
         } catch {
             log("hooks: \(error)")
         }
-        setup.standing[.claude] = .asking
-        Task { await find() }
     }
 
-    /// Claude Code is looked for, and asked whether it has taco; once it is found, its sessions
-    /// are listed for as long as taco runs.  Finding it asks the shell for its PATH.
-    private func find() async {
-        guard let found = await Task.detached(operation: { Claude() }).value else {
-            setup.standing[.claude] = .absent
-            surveyed = true
-            settle()
-            return log("there is no claude: the notch shows no sessions")
+    private func standing(_ standing: Standing, for backend: CodingBackend) {
+        codingStanding[backend] = standing
+        if backend == self.backend {
+            setup.standing[.claude] = standing
+            if standing == .met, setup.stage == .claude { setup.next() }
         }
-        let connected = await Task.detached(operation: { found.connected() }).value
-        var claude = found
-        // A session taco begins is given the plugin only while Claude Code has it for none.
-        claude.plugin = connected ? nil : plugin?.dir
-        self.claude = claude
-        setup.standing[.claude] = connected ? .met : .unmet
-        // Found after it was installed, and already connected: there is nothing to ask.
-        if connected, setup.stage == .claude { setup.next() }
-        // The sessions change by the second, and where Claude Code has worked by the hour.
-        for round in 0... {
-            if round % 40 == 0 { folders = await Task.detached(operation: { found.folders() }).value }
-            await list()
-            try? await Task.sleep(for: .seconds(3))
+    }
+
+    private func find(_ backend: CodingBackend) {
+        guard codings[backend] == nil, codingStanding[backend] != .asking else { return }
+        standing(.asking, for: backend)
+        Task {
+            let environment = environment
+            guard let found = await Task.detached(operation: { backend.open(environment: environment) }).value else {
+                standing(.absent, for: backend)
+                tell()
+                settle()
+                return log("there is no \(backend.rawValue) on PATH")
+            }
+            switch found {
+            case .codex:
+                codings[backend] = found
+                standing(.met, for: backend)
+            case .claude(var claude):
+                let cli = claude
+                let connected = await Task.detached(operation: { cli.connected() }).value
+                do { plugin = try App.plugin() } catch { log("hooks: \(error)") }
+                claude.plugin = connected ? nil : plugin?.dir
+                codings[backend] = .claude(claude)
+                standing(connected ? .met : .unmet, for: backend)
+            }
+            // Keep watching both sets of sessions, including those started before this launch.
+            for round in 0... {
+                if round % 40 == 0, case .claude(let cli) = found { folders = await Task.detached(operation: { cli.folders() }).value }
+                await list(backend)
+                try? await Task.sleep(for: .seconds(3))
+            }
         }
     }
 
@@ -314,7 +350,7 @@ final class App: NSObject, NSApplicationDelegate {
         (reading.row, reading.said, reading.pending, reading.refused, carried) = (row, [], nil, nil, [])
         (reading.draft, reading.commands) = ("", [])
         if reading.dictating { dictate(false) }
-        guard let claude else { return }
+        guard case .claude(let claude) = coding(for: row) else { return }
         Task {
             let commands = await Task.detached(operation: { claude.commands(in: row.cwd) }).value
             if reading.row?.id == row.id { reading.commands = commands }
@@ -323,10 +359,10 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// What the session that is being read has said, read again: a second at most after it said it.
     private func reread(force: Bool = false) {
-        guard let claude, let row = reading.row, !read.busy, force || (pane.visible || stage.visible) && now - read.at > 1 else { return }
+        guard let row = reading.row, let coding = coding(for: row), !read.busy, force || (pane.visible || stage.visible) && now - read.at > 1 else { return }
         read = (now, true)
         Task {
-            var said = await Task.detached(operation: { claude.said(in: row) }).value
+            var said = await Task.detached(operation: { coding.said(in: row) }).value
             read.busy = false
             guard reading.row?.id == row.id else { return }
             // A session gone on with in a copy may begin its file where the copy began.
@@ -356,19 +392,21 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func deliver(_ text: String, to row: Row) {
-        guard let claude, !row.id.hasPrefix(App.dry) else {
-            (reading.pending, reading.refused) = (nil, "Not sent: \(claude == nil ? "Claude Code isn\u{2019}t on this Mac." : "this session is a rehearsal.")")
+        guard let coding = coding(for: row) else {
+            (reading.pending, reading.refused) = (nil, row.id.hasPrefix(App.dry)
+                ? "Not sent: this session is a rehearsal."
+                : "Not sent: the session’s backend isn’t available.")
             return
         }
         log("send: \(text)  →  \(row.name)")
         let brief = Brief(task: text, to: .after(row.id, in: row.cwd), typed: true)
         Task {
-            switch await Task.detached(operation: { Result { try claude.hand(brief) } }).value {
+            switch await Task.detached(operation: { Result { try coding.hand(brief) } }).value {
             case .success(let id):
-                log("sent: claude attach \(id)")
-                mine.append(id)
+                log("sent: \(coding.backend.name) \(id)")
+                if !began(id) { mine.append(App.short(id)) }
                 Mac.began = mine
-                await list()
+                await list(coding.backend)
                 // Where Claude Code went on in a copy, the copy is what is read from now on.
                 if reading.row?.id == row.id, let copy = island.table.rows.first(where: { $0.id.hasPrefix(id) }), copy.id != row.id {
                     (carried, reading.row) = (reading.said, copy)
@@ -447,18 +485,27 @@ final class App: NSObject, NSApplicationDelegate {
     /// is brought forward, with its tab where the app is a terminal; one nothing runs is gone on
     /// with in a terminal.
     private func attach(_ row: Row) {
-        guard let claude else { return }
+        guard let coding = coding(for: row) else { return }
         if row.kind == .interactive, let pid = row.pid, let home = Mac.home(of: pid) {
             log("open: \(row.name)  →  \(home.app.localizedName ?? "its app")")
             return Mac.show(home)
         }
-        let command = row.kind == .background ? "attach \(row.id.prefix(8))" : "--resume \(row.id)"
-        log("open: \(row.name)  →  claude \(command)")
+        guard let arguments = coding.terminal(island.table[row.id] ?? row) else {
+            read(row)
+            reading.refused = "Terminal is available after this turn finishes and Codex has saved a session."
+            return
+        }
+        let command = ([coding.executable.path] + arguments).map(App.quote).joined(separator: " ")
+        log("open: \(row.name)  →  \(command)")
         let file = NSTemporaryDirectory() + "taco-open.command"
-        let script = "#!/bin/sh\ncd '\(row.cwd)' && exec '\(claude.executable.path)' \(command)\n"
+        let script = "#!/bin/sh\ncd \(App.quote(row.cwd)) && exec \(command)\n"
         try? script.write(toFile: file, atomically: true, encoding: .utf8)
         chmod(file, 0o755)
         NSWorkspace.shared.open(URL(fileURLWithPath: file))
+    }
+
+    private static func quote(_ word: String) -> String {
+        "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// taco as Claude Code is given it, written beside the socket its hooks find taco at, with the
@@ -469,12 +516,34 @@ final class App: NSObject, NSApplicationDelegate {
         return (market, try Plugin.write(at: market, bridge: bridge.path, version: Mac.version))
     }
 
-    private func list() async {
-        guard let claude else { return }
-        if let rows = await Task.detached(operation: { try? claude.rows() }).value {
-            // A session that is none, of a dry run, is in no listing.
-            let pretended = island.table.rows.filter { $0.id.hasPrefix(App.dry) }
-            island.change { $0.seed(rows.filter { began($0.id) } + pretended) }
+    private var listing = 0
+    private var listed: [CodingBackend: Int] = [:]
+
+    private func list(_ backend: CodingBackend) async {
+        guard let coding = codings[backend] else { return }
+        listing += 1
+        let revision = listing
+        if let rows = await Task.detached(operation: { try? coding.rows() }).value, revision > (listed[backend] ?? 0) {
+            listed[backend] = revision
+            let before = island.table
+            let other = before.rows.filter { owners[$0.id] != backend }
+            let owned = backend == .claude ? rows.filter { began($0.id) } : rows
+            for row in owned { owners[row.id] = backend }
+            switch coding {
+            case .claude:
+                island.change { $0.seed(owned, keeping: other) }
+            case .codex:
+                island.change { $0.replace(with: owned, keeping: other) }
+                for row in island.table.rows where owners[row.id] == backend {
+                    let old = before[row.id]
+                    if row.phase == .done, old?.at != row.at || old?.phase == .working {
+                        finished(row.id)
+                        if call.owed.contains(App.short(row.id)) { woken(by: row) }
+                    } else if row.phase == .working, old?.doing != row.doing || old?.used != row.used {
+                        progress(row.id)
+                    }
+                }
+            }
         }
         tell()
     }
@@ -493,7 +562,13 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The model is told where a job can go whenever that changes.
     private func tell() {
-        let places = Places(sessions: island.table.rows, folders: (options.dir.map { [$0] } ?? []) + folders, usual: Mac.usual)
+        guard surveyed || codingStanding[backend] != .asking else { return }
+        let usual = backend == .codex ? Mac.codexProject : Mac.usual
+        let chosen = backend == .codex ? usual.flatMap { folder in
+            var directory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: folder, isDirectory: &directory) && directory.boolValue ? folder : nil
+        } : nil
+        let places = Places(sessions: island.table.rows, folders: [options.dir, chosen].compactMap { $0 } + (backend == .claude ? folders : []), usual: usual)
         guard places != told || !surveyed else { return }
         if !surveyed {
             surveyed = true
@@ -579,7 +654,7 @@ final class App: NSObject, NSApplicationDelegate {
             case false?: return .refused("DeepSeek doesn\u{2019}t take this key.")
             case nil: return .refused("DeepSeek can\u{2019}t be reached. Check your connection, then try again.")
             }
-        case .claude: return .refused("")
+        case .claude, .codex: return .refused("")
         }
     }
 
@@ -715,7 +790,7 @@ final class App: NSObject, NSApplicationDelegate {
         audio?.hush()
         audio?.stop()
         audio = nil
-        call = Call(knows: told.told, carried: owed)
+        call = Call(prompt: Call.prompt.replacingOccurrences(of: "Codex", with: backend.name), knows: told.told, carried: owed)
     }
 
     /// The line, dialled again whenever it closes: MOSS-Live keeps one an hour at most.
@@ -724,7 +799,7 @@ final class App: NSObject, NSApplicationDelegate {
         while !Task.isCancelled {
             let socket: any Party = Socket(key: key, log: options.verbose ? write : nil)
             self.socket = socket
-            call = Call(knows: told.told, carried: owed)
+            call = Call(prompt: Call.prompt.replacingOccurrences(of: "Codex", with: backend.name), knows: told.told, carried: owed)
             perform(call.dial())
             for await heard in socket.heard {
                 // A line that was dropped belongs to nobody: what it still says is not listened to.
@@ -764,7 +839,7 @@ final class App: NSObject, NSApplicationDelegate {
             pinging?.cancel()
             audio?.hush()
             let opened = call.open
-            call = Call(knows: told.told, carried: owed)
+            call = Call(prompt: Call.prompt.replacingOccurrences(of: "Codex", with: backend.name), knows: told.told, carried: owed)
             // A refusal is said before there is a line, and would be said again to every redial.
             if let why = socket.refused, !opened {
                 refused = why
@@ -817,8 +892,8 @@ final class App: NSObject, NSApplicationDelegate {
         let named = order.folder.trimmingCharacters(in: .whitespaces)
         log("not offered: no project \"\(named)\"")
         island.play(.failed)
-        perform(call.drop(saying: named.isEmpty ? "没发出去：Claude Code 还没有在哪个项目里干过活。" : "没发出去：项目表里没有「\(named)」。", at: now))
-        end(order, .lost(named.isEmpty ? "Claude Code hasn\u{2019}t worked in any project yet." : "There\u{2019}s no project called \u{201C}\(named)\u{201D} that Claude Code has worked in."), for: 8)
+        perform(call.drop(saying: named.isEmpty ? "没发出去：还没选项目。请在 taco 的 Jobs 页面选择一个项目。" : "没发出去：项目表里没有「\(named)」。", at: now))
+        end(order, .lost(named.isEmpty ? "Choose a project in taco’s Jobs page first." : "There\u{2019}s no project called \u{201C}\(named)\u{201D} in taco’s project list."), for: 8)
     }
 
     private func tick() {
@@ -912,7 +987,7 @@ final class App: NSObject, NSApplicationDelegate {
         (line.talking, line.heard, line.said) = (call.talking, call.heard, call.said)
         (line.turned, line.place) = (turned, setup.place)
         line.order = call.order.map { face($0, fate) } ?? ended
-        line.telling = telling?.session
+        line.telling = telling?.row.id
         line.amend = call.amend
         (line.predicting, line.ahead) = (predicting, setup.ahead)
         line.hears = Set(island.table.rows.filter { call.reports(App.short($0.id)) }.map(\.id))
@@ -972,9 +1047,11 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// The order as the notch shows it: where it goes, as a person would say it.
-    private func face(_ order: Call.Order, _ fate: Fate, session: String? = nil) -> Face.Order {
+    private func face(_ order: Call.Order, _ fate: Fate, session: String? = nil, backend: CodingBackend? = nil) -> Face.Order {
         let found = told.find(folder: order.folder, session: order.session)
-        return Face.Order(task: order.task, project: found?.project ?? order.folder, session: session ?? found?.session, fate: fate)
+        let sessionBackend: CodingBackend?
+        if case .after(let id, _) = found?.to { sessionBackend = owners[id] } else { sessionBackend = nil }
+        return Face.Order(task: order.task, project: found?.project ?? order.folder, session: session ?? found?.session, agent: (backend ?? sessionBackend ?? self.backend).name, fate: fate)
     }
 
     private var fate: Fate {
@@ -984,8 +1061,8 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// What came of a job is shown for a while after the call has let go of it.
-    private func end(_ order: Call.Order, _ fate: Fate, session: String? = nil, for seconds: Double) {
-        let shown = face(order, fate, session: session)
+    private func end(_ order: Call.Order, _ fate: Fate, session: String? = nil, backend: CodingBackend? = nil, for seconds: Double) {
+        let shown = face(order, fate, session: session, backend: backend)
         ended = shown
         show()
         Task {
@@ -1099,10 +1176,10 @@ final class App: NSObject, NSApplicationDelegate {
         guard telling == nil else { return }
         log("hear: \(row.name)")
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-        perform(call.report(App.short(row.id), "\u{300C}\(row.name)\u{300D}做完了。Claude Code 最后说：\n\(row.said ?? "（它没有留下话。）")", at: now))
+        perform(call.report(App.short(row.id), "\u{300C}\(row.name)\u{300D}做完了。\((owners[row.id] ?? backend).name) 最后说：\n\(row.said ?? "（它没有留下话。）")", at: now))
         // The key is answered at once, by the notch: taco's voice takes a moment more.
         island.play(.pickup)
-        (telling, asked) = ((row.id, now), now)
+        (telling, asked) = ((row, now), now)
         show()
     }
 
@@ -1110,7 +1187,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// shows it at work on that, and nobody is told it is done.  Drawing it is a minute's work of
     /// Claude Code's, and a card asked for the moment it is wanted would keep a person waiting.
     private func finishing(_ table: inout Sessions.Table) {
-        for row in table.rows where row.phase == .done && drawn[row.id] == nil && claude != nil && began(row.id) {
+        for row in table.rows where row.phase == .done && drawn[row.id] == nil && owners[row.id] == .claude && codings[.claude] != nil && began(row.id) {
             draw(row)
         }
         table.hold(Set(drawn.filter { $0.value == .drawing }.keys), doing: App.drawing)
@@ -1120,15 +1197,15 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// What came of a job, drawn by Claude Code apart from the job, in taco's colour.
     private func draw(_ row: Row) {
-        guard let claude else { return }
+        guard let coding = coding(for: row) else { return }
         drawn[row.id] = .drawing
         let hex = setup.theme.hex
         log("draw: \(row.name)")
         Task {
             let started = now
-            let said = await Task.detached(operation: { claude.said(in: row) }).value
+            let said = await Task.detached(operation: { coding.said(in: row) }).value
             let page = await Task.detached(operation: { () -> Result<String, Error> in
-                Result { try claude.draw(row, said: said, accent: hex.accent, tint: hex.tint) }
+                Result { try coding.draw(row, said: said, accent: hex.accent, tint: hex.tint) }
             }).value
             switch page {
             case .success(let page):
@@ -1166,11 +1243,15 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The row that was asked about stays, saying so, until taco's voice takes its place.
     private func spoken() {
-        guard let (session, since) = telling, call.talking || now - since > 6 else { return }
+        guard let (row, since) = telling, call.talking || now - since > 6 else { return }
         telling = nil
-        if let from = welcome?.from, mine.count > from, App.short(session) == mine[from] { welcome?.told = true }
+        if let from = welcome?.from, mine.count > from, App.short(row.id) == mine[from] { welcome?.told = true }
         island.dismiss()
-        island.change { $0.seen(session) }
+        if case .codex(let cli) = coding(for: row) {
+            do { try cli.seen(row) } catch { log("could not mark Codex job heard: \(error)") }
+            guard island.table[row.id]?.at == row.at else { return }
+        }
+        island.change { $0.seen(row.id) }
     }
 
     private func grant(_ wish: Wish) {
@@ -1230,26 +1311,32 @@ final class App: NSObject, NSApplicationDelegate {
             setup.checks[site] = .trying
             Task { setup.checks[site] = await App.trial(site, held) }
         case .claude(let on):
-            guard let claude, let plugin else { return }
-            setup.standing[.claude] = .asking
+            guard case .claude(let claude) = codings[.claude], let plugin else { return }
+            standing(.asking, for: .claude)
             Task {
                 let result = await Task.detached(operation: {
                     Result { on ? try claude.connect(marketplace: plugin.market) : try claude.disconnect() }
                 }).value
                 switch result {
                 case .success:
-                    self.claude?.plugin = on ? nil : plugin.dir
-                    setup.standing[.claude] = on ? .met : .unmet
-                    if on, setup.stage == .claude { setup.next() }
+                    var updated = claude
+                    updated.plugin = on ? nil : plugin.dir
+                    codings[.claude] = .claude(updated)
+                    standing(on ? .met : .unmet, for: .claude)
                 case .failure(let error):
                     log("claude: \(error)")
-                    setup.standing[.claude] = .refused("Claude Code said no: \(error)")
+                    standing(.refused("Claude Code said no: \(error)"), for: .claude)
                 }
             }
         case .find:
-            guard claude == nil else { return }
-            setup.standing[.claude] = .asking
-            Task { await find() }
+            find(backend)
+        case .codingBackend(let choice):
+            let preference = Taco.codingPreference(environment: environment, defaults: backendDefaults)
+            guard !preference.overridden else { return }
+            Mac.saveCodingBackend(choice, in: backendDefaults)
+            setup.coding = Taco.codingPreference(environment: environment, defaults: backendDefaults)
+            setup.standing[.claude] = codingStanding[backend] ?? .unmet
+            tell()
         case .login(let on):
             Mac.login(on)
             setup.login = Mac.login
@@ -1311,8 +1398,14 @@ final class App: NSObject, NSApplicationDelegate {
                 }
             }
         case .usual(let folder):
-            Mac.usual = folder
+            if backend == .codex { Mac.codexProject = folder } else { Mac.usual = folder }
             tell()
+        case .project:
+            let picker = NSOpenPanel()
+            picker.canChooseDirectories = true
+            picker.canChooseFiles = false
+            picker.prompt = "Choose Project"
+            if picker.runModal() == .OK, let folder = picker.url?.path { grant(.usual(folder)) }
         case .log:
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: Log.path)])
         case .quit:
@@ -1540,31 +1633,44 @@ final class App: NSObject, NSApplicationDelegate {
         guard let found = told.find(folder: order.folder, session: order.session) else { return lose(order, "There\u{2019}s no such project.") }
         log("hand: \(order.task)  →  \(found.name)\(options.dry ? "  (dry)" : "")")
         island.play(.handoff)
-        if options.dry { return pretend(order, found) }
-        guard let claude else { return lose(order, "Claude Code isn\u{2019}t on this Mac.") }
+        let backend: CodingBackend
+        switch found.to {
+        case .after(let id, _):
+            guard let owner = owners[id] ?? (id.hasPrefix(App.dry) ? self.backend : nil) else { return lose(order, "The session’s backend isn’t available.") }
+            backend = owner
+        case .new:
+            backend = Taco.codingPreference(environment: environment, defaults: backendDefaults).backend
+        }
+        if options.dry { return pretend(order, found, backend: backend) }
+        guard let coding = codings[backend] else { return lose(order, "\(backend.name) isn\u{2019}t on this Mac.") }
         let brief = Brief(task: order.task, said: order.said, to: found.to)
         Task {
-            let result = await Task.detached(operation: { Result { try claude.hand(brief) } }).value
+            let result = await Task.detached(operation: { Result { try coding.hand(brief) } }).value
             switch result {
             case .success(let id):
-                log("handed over: claude attach \(id)")
-                mine.append(id)
-                (Mac.began, Mac.usual) = (mine, found.to.cwd)
+                log("handed over: \(backend.name) \(id)")
+                if !began(id) { mine.append(App.short(id)) }
+                Mac.began = mine
+                owners[id] = backend
+                if backend == .codex { Mac.codexProject = found.to.cwd } else { Mac.usual = found.to.cwd }
                 // The session is on the notch before the job stops being a dot of its own.
-                await list()
-                gone(order, found.name, id)
+                await list(backend)
+                gone(order, found.name, id, backend: backend)
+                if backend == .codex, let row = island.table[id] {
+                    if row.phase == .done { finished(id) } else { progress(id) }
+                }
             case .failure(let error):
                 lose(order, "\(error)".trimmingCharacters(in: .whitespacesAndNewlines))
-                await list()
+                await list(backend)
             }
         }
     }
 
-    private func gone(_ order: Call.Order, _ name: String, _ session: String) {
-        perform(call.handed(order, session: session, "用户把单子发出去了，Claude Code 在「\(name)」里开始做。它的进度会记给你，用户问起再说；做完了、用户要听的时候，结果会回给你。", at: now))
+    private func gone(_ order: Call.Order, _ name: String, _ session: String, backend: CodingBackend) {
+        perform(call.handed(order, session: App.short(session), "用户把单子发出去了，\(backend.name) 在「\(name)」里开始做。它的进度会记给你，用户问起再说；做完了、用户要听的时候，结果会回给你。", at: now))
         // The card says where the job got to, a moment, and closes on it; under the notch the
         // session is then seen to start on the job.
-        end(order, .started, for: 1.2)
+        end(order, .started, backend: backend, for: 1.2)
         if let row = island.table.rows.first(where: { $0.id.hasPrefix(session) }) { island.follow(row.id) }
     }
 
@@ -1613,7 +1719,7 @@ final class App: NSObject, NSApplicationDelegate {
         log("taco is told it is done: \(row.name)")
         // The chime is a call to come and hear it: taco stays up a while for it.
         stirred = now
-        perform(call.progress(short, "做完了，用户还没听结果。Claude Code 最后说：\n\(row.said ?? "（它没有留下话。）")\n用户问起这件事，就照这个说。"))
+        perform(call.progress(short, "做完了，用户还没听结果。\((owners[row.id] ?? backend).name) 最后说：\n\(row.said ?? "（它没有留下话。）")\n用户问起这件事，就照这个说。"))
     }
 
     /// A job that was not handed over is not lost quietly: the notch says why for a while, and
@@ -1626,7 +1732,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// A dry run: a session that is none takes the job, and is done with it a few seconds later.
-    private func pretend(_ order: Call.Order, _ found: Places.Found) {
+    private func pretend(_ order: Call.Order, _ found: Places.Found, backend: CodingBackend) {
         pretended += 1
         let id = App.dry + "\(1000 + mine.count)"
         mine.append(id)
@@ -1634,10 +1740,10 @@ final class App: NSObject, NSApplicationDelegate {
             Event(kind: kind, session: id, cwd: found.to.cwd, title: String(order.task.prefix(40)), said: said)
         }
         Task {
-            // As long as Claude Code takes to begin a session, about.
+            // Give the rehearsal the same pause as a real handoff.
             try? await Task.sleep(for: .seconds(3))
             island.change { $0.take(event(.prompt, nil)) }
-            gone(order, found.name, id)
+            gone(order, found.name, id, backend: backend)
             // What a session would do, a second a tool.
             for (tool, what) in [("Read", "core/src/sched/deadline.rs"), ("Grep", "fn deadline"), ("Bash", "cargo test -p cesium-core sched::"), ("Edit", "core/src/sched/deadline.rs"), ("Bash", "cargo test -p cesium-core sched::")] {
                 island.change { $0.take(Event(kind: .using, session: id, tool: tool, what: what)) }
@@ -1645,7 +1751,7 @@ final class App: NSObject, NSApplicationDelegate {
                 island.change { $0.take(Event(kind: .tool, session: id, tool: tool, what: what)) }
                 progress(id)
             }
-            island.change { $0.take(event(.stopped, "这是一次演练，什么都没有真的交出去。要是交了，这里就是 Claude Code 做完以后说的最后一段话。")) }
+            island.change { $0.take(event(.stopped, "这是一次演练，什么都没有真的交出去。要是交了，这里就是 \(backend.name) 做完以后说的最后一段话。")) }
             pretended -= 1
             show()
         }

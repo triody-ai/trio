@@ -18,7 +18,7 @@ public struct Table: Equatable, Sendable {
     /// The sessions as Claude Code lists them now: which there are, and which are at work.  What a
     /// hook said of a session is kept where the listing cannot say it (what it asked, its steps, its
     /// last words), and a session the listing finds idle that was not is one that stopped unseen.
-    public mutating func seed(_ listed: [Row]) {
+    public mutating func seed(_ listed: [Row], keeping other: [Row] = []) {
         rows = listed.map { new in
             guard let old = self[new.id] else { return new }
             var row = new
@@ -32,7 +32,19 @@ public struct Table: Equatable, Sendable {
                 break
             }
             return row
-        }
+        } + other
+        if !other.isEmpty { rows.sort { $0.at > $1.at } }
+    }
+
+    /// A listing with its own progress and outcome, dated by the start of each turn.
+    public mutating func replace(with snapshots: [Row], keeping other: [Row] = []) {
+        rows = snapshots.map { snapshot in
+            guard let old = self[snapshot.id], old.phase == .idle, old.at == snapshot.at, snapshot.phase == .done else { return snapshot }
+            var seen = snapshot
+            seen.phase = .idle
+            return seen
+        } + other
+        if !other.isEmpty { rows.sort { $0.at > $1.at } }
     }
 
     /// One event of a session's.  The row after it, or nil when the session is over.

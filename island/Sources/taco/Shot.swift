@@ -78,7 +78,7 @@ enum Shot {
             ("5-job-added", [rows[0]], job(.offered, "查一下南昌和新加坡今天的天气\n看看明天会不会下雨", project: "life-os"), false, nil),
             ("5-job-going", [rows[0]], job(.going, "查一下南昌和上海今天的天气\n看看明天会不会下雨", project: "life-os"), false, nil),
             ("5-job-started", [rows[0]], job(.started, "查一下南昌和上海今天的天气\n看看明天会不会下雨", project: "life-os"), false, nil),
-            ("5-job-lost", [rows[0]], job(.lost("Workspace not trusted. Run `claude` in /Users/k/cesium once and accept the trust prompt, then retry.")), false, nil),
+            ("5-job-lost", [rows[0]], job(.lost("Codex could not open this workspace.")), false, nil),
             ("6-working", [rows[4], rows[0]], on, false, "e"),
             ("6-live", [rows[4], rows[0]], on, false, nil),
             ("6-live-thinking", [rows[0]], on, false, nil),
@@ -171,7 +171,7 @@ enum Shot {
                 ```
                 """),
             .note("Conversation compacted"),
-            .command("/context", out: "claude-opus-5-5 · 41k / 200k tokens (20%)"),
+            .command("/context", out: "gpt-6.2-sol · 41k / 200k tokens (20%)"),
         ]
         try write(Picture.conversation(reading), "\(dir)/c-markdown.png")
         reading.draft = "/co"
@@ -196,7 +196,7 @@ enum Shot {
         let told = Story(row: Row(id: "w", name: "week", cwd: NSHomeDirectory() + "/cesium", phase: .done), said: [
             .you("taco, what did I get done in cesium this week?"),
             .tools([Doing(tool: "Bash", what: "git log --since=monday"), Doing(tool: "Read", what: "CHANGELOG.md")], failed: 0),
-            .claude("A big week for cesium:\n\n- **The island shipped**: taco hears you in the notch and hands jobs to Claude Code.\n- **The scheduler** now keeps deadlines to the millisecond; 41 tests pass.\n- **Docs**: a cookbook page for every pipeline."),
+            .claude("A big week for cesium:\n\n- **The island shipped**: taco hears you in the notch and hands jobs to Codex.\n- **The scheduler** now keeps deadlines to the millisecond; 41 tests pass.\n- **Docs**: a cookbook page for every pipeline."),
         ])
         try write(told?.picture, "\(dir)/s-story.png")
 
@@ -210,8 +210,8 @@ enum Shot {
             ("w2-microphone-refused", .microphone, unmet.merging([.microphone: Mac.refusedMicrophone]) { $1 }, .listening, false, .off),
             ("w3-voice", .voice, unmet, .listening, false, .off),
             ("w3-voice-refused", .voice, unmet.merging([.voice: .refused("MOSS-Live doesn\u{2019}t take this key.")]) { $1 }, .listening, false, .off),
-            ("w4-claude", .claude, unmet, .listening, false, .off),
-            ("w4-claude-absent", .claude, unmet.merging([.claude: .absent]) { $1 }, .listening, false, .off),
+            ("w4-codex", .claude, unmet, .listening, false, .off),
+            ("w4-codex-absent", .claude, unmet.merging([.claude: .absent]) { $1 }, .listening, false, .off),
             ("w4-lesson", .lesson, met, .listening, false, .off),
             ("w5-ready", .ready, met, .listening, false, .off),
             ("w5-ready-heard", .ready, met, .taco(0.8), true, .off),
@@ -230,7 +230,7 @@ enum Shot {
             (setup.silence, setup.place, setup.first) = (nil, "cesium", first)
             try write(Picture.window(setup), "\(dir)/w5-first-\(name).png")
         }
-        for beat in Lesson.beats.indices {
+        for beat in Lesson().beatIndices {
             try write(Picture.lesson(at: beat), "\(dir)/l\(beat + 1)-lesson.png")
         }
         // taco's window, a page at a time, with jobs and projects in it.
@@ -240,6 +240,7 @@ enum Shot {
         let jobs = [rows[4], rows[0], rows[2], finished]
         for (room, voice, silence, theme) in [(Room.voice, Voice.taco(0.7), Silence?.none, Theme.seal), (.voice, .off, .unset, .seal), (.jobs, .listening, nil, .seal), (.ahead, .listening, nil, .seal), (.settings, .listening, nil, .seal), (.voice, .listening, nil, .pine), (.settings, .listening, nil, .pine)] {
             let setup = Setup()
+            if room == .settings { setup.coding = Taco.codingPreference() }
             setup.theme = theme
             defer { setup.theme = .seal }
             (setup.stage, setup.standing, setup.voice, setup.login, setup.version) = (nil, met, voice, true, "0.9.0")

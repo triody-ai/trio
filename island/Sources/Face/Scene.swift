@@ -112,7 +112,7 @@ public struct Order: Equatable, Sendable {
     public var session: String?
     public var fate: Fate
 
-    public init(task: String, project: String, session: String? = nil, agent: String = "Claude Code", fate: Fate = .offered) {
+    public init(task: String, project: String, session: String? = nil, agent: String = "Codex", fate: Fate = .offered) {
         (self.task, self.agent, self.project, self.session, self.fate) = (task, agent, project, session, fate)
     }
 }

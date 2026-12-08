@@ -44,6 +44,10 @@ Python 3.10 or later; Linux with an NVIDIA GPU for anything but a small
 text model. [Installation](docs/get_started/installation.md) has the
 extras, the Docker image and building from source.
 
+[taco](island/README.md) is a voice app for the Mac notch. Say what you
+want done and press Tab to send it to Codex. You can follow the job in the
+notch and hear the result when it finishes. Claude Code is optional.
+
 ## What it serves
 
 | Pipeline      | A session is                                      | Try it with                        | Serves                                     |

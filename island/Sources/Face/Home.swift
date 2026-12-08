@@ -1,3 +1,4 @@
+import Hand
 import Sessions
 import SwiftUI
 
@@ -296,17 +297,27 @@ private struct JobsPage: View, Settings {
                 }
             }
 
-            if !setup.projects.isEmpty {
+            if !setup.projects.isEmpty || setup.codingName == "Codex" {
                 Heading("Projects").padding(.top, 32)
                 VStack(spacing: 6) {
                     ForEach(setup.projects, id: \.self) { folder in
                         Project(folder: folder, usual: folder == setup.usual) { setup.wish(.usual(folder)) }
                     }
                 }
+                if setup.codingName == "Codex" {
+                    Button("Choose Project") { setup.wish(.project) }.buttonStyle(Key(filled: false))
+                }
             }
 
-            Heading("Claude Code").padding(.top, 32)
-            VStack(spacing: 0) {
+            Heading(setup.codingName).padding(.top, 32)
+            if setup.codingName == "Codex" {
+                row("Local CLI", setup.standing[.claude] == .met ? "Installed" : nil, Ink.ink3) {
+                    if setup.standing[.claude] == .absent {
+                        Button("Get Codex") { setup.wish(.site(.codex)) }.buttonStyle(Key(filled: false))
+                    }
+                }
+                .background(Tile())
+            } else {
                 row("Every session in the notch", claude.0, claude.1) {
                     switch setup.standing[.claude] {
                     case .absent: Button("Get Claude Code") { setup.wish(.site(.claude)) }.buttonStyle(Key(filled: false))
@@ -314,8 +325,8 @@ private struct JobsPage: View, Settings {
                     default: flip(setup.standing[.claude] == .met) { .claude($0) }
                     }
                 }
+                .background(Tile())
             }
-            .background(Tile())
         }
         .animation(.easeOut(duration: 0.18), value: setup.standing)
     }
@@ -546,6 +557,19 @@ private struct SettingsPage: View, Settings {
                     row("Open at login", nil) { flip(login) { .login($0) } }
                     line
                 }
+                row("Coding backend", setup.coding.overridden ? "已被 TACO_CODING_BACKEND 覆盖" : nil) {
+                    Picker("Coding backend", selection: Binding(
+                        get: { setup.coding.backend },
+                        set: { setup.wish(.codingBackend($0)) }
+                    )) {
+                        ForEach(CodingBackend.allCases, id: \.self) { backend in
+                            Text(backend.name).tag(backend)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(setup.coding.overridden)
+                }
+                line
                 row("Sounds", "When a job is ready, and when a session asks") { flip(setup.sounds) { .sounds($0) } }
                 line
                 row("Sessions in the notch", "One that asks for you always shows") {
