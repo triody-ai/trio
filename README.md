@@ -43,8 +43,8 @@ schedules for the moment the user hears the answer. trio runs every
 stage of every session under [one deadline scheduler](docs/DESIGN.md) and
 one memory arena per GPU.
 
-**More concurrency, less latency, same hardware — measured under
-[goodcall](bench/README.md)** (Poisson arrivals, frame-latency SLO).
+**More concurrency, less latency, same hardware**, measured under
+[goodcall](bench/README.md) (Poisson arrivals, frame-latency SLO).
 
 On one H100, PersonaPlex keeps **128** full-duplex calls at **46 ms**
 median with no frame late when the engine is run **in process**; through
@@ -132,7 +132,7 @@ Qwen3.8.
 | [Design](docs/DESIGN.md) | What trio holds to, and why |
 | [Roadmap](plan/ROADMAP.md) | What comes next, and what is not supported yet |
 
-## One more thing: taco
+## taco
 
 taco is a voice in the Mac's notch. Say what you want done; what it
 cannot do itself, it hands to your local coding agent (Codex by default),
