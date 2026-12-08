@@ -86,7 +86,7 @@ and its microphone and speaker a clock on the same timeline, so frames
 arrive all over the 80 ms and the scheduler holds each batch until the
 earliest deadline leaves no more than the batch is predicted to take,
 plus 8 ms; the calls that arrive meanwhile ride along (`Scheduler::wake`,
-plan/DUPLEX.md).
+the duplex design notes).
 
 `bench-aligned-7-spread.json`, 64 calls, phases a 1/64 of a frame apart:
 
@@ -138,8 +138,6 @@ The tail of every row is the stall at frame 0; the medians stand.
 - NVIDIA's own full-duplex server (VoiceChat-11B): 4 sessions on an H100
   PCIe (arXiv 2609.21967).
 
-See [plan/FIRST-DEMO.md](../../../plan/FIRST-DEMO.md) for the sources and
-[plan/DUPLEX.md](../../../plan/DUPLEX.md) for what the architecture buys.
 
 ## What is not in these numbers
 

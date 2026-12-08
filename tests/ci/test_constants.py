@@ -1,4 +1,4 @@
-"""Every number on trio's decision path says where it comes from (plan/CONSTANTS.md).
+"""Every number on trio's decision path says where it comes from (docs/CONSTANTS.md).
 
 The register lists each one: derived from what the model declares, measured on the machine, a knob of a
 model's recipe, swept and shown not to matter, or a promise to the client.  None is tuned to one model, one card
@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-REGISTER = (ROOT / "plan/CONSTANTS.md").read_text()
+REGISTER = (ROOT / "docs/CONSTANTS.md").read_text()
 
 #: The modules that decide, as opposed to model architecture, kernels or metrics.
 PYTHON = [
@@ -93,7 +93,7 @@ def test_every_number_on_the_decision_path_is_registered():
         if f"`{name}" not in REGISTER and f"{name}`" not in REGISTER
     ]
     assert not missing, (
-        "numbers on the decision path with no provenance in plan/CONSTANTS.md (derive it, measure it, sweep it, "
+        "numbers on the decision path with no provenance in docs/CONSTANTS.md (derive it, measure it, sweep it, "
         "or say what it promises the client):\n" + "\n".join(missing)
     )
 

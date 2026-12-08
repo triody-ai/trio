@@ -17,7 +17,7 @@ Website: <a href="https://triody.io"><b>https://triody.io</b></a>
 </p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
+| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
 </p>
 
 <p align="center">
@@ -130,7 +130,6 @@ Qwen3.8.
 | [A demo across the internet](docs/get_started/demo.md) | A rented GPU and a TURN relay, so anyone can call it |
 | [API reference](docs/serving/api.md) | Every endpoint, including OpenAI's Realtime API |
 | [Design](docs/DESIGN.md) | What trio holds to, and why |
-| [Roadmap](plan/ROADMAP.md) | What comes next, and what is not supported yet |
 
 ## taco
 

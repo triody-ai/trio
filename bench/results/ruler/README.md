@@ -2,7 +2,7 @@
 
 `trio bench <pipeline>` on Modal (`modal run scripts/modal_gpu.py --bench <pipeline>`), one L4, the server as
 `trio serve` starts it. Each file is one run as `--out` writes it: the records, every reading, the workload's
-hash, the commit. [plan/BENCH.md](../../../plan/BENCH.md) defines the readings. Single runs.
+hash, the commit. Readings are defined with the bench code. Single runs.
 
 | pipeline | model | workload | sessions on time (tight / target / loose) | replay predicts |
 |---|---|---|---|---|
