@@ -57,7 +57,7 @@ Under a tight latency budget on one H200, PersonaPlex carries about
 (C(B=150 ms): 65.6 vs 8.2 Erlangs;
 [goodcall results](bench/results/goodcall/)).
 
-Separately, on Qwen3-Omni at 8 streams, first audio is ~8.5× sooner than
+Separately, on Qwen3-Omni (text-in spoken chat, 8 streams), first audio is ~8.5× sooner than
 vLLM-Omni ([results](bench/results/qwen3-omni/)).
 
 **128 in-process · 64 through the server · ~8× goodcall at a tight SLO.**
