@@ -9,7 +9,7 @@ The first realtime-native inference engine for live models
 <p align="center">
 <a href="https://pypi.org/project/trio-engine/"><img alt="PyPI" src="https://img.shields.io/pypi/v/trio-engine"></a>
 <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
-<!-- Discord badge goes here once the server exists. -->
+<a href="https://discord.gg/gkH9NnEYY"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@ Website: <a href="https://triody.io"><b>https://triody.io</b></a>
 </p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <b>Discord</b> (soon) |
+| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
 </p>
 
 <p align="center">
@@ -158,7 +158,7 @@ the components, the checks and what CI runs.
 
 ## Community
 
-- **Discord**: coming soon.
+- **Discord**: [discord.gg/gkH9NnEYY](https://discord.gg/gkH9NnEYY).
 - **Questions and bugs**: [GitHub Issues](https://github.com/triody-ai/trio/issues).
 - **Security issues**: privately, as [SECURITY.md](SECURITY.md) describes.
 
