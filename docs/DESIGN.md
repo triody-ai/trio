@@ -33,8 +33,7 @@ orchestrator in front, leaves nobody who sees the whole graph, partitions
 memory per network, and copies every intermediate through a process
 boundary.
 
-The fix is not a better orchestrator. It is data structures that describe
-the graph.
+The fix is data structures that describe the graph.
 
 ## Four data structures
 

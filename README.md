@@ -9,18 +9,25 @@ The first realtime-native inference engine for live models
 <p align="center">
 <a href="https://pypi.org/project/trio-engine/"><img alt="PyPI" src="https://img.shields.io/pypi/v/trio-engine"></a>
 <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
-<!-- Discord badge goes here once the server exists. -->
+<a href="https://discord.gg/gkH9NnEYY"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
 </p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <b>Discord</b> (soon) |
+Website: <a href="https://triody.io"><b>https://triody.io</b></a>
+</p>
+
+<p align="center">
+| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
 </p>
 
 <p align="center">
 <b>2026-12</b>: trio is open source, as a research preview. Tech blog coming soon.
 </p>
 
-<!-- Demo video goes here: a call with PersonaPlex, interrupted mid-answer, ~20 s. -->
+<p align="center">
+<img src="docs/assets/t0/readme_hero.png" alt="Trio — The first realtime-native inference engine for live models" width="100%">
+</p>
+<p align="center"><i>Demo film: later.</i></p>
 
 ---
 
@@ -34,9 +41,32 @@ a stutter the user hears. Today's engines split it into a chain of stages,
 each with its own scheduler and its own slice of GPU memory, so nobody
 schedules for the moment the user hears the answer. trio runs every
 stage of every session under [one deadline scheduler](docs/DESIGN.md) and
-one memory arena per GPU: 128 full-duplex calls on one H100 at 46 ms, no
-frame late, and first audio 8.5x sooner than vLLM-Omni
-([benchmarks](bench/README.md)).
+one memory arena per GPU.
+
+**More concurrency, less latency, same hardware**, measured under
+[goodcall](bench/README.md) (Poisson arrivals, frame-latency SLO).
+
+On one H100, PersonaPlex keeps **128** full-duplex calls at **46 ms**
+median with no frame late when the engine is run **in process**; through
+`trio serve` the same card keeps **64** calls at ~43 ms median with 0 late
+frames (~50 for calls of any length). See the
+[PersonaPlex cookbook](docs/cookbook/personaplex.md).
+
+Under a tight latency budget on one H200, PersonaPlex carries about
+**8×** the good-call capacity of vLLM-Omni
+(C(B=150 ms): 65.6 vs 8.2 Erlangs;
+[goodcall results](bench/results/goodcall/)).
+
+Separately, on Qwen3-Omni (text-in spoken chat, 8 streams), first audio is ~8.5× sooner than
+vLLM-Omni ([results](bench/results/qwen3-omni/)).
+
+**128 in-process · 64 through the server · ~8× goodcall at a tight SLO.**
+
+<p align="center">
+<img src="docs/assets/t0/concurrency_grid.png" alt="Live models don't take turns." width="32%">
+<img src="docs/assets/t0/numbers_card.png" alt="Trio Engine numbers" width="32%">
+<img src="docs/assets/t0/cta_card.png" alt="Open source research preview — github.com/triody-ai/trio" width="32%">
+</p>
 
 ## Quickstart
 
@@ -102,13 +132,13 @@ Qwen3.8.
 | [Design](docs/DESIGN.md) | What trio holds to, and why |
 | [Roadmap](plan/ROADMAP.md) | What comes next, and what is not supported yet |
 
-## One more thing: taco
+## taco
 
 taco is a voice in the Mac's notch. Say what you want done; what it
-cannot do itself, it hands to Claude Code, and it tells you what came of
-it when the work is done. Its voice runs on MOSS-Live today and moves to
-a model served by trio next. It lives on the
-[`island` branch](https://github.com/justkyriecai/trio/tree/island/island).
+cannot do itself, it hands to your local coding agent (Codex by default),
+and it tells you what came of it when the work is done. Its voice runs on
+MOSS-Live today and moves to a model served by trio next. It lives on the
+[`island` branch](https://github.com/triody-ai/trio/tree/island/island).
 
 ## Contributing
 
@@ -128,8 +158,8 @@ the components, the checks and what CI runs.
 
 ## Community
 
-- **Discord**: coming soon.
-- **Questions and bugs**: [GitHub Issues](https://github.com/justkyriecai/trio/issues).
+- **Discord**: [discord.gg/gkH9NnEYY](https://discord.gg/gkH9NnEYY).
+- **Questions and bugs**: [GitHub Issues](https://github.com/triody-ai/trio/issues).
 - **Security issues**: privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Acknowledgements

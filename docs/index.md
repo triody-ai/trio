@@ -1,6 +1,6 @@
 # trio
 
-The real-time inference engine for live intelligence: full-duplex speech,
+The first realtime-native inference engine for live models: full-duplex speech,
 omni models, TTS, text, images and video, with one scheduler for the whole
 model graph. A session is a call, a conversation, a video; its streams
 carry what comes in and what goes out, each on a clock that says when every
