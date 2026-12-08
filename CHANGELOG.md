@@ -4,8 +4,10 @@
 
 taco hands jobs to the local Codex CLI by default with `gpt-6.2-sol`.
 The notch shows progress and results from Codex, and finished sessions
-can be resumed in a terminal. Set `TACO_CODING_BACKEND=claude` to use
-Claude Code with its plugin and approval replies.
+can be resumed in a terminal. Settings saves Codex or Claude Code for new
+sessions. A valid `TACO_CODING_BACKEND` value overrides the saved choice.
+Existing sessions keep their backend, including Claude Code sessions
+with plugin updates and approval replies.
 
 The island (`island/`): taco, an app for the Mac's notch, and a program
 of its own beside the engine. While it is on it hears you, with no name

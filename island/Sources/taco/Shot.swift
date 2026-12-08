@@ -240,6 +240,7 @@ enum Shot {
         let jobs = [rows[4], rows[0], rows[2], finished]
         for (room, voice, silence, theme) in [(Room.voice, Voice.taco(0.7), Silence?.none, Theme.seal), (.voice, .off, .unset, .seal), (.jobs, .listening, nil, .seal), (.ahead, .listening, nil, .seal), (.settings, .listening, nil, .seal), (.voice, .listening, nil, .pine), (.settings, .listening, nil, .pine)] {
             let setup = Setup()
+            if room == .settings { setup.coding = Taco.codingPreference() }
             setup.theme = theme
             defer { setup.theme = .seal }
             (setup.stage, setup.standing, setup.voice, setup.login, setup.version) = (nil, met, voice, true, "0.9.0")

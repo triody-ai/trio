@@ -1,7 +1,10 @@
+import Foundation
+import Hand
 import Sessions
 import Testing
 
 @testable import Face
+@testable import taco
 
 private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .claude: .unmet]
 
@@ -109,6 +112,40 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         setup.standing[.microphone] = .met
         setup.next()
         #expect(setup.stage == .voice)
+    }
+}
+
+@Suite @MainActor struct BackendSettings {
+    @Test func aWishIsKeptAndShownOnTheNextLaunch() throws {
+        let suite = "taco-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let app = App(.init(), backendDefaults: defaults, environment: [:])
+        #expect(app.setup.coding.backend == .codex)
+        #expect(!app.setup.coding.overridden)
+
+        app.setup.wish(.codingBackend(.claude))
+        #expect(app.setup.coding.backend == .claude)
+        #expect(Mac.savedCodingBackend(in: defaults) == "claude")
+
+        let reopened = try #require(UserDefaults(suiteName: suite))
+        #expect(CodingBackend.resolve(environment: [:], saved: Mac.savedCodingBackend(in: reopened)).backend == .claude)
+    }
+
+    @Test func anEnvironmentOverrideDisablesThePickerAndIgnoresTheWish() throws {
+        let suite = "taco-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        Mac.saveCodingBackend(.claude, in: defaults)
+        let app = App(.init(), backendDefaults: defaults, environment: ["TACO_CODING_BACKEND": "codex"])
+        #expect(app.setup.coding.overridden)
+        #expect(app.setup.coding.backend == .codex)
+
+        app.setup.wish(.codingBackend(.codex))
+        #expect(Mac.savedCodingBackend(in: defaults) == "claude")
+        #expect(app.setup.coding.backend == .codex)
     }
 }
 

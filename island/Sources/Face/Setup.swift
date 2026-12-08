@@ -1,3 +1,4 @@
+import Hand
 import Sessions
 import SwiftUI
 
@@ -117,6 +118,7 @@ public enum Wish: Equatable, Sendable {
     /// Claude Code is looked for again: a person has installed it since.
     case find
     case login(Bool)
+    case codingBackend(CodingBackend)
     case sounds(Bool)
     case shown(Int)
     case sleep(Double?)
@@ -165,7 +167,8 @@ public enum Room: String, CaseIterable, Sendable {
 /// each need stands; the views only read, and say what was wished.
 @MainActor
 public final class Setup: ObservableObject {
-    @Published public var codingName = "Codex"
+    @Published public var coding = CodingBackend.resolve(environment: [:], saved: nil)
+    public var codingName: String { coding.backend.name }
     @Published public var standing: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .claude: .unmet]
     /// The stage of the first run a person is at; nil once it is over, and the window is settings.
     @Published public var stage: Stage?

@@ -1,3 +1,4 @@
+import Hand
 import Sessions
 import SwiftUI
 
@@ -556,6 +557,19 @@ private struct SettingsPage: View, Settings {
                     row("Open at login", nil) { flip(login) { .login($0) } }
                     line
                 }
+                row("Coding backend", setup.coding.overridden ? "已被 TACO_CODING_BACKEND 覆盖" : nil) {
+                    Picker("Coding backend", selection: Binding(
+                        get: { setup.coding.backend },
+                        set: { setup.wish(.codingBackend($0)) }
+                    )) {
+                        ForEach(CodingBackend.allCases, id: \.self) { backend in
+                            Text(backend.name).tag(backend)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(setup.coding.overridden)
+                }
+                line
                 row("Sounds", "When a job is ready, and when a session asks") { flip(setup.sounds) { .sounds($0) } }
                 line
                 row("Sessions in the notch", "One that asks for you always shows") {

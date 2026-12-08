@@ -3,6 +3,7 @@ import AppKit
 import Carbon.HIToolbox
 import Ear
 import Face
+import Hand
 import ServiceManagement
 
 /// What taco asks of the Mac it is on, and of nobody else: a place to keep a key, leave to use the
@@ -234,6 +235,14 @@ enum Mac {
 
     static func openSpeechSettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!)
+    }
+
+    static func savedCodingBackend(in defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: "codingBackend")
+    }
+
+    static func saveCodingBackend(_ backend: CodingBackend, in defaults: UserDefaults = .standard) {
+        defaults.set(backend.rawValue, forKey: "codingBackend")
     }
 
     static var codexProject: String? {

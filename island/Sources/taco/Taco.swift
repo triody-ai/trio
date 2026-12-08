@@ -74,8 +74,8 @@ enum Taco {
                 try await watch(coding())
             case "draw":
                 guard arguments.count == 3 else { throw Wrong(description: usage) }
-                let coding = try coding()
-                guard let row = try coding.rows().first(where: { $0.id.hasPrefix(arguments[1]) }) else { throw Wrong(description: "no session \(arguments[1])") }
+                let id = arguments[1]
+                let (coding, row) = try session(id) { $0.id.hasPrefix(id) }
                 let said = coding.said(in: row)
                 let started = Date()
                 let page = try coding.draw(row, said: said, accent: Theme.seal.hex.accent, tint: Theme.seal.hex.tint)
@@ -84,7 +84,7 @@ enum Taco {
             case "hand":
                 let (to, dir) = (option("--to"), option("--in"))
                 guard arguments.count == 2 else { throw Wrong(description: usage) }
-                try hand(arguments[1], to: to, in: dir, coding())
+                try hand(arguments[1], to: to, in: dir)
             case "connect":
                 try claude().connect(marketplace: App.plugin().market)
                 print("Claude Code has taco's plugin: every session it runs from now on shows in the notch")
@@ -121,8 +121,15 @@ enum Taco {
         print("\(frames.count) frames of 20 ms in 5 s")
     }
 
+    static func codingPreference(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        defaults: UserDefaults = .standard
+    ) -> (backend: CodingBackend, overridden: Bool) {
+        CodingBackend.resolve(environment: environment, saved: Mac.savedCodingBackend(in: defaults))
+    }
+
     static func coding() throws -> Coding {
-        let backend = CodingBackend()
+        let backend = codingPreference().backend
         guard let coding = backend.open() else { throw Wrong(description: "there is no \(backend.rawValue) on PATH") }
         return coding
     }
@@ -151,7 +158,7 @@ enum Taco {
         } else {
             key = "none"
         }
-        let backend = CodingBackend()
+        let backend = codingPreference().backend
         let coding = backend.open()
         let path: String
         switch coding {
@@ -177,17 +184,27 @@ enum Taco {
         print("microphone   \(microphone)\nkey          \(key)\n\(backend.name)  \(path)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
     }
 
-    static func hand(_ task: String, to session: String?, in dir: String?, _ coding: Coding) throws {
-        let to: Destination
-        if let session {
-            let rows = try coding.rows().filter { $0.id.hasPrefix(session) || $0.name == session }
-            guard rows.count == 1 else { throw Wrong(description: "\(rows.count) sessions are \(session)") }
-            to = Destination(rows[0])
-        } else {
-            to = .new(in: dir ?? FileManager.default.currentDirectoryPath)
+    static func session(_ name: String, matching matches: (Row) -> Bool) throws -> (Coding, Row) {
+        var found: [(Coding, Row)] = []
+        for backend in CodingBackend.allCases {
+            guard let coding = backend.open(), let rows = try? coding.rows() else { continue }
+            found += rows.filter(matches).map { (coding, $0) }
         }
-        let id = try coding.hand(Brief(task: task, to: to))
-        print(coding.backend == .codex ? "handed to Codex: \(id)" : "handed over: claude attach \(id)")
+        guard found.count == 1 else { throw Wrong(description: "\(found.count) sessions are \(name)") }
+        return found[0]
+    }
+
+    static func hand(_ task: String, to name: String?, in dir: String?) throws {
+        let cli: Coding
+        let to: Destination
+        if let name {
+            let (coding, row) = try session(name) { $0.id.hasPrefix(name) || $0.name == name }
+            (cli, to) = (coding, Destination(row))
+        } else {
+            (cli, to) = (try coding(), .new(in: dir ?? FileManager.default.currentDirectoryPath))
+        }
+        let id = try cli.hand(Brief(task: task, to: to))
+        print(cli.backend == .codex ? "handed to Codex: \(id)" : "handed over: claude attach \(id)")
     }
 
     static func watch(_ coding: Coding) async throws {

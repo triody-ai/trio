@@ -1,11 +1,16 @@
 import Foundation
 import Sessions
 
-public enum CodingBackend: String, Sendable {
+public enum CodingBackend: String, CaseIterable, Sendable {
     case codex, claude
 
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        self = environment["TACO_CODING_BACKEND"] == "claude" ? .claude : .codex
+    public static func resolve(
+        environment: [String: String], saved: String?
+    ) -> (backend: CodingBackend, overridden: Bool) {
+        if let override = environment["TACO_CODING_BACKEND"].flatMap(Self.init(rawValue:)) {
+            return (override, true)
+        }
+        return (saved.flatMap(Self.init(rawValue:)) ?? .codex, false)
     }
 
     public var name: String { self == .codex ? "Codex" : "Claude Code" }

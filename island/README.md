@@ -21,13 +21,13 @@ in `~/Library/Application Support/taco/codex`. Use Terminal (⌘T) on a
 finished job to open the saved Codex session interactively. With the CLI,
 `taco watch` shows job IDs for `taco hand --to <id>`.
 
-To use Claude Code, start taco with `TACO_CODING_BACKEND=claude`. For example,
-run `TACO_CODING_BACKEND=claude island/.build/debug/taco` from source or
-`TACO_CODING_BACKEND=claude /Applications/taco.app/Contents/MacOS/taco`
-for the installed app. Quit a running copy before changing backends.
-Unsetting the variable or setting it to `codex` selects Codex. The Claude
-Code plugin, slash commands, and approval replies are available with Claude
-Code selected.
+Choose **Codex** or **Claude Code** in **Settings → Coding backend**. taco
+keeps this choice for new sessions. You can also set
+`TACO_CODING_BACKEND=claude` or `TACO_CODING_BACKEND=codex` when launching
+taco to override the saved choice. The picker is disabled while an
+override is active. Existing sessions keep their backend when you switch.
+Claude Code sessions support the plugin, slash commands and approval
+replies.
 
 ## Handing a job over
 
@@ -112,8 +112,8 @@ taco   南昌今天多云，十八到二十四度；上海今天小雨，明天�
   the foot what it is doing now, all of it as it is written. Under it you
   say what is next, typed or into its microphone (made into words on the
   Mac, where it can be, and taco hears none of it); Return sends it to the
-  session, and to a session at work it goes when the session is done. With
-  Claude Code selected, a slash lists the commands the session takes, Claude Code's own that work
+  session, and to a session at work it goes when the session is done. In
+  a Claude Code session, a slash lists the commands the session takes, Claude Code's own that work
   in the background (`/compact`, `/context`, `/model`, …) and yours, your
   project's and your plugins': Return runs one, Tab leaves room for what
   it is given. Claude Code’s requests for approval wait at the end of the
@@ -133,7 +133,7 @@ taco   南昌今天多云，十八到二十四度；上海今天小雨，明天�
   buttons as well: `tab` Hear it, `hold` See it. Tab is answered at once
   with a sound, and taco tells you what came of it in its own voice. Tab
   held does that too, and shows
-  it. Codex results appear as text. With Claude Code selected, taco asks
+  it. Codex results appear as text. For a Claude Code session, taco asks
   Claude Code for an animation when the session stops (`claude -p`, with no tools, no hooks and nothing kept), to make
   a short animation of what came of it, in taco's colours, and the job is
   shown at work on that ("Drawing what came of it") until it is made, so
@@ -266,7 +266,7 @@ from:
   over, newest first, with what it is doing or what the session said at the end
   (a click opens it to be read); and the projects jobs go to, including the
   default. With Claude Code selected, this page also controls its plugin. **Write Ahead**: below. **Settings**: taco's
-  colour, whether it opens at login, its sounds, how many sessions the
+  colour, whether it opens at login, the coding backend, its sounds, how many sessions the
   notch lists, and the log. Turned on, taco asks for what it lacks while you are there
   to answer: the microphone, and Speech Recognition for its name; what was
   refused before, it opens System Settings at. One that still cannot hear

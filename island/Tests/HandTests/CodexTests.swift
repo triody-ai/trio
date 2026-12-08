@@ -15,15 +15,29 @@ struct CodexTests {
         }
 
         var environment = ["SHLVL": "1", "PATH": dir.path]
-        let defaultBackend = try #require(CodingBackend(environment: environment).open(environment: environment))
+        let defaultBackend = try #require(CodingBackend.resolve(environment: environment, saved: nil).backend.open(environment: environment))
         #expect(defaultBackend.backend == .codex)
         #expect(defaultBackend.executable == dir.appending(path: "codex"))
         environment["TACO_CODING_BACKEND"] = "codex"
-        #expect(CodingBackend(environment: environment) == .codex)
+        #expect(CodingBackend.resolve(environment: environment, saved: nil).backend == .codex)
         environment["TACO_CODING_BACKEND"] = "claude"
-        let optionalBackend = try #require(CodingBackend(environment: environment).open(environment: environment))
+        let optionalBackend = try #require(CodingBackend.resolve(environment: environment, saved: nil).backend.open(environment: environment))
         #expect(optionalBackend.backend == .claude)
         #expect(optionalBackend.executable == dir.appending(path: "claude"))
+    }
+
+    @Test func resolvesEnvironmentThenSettingsThenCodex() {
+        #expect(CodingBackend.resolve(environment: [:], saved: nil).backend == .codex)
+        #expect(CodingBackend.resolve(environment: [:], saved: "claude").backend == .claude)
+        #expect(CodingBackend.resolve(environment: [:], saved: "garbage").backend == .codex)
+
+        let overridden = CodingBackend.resolve(environment: ["TACO_CODING_BACKEND": "codex"], saved: "claude")
+        #expect(overridden.backend == .codex)
+        #expect(overridden.overridden)
+
+        let invalid = CodingBackend.resolve(environment: ["TACO_CODING_BACKEND": "garbage"], saved: "claude")
+        #expect(invalid.backend == .claude)
+        #expect(!invalid.overridden)
     }
 
     @Test func recordsWorkResultsAndFollowUpsAcrossWrapperInstances() async throws {
