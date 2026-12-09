@@ -1,16 +1,15 @@
-<h1 align="center">trio</h1>
+<p align="center">
+<img src="docs/assets/t0/readme_hero.png" alt="Trio — The first realtime-native inference engine for live models" width="100%">
+</p>
+<h1 align="center">Trio</h1>
 <h3 align="center">
-The first realtime-native inference engine for live models
+Realtime-native inference engine for live models
 </h3>
 <p align="center">
 <b>More concurrency, less latency, same hardware.</b>
 </p>
 
-<p align="center">
-<a href="https://pypi.org/project/trio-engine/"><img alt="PyPI" src="https://img.shields.io/pypi/v/trio-engine"></a>
-<a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
-<a href="https://discord.gg/gkH9NnEYY"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
-</p>
+
 
 <p align="center">
 Website: <a href="https://triody.io"><b>https://triody.io</b></a>
@@ -24,10 +23,6 @@ Website: <a href="https://triody.io"><b>https://triody.io</b></a>
 <b>2026-12</b>: trio is open source, as a research preview. Tech blog coming soon.
 </p>
 
-<p align="center">
-<img src="docs/assets/t0/readme_hero.png" alt="Trio — The first realtime-native inference engine for live models" width="100%">
-</p>
-<p align="center"><i>Demo film: later.</i></p>
 
 ---
 
