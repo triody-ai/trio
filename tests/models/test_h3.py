@@ -6,6 +6,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from support.h3 import LAYER, MB, PROMPT, Frames, canvas, denoised_each, reference_hidden, tokens
 
 diffusers = pytest.importorskip("diffusers")
@@ -27,7 +28,7 @@ def test_the_transformer_matches_diffusers(h3_checkpoint):
 
     root, _ = h3_checkpoint
     c = canvas(root)
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     model = h3.H3(str(root), c, steps=4, dtype=torch.float32)
     engine.add(model)
     reference = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval()
@@ -69,7 +70,7 @@ def test_the_transformer_matches_diffusers(h3_checkpoint):
 @pytest.mark.parametrize("max_num_batched_tokens", [64, 3])
 def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(h3_checkpoint, max_num_batched_tokens):
     root, text_model = h3_checkpoint
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     encoder = h3.Encoder(
         str(root), torch.float32, layer=LAYER, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens
     )
@@ -103,7 +104,7 @@ def test_denoising_matches_diffusers_step_for_step(h3_checkpoint):
 
     root, text_model = h3_checkpoint
     c = canvas(root)
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     encoder = h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4)
     transformer = h3.H3(str(root), c, steps=4, dtype=torch.float32)
     engine.add(encoder)
@@ -179,7 +180,7 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(h3_checkpo
     root, _ = h3_checkpoint
     bundle, _ = h3_fasth3
     c = canvas(root)
-    engine = Engine("cpu", memory=256 * MB)
+    engine = Engine(START, "cpu", memory=256 * MB)
     engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle)))
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
     engine.add(Frames(str(root), c, torch.float32))

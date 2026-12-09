@@ -3,7 +3,7 @@ import Face
 import Foundation
 import Hand
 import Hooks
-import Moss
+import Phone
 import Sessions
 import Wire
 
@@ -148,15 +148,15 @@ enum Taco {
         default: microphone = "refused: System Settings, Privacy & Security, Microphone"
         }
         let key: String
-        if let kept = Mac.key() {
-            switch await Socket.takes(kept) {
-            case .success?: key = "kept, and MOSS-Live takes it"
-            case .failure(.key)?: key = "kept, and MOSS-Live does not take it"
-            case .failure(.credit)?: key = "kept, and MOSS-Live takes it; its account is out of credit"
-            case nil: key = "kept; MOSS-Live could not be asked"
+        if let kept = Mac.key(.init(Mac.far)), let far = Far(Mac.far, kept) {
+            switch await far.takes() {
+            case .success?: key = "kept, and \(far.name) takes it"
+            case .failure(.key)?: key = "kept, and \(far.name) does not take it"
+            case .failure(.credit)?: key = "kept, and \(far.name) takes it; its account is out of credit"
+            case nil: key = "kept; \(far.name) could not be asked"
             }
         } else {
-            key = "none"
+            key = "none for \(Mac.far.name)"
         }
         let backend = codingPreference().backend
         let coding = backend.open()
@@ -183,7 +183,7 @@ enum Taco {
         case nil: places = Places()
         }
         let projects = places.folders.isEmpty ? "none" : places.folders.map(places.name).joined(separator: ", ")
-        print("microphone   \(microphone)\nkey          \(key)\n\(backend.name)  \(path)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
+        print("microphone   \(microphone)\nvoice        \(Mac.far.name)\nkey          \(key)\n\(backend.name)  \(path)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
     }
 
     static func session(_ name: String, matching matches: (Row) -> Bool) throws -> (Coding, Row) {

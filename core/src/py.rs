@@ -21,6 +21,65 @@ use crate::sched::{
 };
 use crate::stream::{Clock, Element, Payload};
 
+/// A round the door foresaw (`PyScheduler::late`): the beat, and by stepper its rows, tokens, positions of
+/// context, predicted seconds and jitter.
+type Foresight = (f64, Vec<(usize, u64, u64, u64, f64, f64)>);
+
+/// Knobs, from any object that says what `cesium.recipe.Knobs` says, by the same names; each is read here by
+/// its name and nowhere else.  `release` is "hold", "greedy", "fifo" or "window" (with `window_ms`); `guard_ms`
+/// None is the measured guard; `sessions` None is as many as memory and time allow.
+fn knobs_of(knobs: &Bound<'_, PyAny>) -> Result<crate::sched::Knobs, String> {
+    use crate::sched::{Knobs, Release};
+    macro_rules! says {
+        ($($field:ident: $kind:ty),* $(,)?) => {
+            $(let $field: $kind = knobs
+                .getattr(stringify!($field))
+                .and_then(|v| v.extract())
+                .map_err(|e| format!("knob {}: {e}", stringify!($field)))?;)*
+        };
+    }
+    says!(
+        release: String,
+        window_ms: Option<f64>,
+        guard_ms: Option<f64>,
+        sessions: Option<usize>,
+        samples: usize,
+        least: usize,
+        quantile: f64,
+        forget: f64,
+        clamp: f64,
+        settle: f64,
+        scale: f64,
+        admit_late: bool,
+    );
+    let ns = |ms: f64| (ms * 1e6).round() as u64;
+    let release = match (release.as_str(), window_ms) {
+        ("hold", None) => Release::Hold,
+        ("greedy", None) => Release::Greedy,
+        ("fifo", None) => Release::Fifo,
+        ("window", Some(ms)) if ms >= 0.0 => Release::Window(ns(ms)),
+        _ => return Err("release is hold, greedy, fifo, or window with window_ms >= 0".into()),
+    };
+    if guard_ms.is_some_and(|ms| ms < 0.0) {
+        return Err("knob guard_ms is at least 0, or None for the measured guard".into());
+    }
+    let knobs = Knobs {
+        release,
+        guard_ns: guard_ms.map(ns),
+        sessions,
+        samples,
+        least,
+        quantile,
+        forget,
+        clamp,
+        settle,
+        scale,
+        admit_late,
+    };
+    knobs.check()?;
+    Ok(knobs)
+}
+
 pyo3::create_exception!(
     _core,
     Refused,
@@ -447,11 +506,13 @@ impl PyScheduler {
     /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
     /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
     /// nowhere else on the way from the stepper: a new one is a field of the manifest, a field of the
-    /// scheduler's `Manifest`, and a name in the list below.
-    #[pyo3(signature = (manifest, kv_class=None, state_class=None, emit_class=None, worker=0))]
+    /// scheduler's `Manifest`, and a name in the list below.  `knobs`: how this deployment runs the stepper,
+    /// any object that says what `cesium.recipe.Knobs` says (`knobs_of`).
+    #[pyo3(signature = (manifest, knobs, kv_class=None, state_class=None, emit_class=None, worker=0))]
     fn register(
         &mut self,
         manifest: &Bound<'_, PyAny>,
+        knobs: &Bound<'_, PyAny>,
         kv_class: Option<usize>,
         state_class: Option<usize>,
         emit_class: Option<usize>,
@@ -521,29 +582,34 @@ impl PyScheduler {
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
         let state_pages = state_class.zip(state_pages.map(|(_, pages)| pages));
-        Ok(self.inner.register(Manifest {
-            name,
-            advance,
-            kv_class,
-            tokens_per_page,
-            state_bytes_per_token,
-            state_pages,
-            max_num_batched_tokens,
-            max_batch_size,
-            period,
-            budget,
-            emit: emit_class,
-            emit_extra,
-            decode_steps,
-            per_element,
-            sliding_window,
-            chunks,
-            position_rows,
-            worker,
-            emit_beside,
-            keep_prompt,
-            slots,
-        }))
+        let knobs =
+            knobs_of(knobs).map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
+        Ok(self.inner.register(
+            Manifest {
+                name,
+                advance,
+                kv_class,
+                tokens_per_page,
+                state_bytes_per_token,
+                state_pages,
+                max_num_batched_tokens,
+                max_batch_size,
+                period,
+                budget,
+                emit: emit_class,
+                emit_extra,
+                decode_steps,
+                per_element,
+                sliding_window,
+                chunks,
+                position_rows,
+                worker,
+                emit_beside,
+                keep_prompt,
+                slots,
+            },
+            knobs,
+        ))
     }
 
     fn stepper(&self, name: &str) -> Option<usize> {
@@ -554,6 +620,29 @@ impl PyScheduler {
     /// or None)].  Empty for a stepper that has none.
     fn took(&self, stepper: usize) -> Vec<(u32, Option<f64>)> {
         self.inner.took(stepper)
+    }
+
+    /// That a batch of `rows` rows, `tokens` tokens and `tokens_ctx` positions of context read took
+    /// `seconds`, outside any batch the scheduler sent: a stepper's programs timed once it is bound.
+    fn observe(&mut self, stepper: usize, rows: u64, tokens: u64, tokens_ctx: u64, seconds: f64) {
+        let r = Resource {
+            rows,
+            tokens,
+            tokens_ctx,
+            state_bytes: 0,
+        };
+        self.inner.observe(stepper, r, seconds)
+    }
+
+    /// What the door foresaw of the last session it refused for time: (the beat in seconds, and of each stepper
+    /// the session runs through [(stepper, rows, tokens, tokens_ctx, predicted seconds, jitter seconds)]); None
+    /// if it has refused none for time.
+    fn late(&self) -> Option<Foresight> {
+        self.inner.late().map(|f| {
+            let steppers = f.steppers.iter();
+            let steppers = steppers.map(|&(s, r, t, j)| (s, r.rows, r.tokens, r.tokens_ctx, t, j));
+            (f.beat_ns as f64 / 1e9, steppers.collect())
+        })
     }
 
     #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]
@@ -631,10 +720,44 @@ impl PyScheduler {
         Ok(())
     }
 
-    /// Let at most `sessions` be open at once; None, as many as come.
-    #[pyo3(signature = (sessions=None))]
-    fn hold(&mut self, sessions: Option<usize>) {
-        self.inner.hold(sessions)
+    /// Run stepper `stepper` by `knobs` (as `register` takes them) from the next tick on.
+    fn set_knobs(&mut self, stepper: usize, knobs: &Bound<'_, PyAny>) -> PyResult<()> {
+        if stepper >= self.inner.steppers().count() {
+            return Err(PyKeyError::new_err(stepper));
+        }
+        let knobs = knobs_of(knobs).map_err(PyValueError::new_err)?;
+        self.inner
+            .set_knobs(stepper, knobs)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// The knobs stepper `stepper` is run by, by the names `cesium.recipe.Knobs` has.
+    fn knobs<'py>(&self, py: Python<'py>, stepper: usize) -> PyResult<Bound<'py, PyDict>> {
+        use crate::sched::Release;
+        if stepper >= self.inner.steppers().count() {
+            return Err(PyKeyError::new_err(stepper));
+        }
+        let k = self.inner.knobs(stepper);
+        let d = PyDict::new(py);
+        let (release, window) = match k.release {
+            Release::Hold => ("hold", None),
+            Release::Greedy => ("greedy", None),
+            Release::Fifo => ("fifo", None),
+            Release::Window(ns) => ("window", Some(ns as f64 / 1e6)),
+        };
+        d.set_item("release", release)?;
+        d.set_item("window_ms", window)?;
+        d.set_item("guard_ms", k.guard_ns.map(|ns| ns as f64 / 1e6))?;
+        d.set_item("sessions", k.sessions)?;
+        d.set_item("samples", k.samples)?;
+        d.set_item("least", k.least)?;
+        d.set_item("quantile", k.quantile)?;
+        d.set_item("forget", k.forget)?;
+        d.set_item("clamp", k.clamp)?;
+        d.set_item("settle", k.settle)?;
+        d.set_item("scale", k.scale)?;
+        d.set_item("admit_late", k.admit_late)?;
+        Ok(d)
     }
 
     /// Shut the door, for good: every `open` from here on is refused, and what is open runs to its end.
@@ -670,6 +793,11 @@ impl PyScheduler {
     fn close(&mut self, id: u64, stream: &str) -> PyResult<()> {
         let s = self.stream(id, stream)?;
         self.inner.close(id, s).map_err(PyValueError::new_err)
+    }
+
+    /// The world gives nothing before `until_ns` (`Scheduler::quiet`).
+    fn quiet(&mut self, until_ns: u64) {
+        self.inner.quiet(until_ns)
     }
 
     /// Of each session, whether it has read its prompts (false for one that is not open).
@@ -765,6 +893,12 @@ impl PyScheduler {
         self.inner
             .complete(batch, outs, elapsed_s)
             .map_err(PyValueError::new_err)
+    }
+
+    /// Batch `batch` started to run at `started_ns` (monotonic ns, the clock `schedule` is given): what it
+    /// waited since it was made is part of what a held batch leaves itself.
+    fn started(&mut self, batch: u64, started_ns: u64) {
+        self.inner.started(batch, started_ns)
     }
 
     /// When the batch the last `schedule` held back is due to go (monotonic ns), if it held one.
@@ -885,8 +1019,15 @@ fn histogram_to_py<'py>(py: Python<'py>, h: &Histogram) -> PyResult<Bound<'py, P
     Ok(d)
 }
 
+/// Refuse, with why, knobs the scheduler would refuse to run a stepper by (`knobs_of`).
+#[pyfunction]
+fn check_knobs(knobs: &Bound<'_, PyAny>) -> PyResult<()> {
+    knobs_of(knobs).map(|_| ()).map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(check_knobs, m)?)?;
     m.add_class::<PyScheduler>()?;
     m.add_class::<Batch>()?;
     m.add_class::<Step>()?;

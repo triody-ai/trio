@@ -6,6 +6,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Clock, Engine
 from cesium.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 
 pytestmark = pytest.mark.model
@@ -41,7 +42,7 @@ class FakeOrpheus(Stepper):
 
 
 def test_tokens_become_audio_frames():
-    engine = Engine("cpu", memory=256 * MB)
+    engine = Engine(START, "cpu", memory=256 * MB)
     engine.add(FakeOrpheus())
     engine.add(OrpheusCodes())
     engine.add(Snac())

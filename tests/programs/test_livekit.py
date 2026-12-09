@@ -111,21 +111,18 @@ def test_a_call_the_server_refuses_is_made_again(line, monkeypatch):
         errors, begun = [], asyncio.get_running_loop().create_future()
         session.on("error", errors.append)
         session.on("generation_created", lambda generation: begun.done() or begun.set_result(generation))
-        with server.engine.lock:
-            server.engine.core.hold(0)  # full, whoever calls
+        server.engine.turn(sessions=0)  # full, whoever calls
         microphone = asyncio.create_task(talking(session))
         try:
             while not errors:
                 await asyncio.sleep(0.01)
             assert (errors[0].recoverable, errors[0].error.code) == (True, "sessions")
             assert not begun.done() and len(server.engine) == 0
-            with server.engine.lock:
-                server.engine.core.hold(2)  # and then there is room
+            server.engine.turn(sessions=2)  # and then there is room
             await asyncio.wait_for(begun, 10)
         finally:
             microphone.cancel()
-            with server.engine.lock:
-                server.engine.core.hold(2)
+            server.engine.turn(sessions=2)
         await session.aclose()
         await model.aclose()
 

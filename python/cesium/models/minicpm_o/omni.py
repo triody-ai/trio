@@ -37,8 +37,8 @@ class Omni(Reader):
         max_batch_size: int = 64,
         context: int = 8192,
     ):
-        """`context`: positions of the call the backbone keeps.  A call that runs past them goes on with the
-        last `context` and, before them, its prompt: who it is and the voice it answers in."""
+        """`context`: positions of the call the backbone keeps.  A call that runs past them goes on with its
+        prompt, who it is and the voice it answers in, and the latest positions of `context` the prompt leaves."""
         self.path = loader.resolve(model)
         c = loader.config(self.path)
         self.hear = hear
@@ -181,13 +181,18 @@ class Omni(Reader):
             if not over:
                 outs[i] = token
                 continue
-            # The unit's text is whole: what the speech decoder reads of it, and whether the turn ends with it.
-            # Of a unit that only listened it reads nothing; nor of one whose listener wanted no more of it.
-            spoken = self.spoken[r.session]
-            unheard = unit.hushed or (token == t.listen and not spoken)
-            said = [] if unheard else [self._write(torch.stack([*spoken, self.begin]), r.emit)]
-            outs[i] = (token, said, turn_over) if said or turn_over else token
+            said, closes = self._said(r, unit, token, turn_over)
+            outs[i] = (token, said, closes) if said or closes else token
         return outs
+
+    def _said(self, r, unit: Unit, token: int, turn_over: bool) -> tuple[list, bool]:
+        """The unit's text is whole: what the speech decoder reads of it (`Unit.gives`), and whether its turn of
+        speech ends with it."""
+        kept, closes = unit.gives(token, turn_over, self.tokens)
+        if kept is None:
+            return [], closes
+        spoken = self.spoken[r.session]
+        return [self._write(torch.stack([*(spoken[k] for k in kept), self.begin]), r.emit)], closes
 
 
 def _rows(s: Sampling, rows: list[int]) -> Sampling:

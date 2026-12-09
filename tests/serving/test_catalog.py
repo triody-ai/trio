@@ -1,13 +1,16 @@
 """The catalog: a checkpoint is told from itself, and everything that names a pipeline agrees with the table."""
 
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from cesium import assembly, catalog, cli
 from cesium.bench.workload import HERE
 from cesium.models import loader
+from cesium.recipe import START
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,6 +37,9 @@ def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
         ("my-orpheus-3b", "llama", (), "orpheus"),  # a Llama by its config: its name says what it is for
         ("g", None, ("scheduler_config.json", "transformer/config.json"), "dit"),
         ("h", None, ("audio_vae/config.json", "transformer/config.json"), "h3"),
+        ("i", "minicpmo", (), "minicpm-o"),
+        ("j", "realtime_venus_omni", (), "realtime-venus"),
+        ("Realtime-Venus-Audio", "minicpmo", (), "realtime-venus"),  # MiniCPM-o by its config, Venus by its name
     ],
 )
 def test_a_checkpoint_says_what_it_is(tmp_path, name, model_type, files, pipeline):
@@ -44,6 +50,17 @@ def test_what_no_row_serves_is_refused_with_the_table(tmp_path):
     with pytest.raises(loader.Unavailable) as e:
         catalog.find(checkpoint(tmp_path / "x", "bert"))
     assert "model_type is bert" in str(e.value) and catalog.table() in str(e.value)
+
+
+def test_a_repository_of_models_says_how_to_serve_each(tmp_path):
+    """A repository that keeps its models a folder each (Realtime-Venus) is no checkpoint at its root: what to
+    serve is one of its folders, and the refusal says each."""
+    root = tmp_path / "Realtime-Venus"
+    for model in ("Realtime-Venus-Omni", "Realtime-Venus-Audio"):
+        checkpoint(root / model, "minicpmo", "model.safetensors")
+    with pytest.raises(loader.Unavailable) as e:
+        catalog.find(checkpoint(root))
+    assert f"cesium serve {root}/Realtime-Venus-Audio\n  cesium serve {root}/Realtime-Venus-Omni" in str(e.value)
 
 
 def test_a_missing_extra_is_refused_with_its_fix():
@@ -96,6 +113,7 @@ def test_ready_says_where_to_go(capsys):
 
     class Engine:
         arenas = []
+        recipe = START
 
     for row in catalog.ROWS:
         a = argparse.Namespace(host="0.0.0.0", port=8000, model=row.model, ssl_certfile=None)
@@ -167,3 +185,25 @@ def test_explain_prints_three_nodes_and_fl2va_five(capsys):
         "decoder      <- h3.latents                        -> decoder.av",
         "outputs      decoder.av",
     ]
+
+
+def test_a_checkpoint_whose_config_is_the_repositorys_is_read_by_it(tmp_path):
+    """Realtime-Venus keeps each of its models' configs in one file at the repository's root, which a model's
+    config.json names by its digest: that config is the model's, and a file that is not the one named is
+    refused.  `owner/name/folder` is a model in a folder of a repository."""
+    (tmp_path / "Realtime-Venus-Audio").mkdir()
+    said = {"schema_version": 3, "models": {"audio": {"path": "Realtime-Venus-Audio", "hf_config": {"x": 1}}}}
+    raw = yaml.safe_dump(said).encode()
+    (tmp_path / "config.yaml").write_bytes(raw)
+    ref = {"filename": "config.yaml", "sha256": hashlib.sha256(raw).hexdigest(), "model": "audio"}
+    model = tmp_path / "Realtime-Venus-Audio"
+    (model / "config.json").write_text(json.dumps({"model_type": "minicpmo", "venus_config_ref": ref}))
+    assert loader.config(model) == {"x": 1}
+    (tmp_path / "config.yaml").write_bytes(raw + b"# changed\n")
+    with pytest.raises(loader.Unavailable, match="digest"):
+        loader.config(model)
+    assert loader.repository("inclusionAI/Realtime-Venus/Realtime-Venus-Omni") == (
+        "inclusionAI/Realtime-Venus",
+        "Realtime-Venus-Omni",
+    )
+    assert loader.repository("openbmb/MiniCPM-o-4_5") == ("openbmb/MiniCPM-o-4_5", "")

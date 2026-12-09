@@ -10,6 +10,10 @@ the call as cesium's backbone is given one and what it should say of it:
   units                  of every second: the backbone's tokens (to the `<unit>` it waits at), the speech
                          decoder's codes (None of a second it only listened to), whether the turn ended
 
+`--told 12:"It is sunny."` tells the model a task's result with a second (Realtime-Venus): `<backend>`, the text,
+`</backend>` after its audio, as the checkpoint's loop is given one (`text_list`); what it was given is written
+down (`told`, the tokens by second), and is no part of what the backbone said.
+
 `--greedy` takes the largest wherever the loop draws, the speech decoder's draws among them: then the call is a
 function of its microphone, and scripts/minicpm_o_calls.py holds cesium to it token for token.
 
@@ -41,6 +45,7 @@ def main() -> None:
     p.add_argument("--frames", type=Path, nargs="*", help="what the camera shows: a picture a second, in turn")
     p.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     p.add_argument("--greedy", action="store_true")
+    p.add_argument("--told", nargs="*", default=[], help="SECOND:TEXT, a task's result told with that second")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
 
@@ -65,9 +70,17 @@ def main() -> None:
     model.init_tts = lambda *args, **kw: None  # the waveform's models: the vendor's package, not needed here
     duplex = model.as_duplex()
     print(f"loaded in {time.perf_counter() - t0:.0f}s", flush=True)
+    # How near each greedy draw of the speech decoder was: its two likeliest codes and their probabilities, so
+    # that a code drawn otherwise elsewhere can be told a tie from a difference.
+    nearest: list[tuple[int, float, int, float]] = []
     if a.greedy:
         # The speech decoder draws with this and nothing else; the backbone has a mode of its own.
-        torch.multinomial = lambda scores, num_samples=1, **kw: scores.argmax(dim=-1, keepdim=True)
+        def multinomial(scores, num_samples=1, **kw):
+            p, i = scores.float().topk(2, dim=-1)  # already probabilities
+            nearest.append((int(i[0, 0]), float(p[0, 0]), int(i[0, 1]), float(p[0, 1])))
+            return scores.argmax(dim=-1, keepdim=True)
+
+        torch.multinomial = multinomial
 
     # Everything the backbone is given goes through its decoder's `feed`: a token's embedding, or vectors.
     fed: list = []
@@ -77,21 +90,29 @@ def main() -> None:
 
     def embed_token_(self, token, *args, **kw):
         e = embed_token(self, token, *args, **kw)
-        made[id(e)] = (int(token), e)  # the tensor is kept, so that its id stays its own
+        ids = token.reshape(-1).tolist() if torch.is_tensor(token) else [int(token)]
+        made[id(e)] = (ids, e)  # the tensor is kept, so that its id stays its own
         return e
 
     def feed_(self, embeds, *args, **kw):
         token = made.pop(id(embeds), None)
-        fed.append(token[0] if token else embeds.detach().float().cpu().reshape(-1, embeds.shape[-1]))
+        if token:
+            fed.extend(token[0])
+        else:
+            fed.append(embeds.detach().float().cpu().reshape(-1, embeds.shape[-1]))
         return feed(self, embeds, *args, **kw)
 
     decoder.embed_token, decoder.feed = embed_token_, feed_
     codes: list[list[int]] = []
     generate_chunk = model.tts.generate_chunk
 
+    draws: list[list] = []
+
     def generate_chunk_(*args, **kw):
+        n = len(nearest)
         new, kv = generate_chunk(*args, **kw)
         codes.append(new.reshape(-1).tolist())
+        draws.append(nearest[n:])
         return new, kv
 
     model.tts.generate_chunk = generate_chunk_
@@ -102,12 +123,15 @@ def main() -> None:
     assert all(isinstance(x, int) for x in prompt[:at] + prompt[at + 1 :]), "a prompt of tokens around one voice"
 
     unit, unit_end = duplex.unit_token_id, duplex.tokenizer.convert_tokens_to_ids("</unit>")
-    heard, seen, units, costs = [], [], [], []
+    results = {int(second): text for second, text in (told.split(":", 1) for told in a.told)}
+    heard, seen, units, costs, told = [], [], [], [], {}
     for k in range(seconds):
         fed.clear()
         n = len(codes)
         t = time.perf_counter()
         shown = {"frame_list": [pictures[k % len(pictures)]]} if pictures else {}
+        if k in results:
+            shown["text_list"] = [f"<backend>{results[k]}</backend>"]
         given = duplex.streaming_prefill(audio_waveform=mic[k * RATE : (k + 1) * RATE], **shown)
         assert given.get("success", True), f"second {k}: {given}"
         out = duplex.streaming_generate(decode_mode="greedy" if a.greedy else "sampling")
@@ -121,6 +145,10 @@ def main() -> None:
         heard.append(fed[end])
         if pictures:
             seen.append(vectors[0])
+        if k in results:  # the result, after the second's audio: what it was told, not what it said
+            ids = duplex.tokenizer.encode(shown["text_list"][0], add_special_tokens=False)
+            assert fed[end + 1 : end + 1 + len(ids)] == ids, f"second {k}: {fed[end + 1 : end + 4]}"
+            told[k], end = ids, end + len(ids)
         spoken = codes[n] if len(codes) > n else None
         units.append(([*fed[end + 1 :], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
         if not out["is_listen"]:
@@ -138,6 +166,8 @@ def main() -> None:
             "heard": torch.stack(heard),
             **({"seen": torch.stack(seen), "frames": [str(path) for path in a.frames]} if pictures else {}),
             "units": units,
+            "told": told,
+            "draws": draws,
             "seconds_a_unit": sorted(costs)[len(costs) // 2],
         },
         a.out,

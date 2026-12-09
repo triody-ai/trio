@@ -9,6 +9,7 @@ from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from cesium.stepper import Binding
 from support.h3 import MB, PROMPT, Frames, Latents, canvas, denoised, fl2va, tokens
 
@@ -22,7 +23,7 @@ def fl2va_latents(root, devices: int) -> torch.Tensor:
     """The latents three fl2va steps make, the transformer and the VAEs on `devices` CPU worker processes."""
     request = fl2va(root)
     c = request.canvas
-    with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+    with Engine(START, ",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         everyone = tuple(range(devices))
         engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32), device=everyone)
         engine.add(h3.Vision(str(root), torch.float32))
@@ -84,7 +85,7 @@ def decoded(root, devices: int) -> bytes:
     one.  The transformer is on the first device either way, so the latents are the same.  A portrait canvas, so
     that a clip is three rows of tiles."""
     c = canvas(root, height=64, width=32)
-    with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+    with Engine(START, ",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32))
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(Tiled(str(root), c, torch.float32), device=tuple(range(devices)))
@@ -118,7 +119,7 @@ def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(h3_chec
         split = "rows" if devices > 1 else "sequence"
         out = {}
         batches.clear()
-        with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+        with Engine(START, ",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
             engine.on_batch.append(lambda stepper, sessions, seconds: batches.update([stepper]))
             every = tuple(range(devices))
             engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), split=split), every)
@@ -144,7 +145,7 @@ def test_the_decoder_split_over_devices_decodes_as_one_does(h3_checkpoint, devic
 
 
 def test_heads_that_do_not_divide_over_the_devices_are_refused(h3_checkpoint):
-    with Engine("cpu,cpu,cpu", memory=64 * MB, processes=True) as engine:
+    with Engine(START, "cpu,cpu,cpu", memory=64 * MB, processes=True) as engine:
         with pytest.raises(RuntimeError, match="4 heads do not split over 3 devices"):
             engine.add(
                 h3.H3(str(h3_checkpoint[0]), canvas(h3_checkpoint[0]), steps=4, dtype=torch.float32), device=(0, 1, 2)

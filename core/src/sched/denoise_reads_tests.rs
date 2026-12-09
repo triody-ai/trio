@@ -10,30 +10,36 @@ fn setup() -> (Scheduler, ClassId, ClassId, Pipeline) {
     let hidden = arena.class("hidden", 64 * 1024);
     let latent = arena.class("latent", MB);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "encoder".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        max_num_batched_tokens: 4,
-        max_batch_size: 8,
-        emit: Some(hidden),
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
-    s.register(Manifest {
-        name: "denoiser".into(),
-        advance: Advance::Denoise {
-            num_inference_steps: 3,
+    s.register(
+        Manifest {
+            name: "encoder".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            max_num_batched_tokens: 4,
+            max_batch_size: 8,
+            emit: Some(hidden),
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        state_pages: Some((latent, 1)),
-        max_num_batched_tokens: 8,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            name: "denoiser".into(),
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            state_pages: Some((latent, 1)),
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);
     p.outputs = p.add(

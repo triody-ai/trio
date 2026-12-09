@@ -3,8 +3,26 @@
 taco, in the Mac's notch. While it is on it hears you: say what you want
 done, and what it cannot do itself it offers to Codex, on a card
 under the notch. Tab sends it. When Codex is done the notch lights
-up, and Tab again has taco tell you what came of it. Why it is the way it
-is, and what is not done, is in [plan/ISLAND.md](../plan/ISLAND.md).
+up, and Tab again has taco tell you what came of it.
+
+## Voice backend
+
+**Settings → Voice** supports MOSS-Live, OpenAI Realtime, and a Trio
+server. The voice model hands off tasks to whichever coding backend is
+selected below.
+
+For Trio, run a model that supports task handoff, such as
+[Realtime-Venus-Omni](../docs/cookbook/realtime-venus.md):
+
+```bash
+trio serve inclusionAI/Realtime-Venus/Realtime-Venus-Omni --port 8000
+```
+
+Choose Trio in the Voice settings and enter the server address. The
+terminal equivalent is `TACO_VOICE=trio TRIO_URL=http://localhost:8000`.
+The original MiniCPM-o 4.5 supports a duplex voice call. Its
+[Sage-Interaction fine-tune](../docs/cookbook/sage-interaction.md) also
+supports the `delegate` tool.
 
 ## Coding backend
 
@@ -226,8 +244,8 @@ can be skipped, so that taco works when the window is done:
 
 - **The microphone.** The Mac asks; once it is allowed, the ring on the
   page lights up with your voice.
-- **A voice.** A key for MOSS-Live, which taco speaks through for now. It
-  is asked of MOSS-Live before it is kept, and kept in
+- **A voice.** A key for MOSS-Live or OpenAI, or the address of a Trio server.
+  The voice service is tried before its value is kept in
   `~/Library/Application Support/taco/keys.json`, which only you can read.
 - **Coding backend.** taco checks for the selected CLI. With Claude Code
   selected, the setup page can install taco’s plugin for session updates
@@ -262,7 +280,7 @@ from:
   starts with the Mac.
 - Open taco again (or OPEN TACO under the sessions, or right-click the
   notch) for its window, a page for each thing taco does down its side.
-  **Voice**: how taco stands and the switch for it, then its MOSS-Live
+  **Voice**: how taco stands and the switch for it, then its voice service
   key, the microphone and when it sleeps. A key, here or for DeepSeek on
   Write Ahead's page, shows its last four characters and how quickly it
   answered when last tried; it can be tried again, changed (a new key is
@@ -289,7 +307,7 @@ from:
   them; swept while it is dialled, in red where it dropped and is dialled
   again; dark red where it cannot be had.
 
-While taco is on the microphone goes to MOSS-Live, all of it, and the line
+While taco is on the microphone goes to the selected voice service, and the line
 is paid for by the minute (¥0.15 at the time of writing). So do the names
 of your projects and of the sessions taco began, which the model is told so
 that it can name one. The model is told to say nothing to what was not
@@ -339,8 +357,8 @@ $B/taco --welcome   # with the first run gone through again
 ```
 
 Run from a terminal, the microphone is the terminal's to allow, and taco
-cannot open at login. `MOSS_API_KEY` and `DEEPSEEK_API_KEY` in the
-environment are used before the keys taco keeps.
+cannot open at login. `MOSS_API_KEY`, `OPENAI_API_KEY`, `TRIO_URL`, and
+`DEEPSEEK_API_KEY` in the environment take precedence over saved values.
 
 ```bash
 $B/taco doctor                                     # what taco needs of this Mac, and how each stands
@@ -353,8 +371,8 @@ $B/taco watch                                      # the sessions as text; with 
 $B/taco hand --in ~/notes "Tidy this afternoon's meeting notes into minutes"
 ```
 
-The island is a program of its own. It imports nothing of cesium, and it
-uses Codex’s JSON event stream for background turns. For Claude Code,
+Island connects to Trio over its Realtime API and uses Codex’s JSON
+event stream or dsh’s text output for background turns. For Claude Code,
 taco supplies its plugin to sessions it starts (`--plugin-dir`) when the
 plugin is not installed globally.
 
@@ -363,8 +381,8 @@ plugin is not installed globally.
 | `Sources/Wire` | The socket Claude Code's hooks find taco at, and the bytes that cross it |
 | `Sources/Sessions` | A session as a row, the four things it can be doing, and the table an event at a time; what was said in one, read out of Claude Code's own file (`Transcript`); what one asks, all the tool was given, and a person's reply (`Ask`); a command it takes after a slash (`Command`) |
 | `Sources/Hooks` | The door: a hook in, an event out, and one that asks leave kept until it is answered, with a reply as Claude Code reads it (`Answer`). The plugin Claude Code is given |
-| `Sources/Hand` | A brief, the places a job can go (`Places`), and the command-line backends for Codex and Claude Code |
-| `Sources/Moss` | A call with MOSS-Live as a value: what it says goes in, what is to be done comes out |
+| `Sources/Hand` | A brief, the places a job can go (`Places`), and the command-line backends for Codex, Claude Code, and dsh |
+| `Sources/Phone` | Voice calls through MOSS-Live, OpenAI Realtime, or Trio |
 | `Sources/Ear` | The microphone and the speaker on one engine, so that taco does not hear itself; whether what it hears is a voice (`Speech`); words said into the window (`Dictation`); files in place of a microphone |
 | `Sources/Face` | Everything drawn. The notch: what it shows of the sessions and the call (`Scene`), the voice as Triody's mark (`Hole`), the panel, the sounds. The window: what taco needs and how each stands (`Setup`), a page of the first run as a value (`Page`), and after it a page for each thing taco does (`Home`); words written ahead, drawn in the app's own type after its caret (`Ahead`). A session read in its own window (`Conversation`), its Markdown set as it was meant (`Markdown`). The icon |
 | `Sources/taco` | The command: the app's wiring (`App`), what it asks of the Mac (`Mac`), the log, the demo, the pictures |
@@ -372,5 +390,4 @@ plugin is not installed globally.
 | `App/` | What makes the program an app: its `Info.plist`, its entitlements |
 | `scripts/dmg.sh` | The app built for both kinds of Mac, signed, and put in a disk image |
 
-`swift test --package-path island` runs its tests; `scripts/check` runs
-them when `island/` changed, on a Mac.
+Run `swift test --package-path island` on a Mac to test Island.

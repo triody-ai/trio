@@ -8,6 +8,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models.dit import Dit
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
@@ -51,7 +52,7 @@ def make(path):
 
 
 def bound(path, steps=50, guidance=4.0):
-    engine = Engine("cpu", memory=16 * MB)
+    engine = Engine(START, "cpu", memory=16 * MB)
     dit = Dit(str(path), dtype=torch.float32, steps=steps, guidance=guidance)
     engine.add(dit)
     return engine, dit

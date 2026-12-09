@@ -22,10 +22,16 @@ from functools import partial
 import torch
 
 from . import pipeline as pipelines
+from . import recipe
 from .engine import Clock, Engine, chunk_for
 from .models import decoder
 from .tokenizer import Tokenizer
 
+#: Tokens of a task's result a call of a model that hands tasks off (Realtime-Venus) may tell it at once, its
+#: `<backend>` and `</backend>` among them.  The vendor's harness tells it at most three sentences
+#: (`limit_spoken_sentences(speech, 3)`), under a hundred tokens; what is set aside for this is the ear's two
+#: seconds of pages, 4 MB a call.  A longer result is refused, with why.
+TOLD = 256
 #: When a spoken answer's playback is taken to start, after its session; every sample is due
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
 #: then serves first the stream about to run dry, and a new session's first words.
@@ -198,13 +204,13 @@ def dit(model: str, *, dtype, steps: int = 50, guidance: float = 4.0, **_) -> Se
     return served
 
 
-def personaplex(model: str, *, dtype, sessions: int, **_) -> Served:
+def personaplex(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
     """Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a frame of
     a call.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
     from .models import moshi
 
     served = Served()
-    served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
+    served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions, context=context)
     served.duplex_pipeline = pipelines.personaplex()
     served.sample_rate, served.frame = moshi.SAMPLE_RATE, moshi.FRAME
     voices = served.duplex.path / "voices"
@@ -217,34 +223,40 @@ def personaplex(model: str, *, dtype, sessions: int, **_) -> Served:
     return served
 
 
-def minicpm_o(model: str, *, dtype, sessions: int, **_) -> Served:
+def minicpm_o(
+    model: str, *, dtype, sessions: int, context: int | None = None, flow_steps: int | None = None, **_
+) -> Served:
     """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
     its codes, behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, with
     what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
-    `sessions`."""
+    `sessions`.  Realtime-Venus is this model, and hands tasks off as it speaks: its calls are asked to do them,
+    and tell it the results (`call.Delegating`)."""
     import torch
 
     from .models import loader
     from .models import minicpm_o as mo
     from .models.minicpm_o import call
 
-    hear = mo.Sense(model, dtype=dtype, slots=sessions)
-    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions)
+    # A model that hands tasks off is told their results, with a second of what it hears.
+    told = TOLD if mo.Tokens.of(loader.resolve(model)).delegate is not None else 0
+    hear = mo.Sense(model, dtype=dtype, slots=sessions, told=told)
+    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions, **({"context": context} if context else {}))
     speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
     # What speaks is in halves where the backbone is: a turn keeps a set of keys and values an Euler step, a
     # third of a gigabyte a call in halves.  And a turn may be in any of the checkpoint's voices.
-    voices = [call.recording(path) for path in sorted((loader.resolve(model) / "assets").glob("*.wav"))]
+    voices = [call.recording(p) for p in sorted((loader.resolve(model, also=mo.ASSETS) / "assets").glob("*.wav"))]
     speak = mo.Wave(
         model,
         dtype=torch.float32 if dtype == torch.float32 else torch.float16,
         slots=min(sessions, 32),
         turns=sessions,
         longest=max((len(v) for v in voices), default=0) / call.HEARD + 0.1,
+        **({"steps": flow_steps} if flow_steps else {}),
     )
     served = Served(steppers=[hear, omni, speech, speak])
-    served.duplex = call.Duplex(hear, omni, speech, speak)
+    served.duplex = (call.Delegating if told else call.Duplex)(hear, omni, speech, speak)
     served.bound = served.duplex.bound
-    served.duplex_pipeline = pipelines.minicpm_o()
+    served.duplex_pipeline = pipelines.minicpm_o(told=told)
     served.heard_rate, served.frame = call.HEARD, call.SLICE
     served.voices = served.duplex.voices
     return served
@@ -417,11 +429,11 @@ def h3_engine(a, canvas=None, keyframes: bool = False, largest=None, ref2va: boo
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(devices.split(","))))
     with Engine(
+        recipe.find("h3", recipe.card(devices), getattr(a, "sessions", None)),
         devices,
         memory(a.memory),
         chunk_for(steppers),
         processes=len(everyone) > 1,
-        sessions=getattr(a, "sessions", None),
     ) as engine:
         engine.add(transformer, everyone)
         if media:

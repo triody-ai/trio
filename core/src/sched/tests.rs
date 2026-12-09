@@ -8,18 +8,21 @@ fn sched(arena_mb: usize, max_num_batched_tokens: u32) -> (Scheduler, StepperId,
     let mut arena = Arena::new(arena_mb * MB, 2 * MB);
     let kv = arena.class("kv", 512 * 1024);
     let mut s = Scheduler::new(arena);
-    let id = s.register(Manifest {
-        name: "ar".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        state_bytes_per_token: 1000,
-        max_num_batched_tokens,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+    let id = s.register(
+        Manifest {
+            name: "ar".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            state_bytes_per_token: 1000,
+            max_num_batched_tokens,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     (s, id, kv)
 }
 
@@ -267,7 +270,7 @@ fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
 fn the_door_holds_as_many_sessions_as_it_was_told_and_none_once_it_has_shut() {
     let (mut s, _, _) = sched(8, 64);
     assert_eq!(s.room(), None, "unless told, as many as come");
-    s.hold(Some(2));
+    s.turn(|k| k.sessions = Some(2));
     open(&mut s, 1, &[1, 2], 1);
     open(&mut s, 2, &[1, 2], 3);
     assert_eq!(s.room(), Some(0));
@@ -303,7 +306,7 @@ fn the_door_holds_as_many_sessions_as_it_was_told_and_none_once_it_has_shut() {
         assert!(events.contains(&Event::Finished { session: id }));
     }
     assert!(s.is_empty());
-    s.hold(None);
+    s.turn(|k| k.sessions = None);
     assert_eq!(
         knock(&mut s, 5, &[1, 2], 1),
         Err(NotOpened::Refused(Refusal::Closing)),
@@ -335,9 +338,9 @@ fn the_door_holds_no_more_sessions_than_a_stepper_has_slots_for() {
     knock(&mut s, 2).unwrap();
     assert_eq!(knock(&mut s, 3), Err(NotOpened::Refused(Refusal::Sessions)));
     // Told to hold fewer, it holds fewer; told more, no more than there are slots.
-    s.hold(Some(1));
+    s.turn(|k| k.sessions = Some(1));
     assert_eq!(s.room(), Some(0));
-    s.hold(Some(9));
+    s.turn(|k| k.sessions = Some(9));
     assert_eq!(s.room(), Some(0));
     s.abort(2, "aborted");
     assert_eq!(s.room(), Some(1));
@@ -346,7 +349,7 @@ fn the_door_holds_no_more_sessions_than_a_stepper_has_slots_for() {
 #[test]
 fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     let (mut s, _, _) = sched(8, 64);
-    s.hold(Some(2));
+    s.turn(|k| k.sessions = Some(2));
     // Two answers of three tokens.  One has a listener: its tokens are due at 1.0 s, 1.1, 1.2.
     let dated = |s: &mut Scheduler, id, clock: Option<Clock>| {
         s.open(
@@ -409,7 +412,7 @@ fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     assert_eq!((ran.rows.count(), ran.rows.counts[1]), (3, 3));
     assert_eq!(ran.seconds.counts[2], 3, "under 4 ms");
     // A session ended from outside is counted over by the word it was ended with.
-    s.hold(None);
+    s.turn(|k| k.sessions = None);
     dated(&mut s, 4, None).unwrap();
     s.abort(4, "idle");
     s.abort(4, "idle"); // gone already: once
@@ -883,22 +886,25 @@ fn window_pipeline() -> Pipeline {
 
 fn window_sched() -> Scheduler {
     let (mut s, _, _) = sched(8, 64);
-    s.register(Manifest {
-        name: "window".into(),
-        advance: Advance::Window {
-            stride: 2,
-            lookback: 2,
-            first: 0,
+    s.register(
+        Manifest {
+            name: "window".into(),
+            advance: Advance::Window {
+                stride: 2,
+                lookback: 2,
+                first: 0,
+            },
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: Some(0.01),
+            budget: Some(0.005),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        period: Some(0.01),
-        budget: Some(0.005),
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
     s
 }
 
@@ -1092,20 +1098,23 @@ fn a_window_flushes_when_its_input_ends_on_a_boundary() {
     // ar -> filter (stride 1) -> window (stride 2).  The filter drops the
     // final token, so the window's input closes with nothing pending.
     let mut s = window_sched();
-    s.register(Manifest {
-        name: "filter".into(),
-        advance: Advance::Window {
-            stride: 1,
-            lookback: 0,
-            first: 0,
+    s.register(
+        Manifest {
+            name: "filter".into(),
+            advance: Advance::Window {
+                stride: 1,
+                lookback: 0,
+                first: 0,
+            },
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
     s.steppers[1].spec.advance = Advance::Window {
         stride: 2,
         lookback: 0,
@@ -1397,20 +1406,23 @@ fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
     let mut arena = Arena::new(8 * MB, 2 * MB);
     let resident = arena.class("resident", MB);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "denoise".into(),
-        advance: Advance::Denoise {
-            num_inference_steps: 3,
+    s.register(
+        Manifest {
+            name: "denoise".into(),
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            state_pages: Some((resident, 2)),
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            period: Some(0.01),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        state_pages: Some((resident, 2)),
-        max_num_batched_tokens: 8,
-        max_batch_size: 8,
-        period: Some(0.01),
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
     let video = |s: &mut Scheduler, id: SessionId, due_ns: u64| {
         let mut p = Pipeline::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
@@ -1453,19 +1465,22 @@ fn denoising_runs_fixed_steps_then_emits() {
     let mut arena = Arena::new(8 * MB, 2 * MB);
     let resident = arena.class("resident", MB);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "denoise".into(),
-        advance: Advance::Denoise {
-            num_inference_steps: 3,
+    s.register(
+        Manifest {
+            name: "denoise".into(),
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            state_pages: Some((resident, 2)),
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        state_pages: Some((resident, 2)),
-        max_num_batched_tokens: 8,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
     let mut prompts = HashMap::new();

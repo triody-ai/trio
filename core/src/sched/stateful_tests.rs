@@ -15,18 +15,21 @@ fn recurrent_state_pages_follow_the_request() {
     let kv = arena.class("kv", 512 * 1024);
     let state = arena.class("state", MB);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "recurrent".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        state_pages: Some((state, 2)),
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "recurrent".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            state_pages: Some((state, 2)),
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut prompts = HashMap::new();
     prompts.insert(0, Payload::Tokens((0..9).collect()));
     let mut sampling = HashMap::new();

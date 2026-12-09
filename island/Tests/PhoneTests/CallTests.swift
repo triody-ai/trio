@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Moss
+@testable import Phone
 
 private let first = Reply(run: .text("run-1"), turn: .text("1"))
 private let second = Reply(run: .text("run-2"), turn: .text("2"))
@@ -345,27 +345,27 @@ extension Call {
 
 @Suite struct Wording {
     @Test func whatMossSaysIsRead() {
-        #expect(Heard(text: #"{"action":"input.transcript.done","data":{"text":"Taco。","turn":"1"}}"#) == .transcript("Taco。"))
-        #expect(Heard(text: #"{"action":"response.audio.started","data":{"kind":"speech","run_id":"run-1","turn_id":"1"}}"#) == .began(first))
-        #expect(Heard(text: #"{"action":"response.audio.context","data":{"run_id":"run-1","turn_id":"1","chunk_id":7}}"#) == .piece(first, .number(7)))
-        #expect(Heard(text: #"{"action":"session.updated","data":{"error":""}}"#) == .updated)
-        #expect(Heard(text: #"{"action":"session.updated","data":{"error":"no such tool"}}"#) == .refused("no such tool"))
+        #expect(Heard(moss: #"{"action":"input.transcript.done","data":{"text":"Taco。","turn":"1"}}"#) == .transcript("Taco。"))
+        #expect(Heard(moss: #"{"action":"response.audio.started","data":{"kind":"speech","run_id":"run-1","turn_id":"1"}}"#) == .began(first))
+        #expect(Heard(moss: #"{"action":"response.audio.context","data":{"run_id":"run-1","turn_id":"1","chunk_id":7}}"#) == .piece(first, .number(7)))
+        #expect(Heard(moss: #"{"action":"session.updated","data":{"error":""}}"#) == .updated)
+        #expect(Heard(moss: #"{"action":"session.updated","data":{"error":"no such tool"}}"#) == .refused("no such tool"))
         let offered = #"{"action":"session.delegation.created","data":{"delegation":{"id":"dlg_1"},"objective":"项目：无\n查天气。","context":[{"role":"user","content":"查一下天气"},{"role":"assistant","content":"查天气，按 Tab 就发。"}]}}"#
-        #expect(Heard(text: offered) == .offered(job: "dlg_1", objective: "项目：无\n查天气。", said: ["查一下天气"]))
+        #expect(Heard(moss: offered) == .offered(job: "dlg_1", objective: "项目：无\n查天气。", said: ["查一下天气"]))
         let withdrawn = #"{"action":"session.delegation.cancelled","data":{"delegation_id":"dlg_1","reason":"cancelled_by_user"}}"#
-        #expect(Heard(text: withdrawn) == .withdrawn(job: "dlg_1"))
-        #expect(Heard(text: #"{"action":"input.transcript.updated","data":{"stable_text":"Ta","text":"Taco","turn":"1"}}"#) == .hearing("Taco"))
-        #expect(Heard(text: #"{"action":"media.configured","data":{}}"#) == nil)
+        #expect(Heard(moss: withdrawn) == .withdrawn(job: "dlg_1"))
+        #expect(Heard(moss: #"{"action":"input.transcript.updated","data":{"stable_text":"Ta","text":"Taco","turn":"1"}}"#) == .hearing("Taco"))
+        #expect(Heard(moss: #"{"action":"media.configured","data":{}}"#) == nil)
     }
 
     @Test func idsGoBackAsTheyCame() {
-        #expect(Say.played(first, .number(7)).text == #"{"action":"playback.chunk.completed","chunk_id":7,"run_id":"run-1","turn_id":"1"}"#)
-        #expect(Say.stopped(first, milliseconds: 40).text == #"{"action":"playback.stopped","played_audio_ms":40,"run_id":"run-1","turn_id":"1"}"#)
+        #expect(Say.played(first, .number(7)).moss == #"{"action":"playback.chunk.completed","chunk_id":7,"run_id":"run-1","turn_id":"1"}"#)
+        #expect(Say.stopped(first, milliseconds: 40).moss == #"{"action":"playback.stopped","played_audio_ms":40,"run_id":"run-1","turn_id":"1"}"#)
     }
 
     @Test func theLineAsksForJobsToBeOfferedToIt() {
-        #expect(Say.attach.text == #"{"action":"attach_session","delegation":{"type":"client"}}"#)
-        #expect(Say.cancel(job: "dlg_1").text == #"{"action":"session.delegation.cancel","delegation_id":"dlg_1"}"#)
+        #expect(Say.attach.moss == #"{"action":"attach_session","delegation":{"type":"client"}}"#)
+        #expect(Say.cancel(job: "dlg_1").moss == #"{"action":"session.delegation.cancel","delegation_id":"dlg_1"}"#)
     }
 
     @Test func whatCameOfAJobIsSaidToItsNameAndNoLongerThanTheLineTakes() throws {
@@ -373,13 +373,13 @@ extension Call {
         for (say, action, status) in [(Say.result(job: "dlg_1", long, done: true), "session.commentary.append", "completed"),
                                       (Say.result(job: "dlg_1", "why", done: false), "session.commentary.append", "failed"),
                                       (Say.note(job: "dlg_1", "sent"), "session.thinking.append", "in_progress")] {
-            let object = try #require(JSONSerialization.jsonObject(with: Data(say.text.utf8)) as? [String: Any])
+            let object = try #require(JSONSerialization.jsonObject(with: Data(say.moss.utf8)) as? [String: Any])
             #expect(object["action"] as? String == action && object["status"] as? String == status)
             #expect(object["delegation_id"] as? String == "dlg_1")
             #expect((object["content"] as? String ?? "").count <= 2000 && object["event_id"] is String)
         }
         // A job of an earlier line is said of the session as a whole.
-        let object = try #require(JSONSerialization.jsonObject(with: Data(Say.result(job: nil, "done", done: true).text.utf8)) as? [String: Any])
+        let object = try #require(JSONSerialization.jsonObject(with: Data(Say.result(job: nil, "done", done: true).moss.utf8)) as? [String: Any])
         #expect(object["delegation_id"] is NSNull)
     }
 }

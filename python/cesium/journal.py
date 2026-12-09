@@ -14,8 +14,8 @@ from __future__ import annotations
 import pickle
 import time
 
-SETUP = {"pool", "page_class", "reserve", "release", "alloc", "free", "register"}
-INPUT = {"open", "append", "close", "truncate", "abort", "clock"}
+SETUP = {"pool", "page_class", "reserve", "release", "alloc", "free", "register", "observe"}
+INPUT = {"open", "append", "close", "truncate", "abort", "clock", "quiet"}
 
 
 class Journal:
@@ -35,6 +35,7 @@ class Journal:
         self.outputs: list[tuple] = []  # (ns, session, stream, pos, n)
         self.pauses: list[tuple] = []  # (start ns, end ns, generation): the collector's, when someone writes them here
         self.least_free: int | None = None  # chunks no page class held, at the tightest tick
+        self.refused: list[tuple] = []  # (ns, the round the door foresaw): a session refused for time, and why
 
     def start(self) -> None:
         self.clear()
@@ -59,7 +60,13 @@ class Journal:
             # What the scheduler would not take changed nothing and is no part of the run: a session the door
             # refused, a frame past a stream's buffer.
             now = time.monotonic_ns()
-            out = call(*a, **kw)
+            try:
+                out = call(*a, **kw)
+            except Exception as e:
+                # No part of the run, but the one thing that says why the door said no to time.
+                if name == "open" and e.args == ("late",):
+                    self.refused.append((now, self.core.late()))
+                raise
             self.inputs.append((now, name, a, kw))
             return out
 
@@ -92,12 +99,20 @@ class Journal:
         return dict(enumerate(getattr(a[0], "name", a[0]) for name, a, _ in self.setup if name == "register"))
 
     def save(self, path: str) -> None:
+        """The run, and each stepper's knobs when saved (`PyScheduler.knobs`): a replay starts from them."""
+        kept = {
+            k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses", "refused")
+        }
+        kept["flying"] = dict(self.batches)  # sent and not back yet: what a run that stopped was waiting on
+        kept["knobs"] = [self.core.knobs(i) for i in range(len(self.names()))] if self.core is not None else None
         with open(path, "wb") as f:
-            pickle.dump({k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs")}, f)
+            pickle.dump(kept, f)
 
     @classmethod
     def load(cls, path: str) -> Journal:
         j = cls(None)
+        j.policy = None  # one kept before knobs were: one policy for every stepper, or none before that
+        j.knobs = None
         with open(path, "rb") as f:
             vars(j).update(pickle.load(f))
         return j

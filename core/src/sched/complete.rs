@@ -3,6 +3,16 @@
 use super::*;
 
 impl Scheduler {
+    /// Batch `batch` started to run at `started_ns`, on the clock it was made by: what it waited since it was
+    /// made is the engine's, and goes into what a held batch leaves itself (`StepperState::guard`).  Told
+    /// before it completes; a batch the scheduler does not know of is passed over.
+    pub fn started(&mut self, batch: u64, started_ns: u64) {
+        if let Some(b) = self.batches.get(&batch) {
+            let (stepper, made) = (b.stepper, b.made_ns);
+            self.steppers[stepper].started(made, started_ns);
+        }
+    }
+
     pub fn complete(
         &mut self,
         batch: u64,
@@ -20,22 +30,20 @@ impl Scheduler {
         }
         let ran = &mut self.steppers[l.stepper];
         match &ran.spec.chunks {
-            // A batch of chunks ran as a program, and took what that program takes: longer than before is
-            // believed at once, shorter a little at a time, since it is a bound that is wanted and not a mean.
+            // A batch of chunks ran as a program, and took what that program takes (`bound`).
             Some(programs) if l.steps.first().is_some_and(|step| step.kind.chunk()) => {
                 let program = programs
                     .tokens
                     .iter()
                     .position(|&t| t as u64 >= l.resource.tokens);
-                if let Some(took) = program.map(|i| &mut ran.took[i]) {
-                    *took = Some(took.map_or(elapsed_s, |was| {
-                        (was + 0.1 * (elapsed_s - was)).max(elapsed_s)
-                    }));
+                if let Some(i) = program {
+                    ran.took[i] = Some(ran.bound(ran.took[i], elapsed_s));
                 }
             }
+            // Any other is a sample of the cost model.
             _ => {
-                let ran_as = ran.as_run(l.resource);
-                ran.cost.update(ran_as, elapsed_s)
+                let foreseen = ran.predict(l.resource);
+                ran.ran(l.resource, elapsed_s, foreseen)
             }
         }
         let ran = &mut self.counts.steppers[l.stepper];

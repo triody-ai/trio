@@ -58,7 +58,7 @@ MOSS-Live（`platform.moss.cn/en/docs/reference/moss-live`；下面「连上以�
   每分钟 ¥0.15（原价 ¥0.25）。
 - 能收视频（VP8/VP9/H.264 的编码帧，不是图片）。
 
-连上以后才知道的（`island/Sources/Moss` 是照这几条写的）：
+连上以后才知道的（`island/Sources/Phone/Moss.swift` 是照这几条写的）：
 
 - **它什么都答。** 只靠 `persona` 和指令，做不到「不叫它就不出声」：你跟别人说一句
   「今天那个会有点长」，它就接话。所以听不听得见是岛判的：`input.transcript.*` 比

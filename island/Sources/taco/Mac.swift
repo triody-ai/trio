@@ -4,6 +4,7 @@ import Carbon.HIToolbox
 import Ear
 import Face
 import Hand
+import Phone
 import ServiceManagement
 
 /// What taco asks of the Mac it is on, and of nobody else: a place to keep a key, leave to use the
@@ -14,11 +15,20 @@ enum Mac {
     /// A service taco keeps a key for, and the variable that stands in for it.
     enum Service: String {
         case moss
+        case openai
+        case cesium
         case deepseek
+
+        /// What is kept for the far end of a kind: a MOSS-Live key, an OpenAI key, a cesium address.
+        init(_ far: Far.Kind) {
+            self = Service(rawValue: far.rawValue)!
+        }
 
         var variable: String {
             switch self {
             case .moss: "MOSS_API_KEY"
+            case .openai: "OPENAI_API_KEY"
+            case .cesium: "TRIO_URL"
             case .deepseek: "DEEPSEEK_API_KEY"
             }
         }
@@ -44,18 +54,20 @@ enum Mac {
     }
 
     /// A key: the environment's, or the one taco keeps.
-    static func key(_ service: Service = .moss) -> String? {
-        if let key = ProcessInfo.processInfo.environment[service.variable], !key.isEmpty { return key }
+    static func key(_ service: Service) -> String? {
+        let environment = ProcessInfo.processInfo.environment
+        if let key = environment[service.variable], !key.isEmpty { return key }
+        if service == .cesium, let address = environment["CESIUM_URL"], !address.isEmpty { return address }
         return kept()[service.rawValue].flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    static func keep(_ key: String, for service: Service = .moss) throws {
+    static func keep(_ key: String, for service: Service) throws {
         var all = kept()
         all[service.rawValue] = key
         try write(all)
     }
 
-    static func forget(_ service: Service = .moss) {
+    static func forget(_ service: Service) {
         var all = kept()
         all[service.rawValue] = nil
         try? write(all)
@@ -198,6 +210,18 @@ enum Mac {
     static var began: [String] {
         get { UserDefaults.standard.stringArray(forKey: "began") ?? [] }
         set { UserDefaults.standard.set(Array(newValue.suffix(80)), forKey: "began") }
+    }
+
+    /// The far end taco's voice goes through: MOSS-Live unless another was chosen, or the
+    /// environment says (`TACO_VOICE`: moss, openai or trio).
+    static var far: Far.Kind {
+        get {
+            let named = ProcessInfo.processInfo.environment["TACO_VOICE"] ?? UserDefaults.standard.string(forKey: "voice")
+            let voice = named?.lowercased()
+            if voice == "trio" { return .cesium }
+            return voice.flatMap(Far.Kind.init(rawValue:)) ?? .moss
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "voice") }
     }
 
     /// The colour taco is drawn in.

@@ -489,14 +489,36 @@ async def images(server: Server, request: Request):
     return JSONResponse({"created": int(time.time()), "data": [{"b64_json": r} for r in results]})
 
 
+async def policy(server: Server, request: Request):
+    """GET: each stepper's knobs.  POST any knobs of `cesium.recipe.Knobs` ({"release": "hold" | "greedy" |
+    "fifo" | "window", "window_ms", "guard_ms" (negative: measured), "scale", "admit_late", ...}) and "ingress":
+    "beat" | "arrival": every stepper run so from the next tick (and the calls that open from now taken so:
+    `Server.ingress`), and the knobs as they now are.  Only on a server started with CESIUM_JOURNAL set: knobs
+    but the recipe's are something to measure, not to serve by."""
+    change = await front.body(request) if request.method == "POST" else {}
+    ingress = change.pop("ingress", server.ingress)
+    if ingress not in ("beat", "arrival"):
+        return refuse(f'ingress is "beat" or "arrival", not {ingress!r}')
+    try:
+        now = server.engine.turn(**change)
+    except (TypeError, ValueError) as e:
+        return refuse(str(e))
+    server.ingress = ingress
+    return JSONResponse({"knobs": now, "ingress": ingress})
+
+
 async def journal(server: Server, request: Request):
     """What the engine did since this was last asked (cesium/bench/explain.py: summary), and a fresh page.  Only
-    on a server started with CESIUM_JOURNAL set: the journal keeps what every batch made."""
+    on a server started with CESIUM_JOURNAL set: the journal keeps what every batch made.  `?save=PATH`: the
+    whole of it as well, at PATH on the server's disk, for a replay (`Journal.load`)."""
     from .bench.explain import summary
 
     core = server.engine.core
+    save = request.query_params.get("save")
     with server.engine.lock:
         out = summary(core) if core.recording else None
+        if save and core.recording:
+            core.save(save)
         core.start()
     import torch
 
@@ -552,6 +574,7 @@ def serving(a) -> Iterator[tuple]:
         idle_timeout=a.idle_timeout,
         max_session_seconds=a.max_session_seconds,
         ice_servers=a.ice_server,
+        **{k: v for k in ("context", "flow_steps") if (v := getattr(a, k, None)) is not None},
     )
     server.start()
     server.warm()
@@ -567,7 +590,14 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
     app = front.app(
         server.engine,
         [
-            *([Route("/journal", partial(journal, server))] if os.environ.get("CESIUM_JOURNAL") else []),
+            *(
+                [
+                    Route("/journal", partial(journal, server)),
+                    Route("/policy", partial(policy, server), methods=["GET", "POST"]),
+                ]
+                if os.environ.get("CESIUM_JOURNAL")
+                else []
+            ),
             Route("/v1/models", partial(models, server)),
             Route("/v1/chat/completions", partial(chat, server), methods=["POST"]),
             Route("/v1/completions", partial(completions, server), methods=["POST"]),

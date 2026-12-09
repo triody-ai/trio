@@ -6,9 +6,11 @@ from types import SimpleNamespace
 import pytest
 from cesium._core import PyScheduler
 
+from cesium.recipe import START
 from cesium.stepper import Manifest
 
 MB = 1 << 20
+KNOBS = START.knobs("any")  # the knobs a model starts from: these tests are of the core, not of a recipe
 
 
 def lm_scheduler(max_num_batched_tokens=64):
@@ -23,7 +25,7 @@ def lm_scheduler(max_num_batched_tokens=64):
         tokens_per_page=4,
         state_bytes_per_token=1000,
     )
-    s.register(lm, kv_class=kv)
+    s.register(lm, KNOBS, kv_class=kv)
     return s, kv
 
 
@@ -87,7 +89,7 @@ def test_map_pipeline_and_truncate():
     codec = Manifest(
         name="codec", stride=2, lookback=2, period=0.01, budget=0.005, max_num_batched_tokens=64, max_batch_size=8
     )
-    s.register(codec)
+    s.register(codec, KNOBS)
     pipeline = {
         "nodes": [
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
@@ -117,7 +119,7 @@ def test_diffusion_node():
     s = PyScheduler(8 * MB, 2 * MB)
     latent = s.page_class("latent", MB)
     dit = Manifest(name="dit", num_inference_steps=3, state_pages=(MB, 2), max_num_batched_tokens=8, max_batch_size=8)
-    s.register(dit, state_class=latent)
+    s.register(dit, KNOBS, state_class=latent)
     pipeline = {
         "nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
         "streams": [{"name": "dit.latents"}],
@@ -163,9 +165,9 @@ def test_a_stepper_advances_one_way():
         {"stride": 2, "first": 3},
     ):
         with pytest.raises(ValueError):
-            s.register(SimpleNamespace(**{**said, **bad}))
+            s.register(SimpleNamespace(**{**said, **bad}), KNOBS)
     with pytest.raises(AttributeError):
-        s.register(SimpleNamespace(name="x"))  # what says less than a manifest is no manifest
+        s.register(SimpleNamespace(name="x"), KNOBS)  # what says less than a manifest is no manifest
 
 
 def test_a_clock_on_a_session_that_is_not_open_is_refused():
