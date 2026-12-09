@@ -1,8 +1,8 @@
 site_name: trio
 site_description: The real-time inference engine for live intelligence
-site_url: https://justkyriecai.github.io/trio/
-repo_url: https://github.com/justkyriecai/trio
-repo_name: justkyriecai/trio
+site_url: https://triody-ai.github.io/trio/
+repo_url: https://github.com/triody-ai/trio
+repo_name: triody-ai/trio
 edit_uri: edit/main/docs/
 site_dir: target/site
 
