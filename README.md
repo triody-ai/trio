@@ -1,5 +1,5 @@
 <p align="center">
-<img src="docs/assets/t0/readme_hero.png" alt="Trio — The first realtime-native inference engine for live models" width="100%">
+<img src="docs/assets/t0/readme_hero.png" alt="Trio" width="100%">
 </p>
 <h1 align="center">Trio</h1>
 <h3 align="center">
@@ -8,8 +8,11 @@ Realtime-native inference engine for live models
 <p align="center">
 <b>More concurrency, less latency, same hardware.</b>
 </p>
-
-
+<p align="center">
+  <a href="docs/get_started/quickstart.md"><img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10 or newer"></a>
+  <a href="https://github.com/triody-ai/trio/actions/workflows/lint.yml"><img src="https://github.com/triody-ai/trio/actions/workflows/lint.yml/badge.svg?branch=main" alt="Lint status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 license"></a>
+</p>
 
 <p align="center">
 Website: <a href="https://triody.io"><b>https://triody.io</b></a>
