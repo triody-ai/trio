@@ -61,9 +61,7 @@ vLLM-Omni ([results](bench/results/qwen3-omni/)).
 **128 in-process · 64 through the server · ~8× goodcall at a tight SLO.**
 
 <p align="center">
-<img src="docs/assets/t0/concurrency_grid.png" alt="Live models don't take turns." width="32%">
-<img src="docs/assets/t0/numbers_card.png" alt="Trio Engine numbers" width="32%">
-<img src="docs/assets/t0/cta_card.png" alt="Open source research preview — github.com/triody-ai/trio" width="32%">
+<img src="docs/assets/t0/deadline-scheduler.png" alt="Live stream clocks set deadlines for one scheduler across sessions and stages. Encoder, decoder, and vocoder share one memory arena per GPU." width="100%">
 </p>
 
 ## Quickstart
