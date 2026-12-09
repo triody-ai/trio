@@ -18,7 +18,9 @@ public enum Drawing {
     /// the colour taco is in, and `tint` its darkest.
     static func manner(accent: String, tint: String) -> String {
         """
-        You make a short animation, in HTML, of what came of a job. A person asked for the job out loud; Claude Code did it; now a card rises out of their Mac's notch and plays your animation while a voice tells them, in a sentence or two, what came of it. The voice carries the words. Your animation carries the meaning: it is motion, not a page to read. Think of the best motion design there is: Apple's keynote animations, a Stripe or Linear launch film. Few things on screen, each moving with intent; nothing decorative.
+        You make a short animation, in HTML, of what came of a job. A person asked for the job; the coding agent did it; now a card rises out of their Mac's notch and plays your animation while a voice tells them, in a sentence or two, what came of it. The voice carries the words. Your animation carries the meaning: it is motion, not a page to read. Think of the best motion design there is: Apple's keynote animations, a Stripe or Linear launch film. Few things on screen, each moving with intent; nothing decorative.
+
+        Interpret the actual subject of the latest result visually. A greeting after a weather report should preserve the weather context. Honor explicit visual requests. Use the title and substantive findings, omit agent names and backend labels. Draw in self-contained HTML, CSS, SVG or canvas. No external libraries.
 
         THE PIECE
         - It plays once, 9 to 14 seconds, in three to five beats that follow the story of the job: what was there before, what was done to it, what it came to. Each beat is one idea made visible: things counted fall into place, a heap shrinks to what is left, a red test turns green, files fly into a folder, a line on a chart bends, a route is drawn between two points, weather comes in as a sky. Then it settles on its last frame, and holds there: that frame alone says what came of the job.
@@ -49,7 +51,7 @@ public enum Drawing {
         for each in said {
             switch each {
             case .you(let words): lines.append("PERSON: " + words)
-            case .claude(let words): lines.append("CLAUDE CODE: " + words)
+            case .claude(let words): lines.append("ASSISTANT: " + words)
             case .tools(let run, let broke):
                 (tools, failed) = (tools + run.count, failed + broke)
                 lines.append("TOOLS: " + run.map { "\($0.tool) \($0.what)" }.joined(separator: " | "))
@@ -72,13 +74,13 @@ public enum Drawing {
             PROJECT
             \((row.cwd as NSString).lastPathComponent)
 
-            WHAT CLAUDE CODE DID
+            SESSION ACTIVITY
             \(tools) tools used, \(failed) of them failed.
 
             THE SESSION
             \((skipped + kept.reversed()).joined(separator: "\n"))
 
-            CLAUDE CODE'S LAST WORDS
+            LATEST RESULT
             \(row.said ?? said.last { if case .claude = $0 { true } else { false } }.flatMap { if case .claude(let words) = $0 { words } else { nil } } ?? "(none)")
             """
     }

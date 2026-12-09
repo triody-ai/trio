@@ -49,7 +49,6 @@ struct Told: View {
                 Hole(voice: .listening, size: 26, cells: 20)
                 Text("taco").font(Ink.text(15, .semibold)).foregroundStyle(Ink.ink)
                 Spacer()
-                Text("VOICE \u{2192} CLAUDE CODE").font(Ink.label(8.5)).tracking(1.4).foregroundStyle(Ink.ink3)
             }
 
             beat("SAID OUT LOUD").padding(.top, 34)

@@ -191,12 +191,12 @@ struct Unveiling: View {
                     .background { if veiled { Blur().opacity(out) } }
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
-                talk(spread)
                 // The card is there all the while, laid out, and only seen once it has landed:
                 // nothing in it is made in the frame it is first seen in.
                 slab(spread)
                     .opacity(flying ? 0 : 1)
                     .allowsHitTesting(!flying)
+                talk(spread)
                 if flying, veiled, let still {
                     Genie(out: out, picture: still, card: spread.alone.insetBy(dx: -Shell.margin, dy: -Shell.margin), notch: Unveiling.neck(from, card: spread.alone))
                         .allowsHitTesting(false)
@@ -277,8 +277,8 @@ struct Unveiling: View {
         // The shadow is the shape's, not what is on it: a shadow of the page would be drawn again
         // for every frame the page draws, and every frame the card moves.
         .background(shape.fill(Ink.night).shadow(color: .black.opacity(0.45), radius: 36, y: 16))
-        .position(x: at.midX, y: at.midY)
         .onHover { hovering = $0 }
+        .offset(x: at.minX, y: at.minY)
     }
 
     /// What is on the card: the animation, or the ring while it is being made, or the job in words
@@ -305,13 +305,8 @@ struct Unveiling: View {
             // The ring turns for as long as it is drawn, so it is not drawn while nobody sees it.
             if !flying { drawing }
         case .undrawn:
-            if let row = card.row, let story = Story(row: row, said: reading.said) {
-                ScrollView { Told(story: story).frame(width: Told.width) }
-                    .scrollIndicators(.never)
-                    .scaleEffect(spread.zoom, anchor: .top)
-                    .frame(width: spread.card.width, height: spread.card.height, alignment: .top)
-            } else {
-                Text(card.row?.said ?? "").font(Ink.text(20, .medium)).foregroundStyle(Ink.ink).lineSpacing(6).padding(40)
+            if let row = card.row {
+                Film(page: ResultFilm.page(for: row), zoom: spread.zoom, take: take, playing: shown, lens: lens)
             }
         }
     }
@@ -332,7 +327,7 @@ struct Unveiling: View {
         return Conversation(reading: reading, top: 26)
             .frame(width: spread.talk.width, height: spread.talk.height)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(0.07), lineWidth: 1))
+            .overlay(shape.strokeBorder(Color.white.opacity(0.07), lineWidth: 1).allowsHitTesting(false))
             .background(shape.fill(Ink.night).shadow(color: .black.opacity(0.45), radius: 36, y: 16))
             .offset(x: landed ? spread.talk.minX : spread.alone.maxX - spread.talk.width, y: spread.talk.minY)
             .opacity(landed ? 1 : 0)
@@ -356,7 +351,7 @@ struct Film: NSViewRepresentable {
         var played: (String, Int)?
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            action.navigationType == .other && action.targetFrame?.isMainFrame != false ? .allow : .cancel
+            action.navigationType == .other && action.request.url?.scheme == "about" && action.targetFrame?.isMainFrame != false ? .allow : .cancel
         }
     }
 

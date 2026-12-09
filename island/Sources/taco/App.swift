@@ -46,6 +46,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// had drawn, by its session.
     private let card = Card()
     private lazy var stage = CardPane(card: card, reading: reading)
+    private var motionTurns: [String: Double] = [:]
     private var drawn: [String: Card.Drawn] = [:]
     private var read = (at: -Double.infinity, busy: false)
     /// What was said in the session the one being read went on from, where its file does not
@@ -1236,7 +1237,7 @@ final class App: NSObject, NSApplicationDelegate {
         for row in table.rows where row.phase == .done && drawn[row.id] == nil && owners[row.id] == .claude && codings[.claude] != nil && began(row.id) {
             draw(row)
         }
-        table.hold(Set(drawn.filter { $0.value == .drawing }.keys), doing: App.drawing)
+        table.hold(Set(drawn.filter { $0.value == .drawing && owners[$0.key] == .claude }.keys), doing: App.drawing)
     }
 
     private static let drawing = Doing(tool: "", what: "Drawing what came of it")
@@ -1253,6 +1254,7 @@ final class App: NSObject, NSApplicationDelegate {
             let page = await Task.detached(operation: { () -> Result<String, Error> in
                 Result { try coding.draw(row, said: said, accent: hex.accent, tint: hex.tint) }
             }).value
+            guard owners[row.id] == .claude || motionTurns[row.id] == row.at else { return }
             switch page {
             case .success(let page):
                 drawn[row.id] = .drawn(page)
@@ -1261,10 +1263,21 @@ final class App: NSObject, NSApplicationDelegate {
                 drawn[row.id] = .undrawn
                 log("not drawn: \(row.name): \(error)")
             }
-            island.change { $0.release(row.id, from: App.drawing) }
-            if call.owed.contains(App.short(row.id)) { woken(by: row) }
+            if card.row?.id == row.id, card.row?.at == row.at { card.drawn = drawn[row.id] ?? .undrawn }
+            if owners[row.id] == .claude {
+                island.change { $0.release(row.id, from: App.drawing) }
+                if call.owed.contains(App.short(row.id)) { woken(by: row) }
+            }
             show()
         }
+    }
+
+    private func resultCard(for row: Row) -> Card.Drawn {
+        if case .local = coding(for: row) {
+            if motionTurns[row.id] == row.at, case .drawn(let page) = drawn[row.id] { return .drawn(page) }
+            return .undrawn
+        }
+        return drawn[row.id] ?? .undrawn
     }
 
     /// Tab held on a job that is done: taco says what came of it, while the card it was drawn as
@@ -1272,7 +1285,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// Before the card is asked for, while it may be: what is on it, and the session beside it, read.
     private func ready(_ row: Row) {
         guard !stage.visible else { return }
-        (card.row, card.drawn) = (row, drawn[row.id] ?? .undrawn)
+        (card.row, card.drawn) = (row, resultCard(for: row))
         // The window open on another session keeps it until the card is really wanted.
         if !pane.visible { reads(row) }
         reread(force: true)
@@ -1280,7 +1293,11 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func unveil(_ row: Row) {
-        (card.row, card.drawn) = (row, drawn[row.id] ?? .undrawn)
+        (card.row, card.drawn) = (row, resultCard(for: row))
+        if case .local = coding(for: row), row.phase != .working, motionTurns[row.id] != row.at {
+            motionTurns[row.id] = row.at
+            draw(row)
+        }
         reads(row)
         hear(row)
         stage.show(from: notch?.drawn)

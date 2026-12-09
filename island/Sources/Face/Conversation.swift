@@ -89,13 +89,7 @@ struct Conversation: View {
                         case .you(let words):
                             You(words: words)
                         case .claude(let words):
-                            VStack(alignment: .leading, spacing: 7) {
-                                // Whose words these are is said where they begin, and not again.
-                                if at == 0 || !Conversation.isClaude(reading.said[at - 1]) {
-                                    Text("CLAUDE CODE").font(Ink.label(8.5)).tracking(1.3).foregroundStyle(Ink.accent)
-                                }
-                                Prose(text: words)
-                            }
+                            Prose(text: words)
                         case .tools(let run, let failed):
                             Tools(run: run, failed: failed, live: at == reading.said.count - 1 && row.phase == .working)
                         case .command(let ran, let out):
@@ -107,7 +101,7 @@ struct Conversation: View {
                     if let pending = reading.pending {
                         VStack(alignment: .trailing, spacing: 6) {
                             if pending.hasPrefix("/") { Ran(command: pending, out: "").opacity(0.55) } else { You(words: pending).opacity(0.55) }
-                            Text(row.phase == .working ? "SENDS WHEN CLAUDE CODE IS DONE" : "SENDING").font(Ink.label(8)).tracking(1.2).foregroundStyle(Ink.wash3)
+                            Text(row.phase == .working ? "QUEUED" : "SENDING").font(Ink.label(8)).tracking(1.2).foregroundStyle(Ink.wash3)
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .transition(.opacity.combined(with: .offset(y: 8)))
@@ -124,27 +118,14 @@ struct Conversation: View {
             }
             .scrollIndicators(.automatic)
             .onAppear { scroller.scrollTo(Conversation.end, anchor: .bottom) }
-            .onChange(of: reading.said.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.25)) { scroller.scrollTo(Conversation.end, anchor: .bottom) }
-            }
-            .onChange(of: reading.pending) { _, _ in
-                withAnimation(.easeOut(duration: 0.25)) { scroller.scrollTo(Conversation.end, anchor: .bottom) }
-            }
-            .onChange(of: row.phase) { _, _ in
-                withAnimation(.easeOut(duration: 0.25)) { scroller.scrollTo(Conversation.end, anchor: .bottom) }
+            .onChange(of: reading.said.isEmpty) { wasEmpty, empty in
+                if wasEmpty && !empty { scroller.scrollTo(Conversation.end, anchor: .bottom) }
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: row.phase)
         }
     }
 
     private static let end = "end"
-
-    private static func isClaude(_ said: Said) -> Bool {
-        switch said {
-        case .claude, .tools: true
-        case .you, .command, .note: false
-        }
-    }
 
     private func nothing(_ row: Row) -> some View {
         HStack(spacing: 14) {
@@ -452,9 +433,9 @@ private struct Asked: View {
 
     private var title: String {
         switch ask.kind {
-        case .questions: "CLAUDE CODE ASKS"
-        case .plan: "CLAUDE CODE\u{2019}S PLAN"
-        default: "CLAUDE CODE WANTS TO USE"
+        case .questions: "QUESTION"
+        case .plan: "PLAN"
+        default: "REQUEST"
         }
     }
 
