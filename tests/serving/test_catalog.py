@@ -42,6 +42,8 @@ def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
         ("j", "realtime_venus_omni", (), "realtime-venus"),
         ("Realtime-Venus-Audio", "minicpmo", (), "realtime-venus"),  # MiniCPM-o by its config, Venus by its name
         ("Sage-Interaction", "minicpmo", (), "sage-interaction"),  # MiniCPM-o by its config, Sage by its name
+        ("Sophon-Realtime-v2-29B", None, (), "sophon-realtime-v2"),
+        ("Sophon-Realtime-v2-29B-4bit", None, (), "sophon-realtime-v2"),
     ],
 )
 def test_a_checkpoint_says_what_it_is(tmp_path, name, model_type, files, pipeline):
@@ -166,7 +168,8 @@ def test_every_row_has_a_server():
     import importlib
 
     for row in catalog.ROWS:
-        assert callable(importlib.import_module(f"trio_engine.{row.server}").serving)
+        module = importlib.import_module(f"trio_engine.{row.server}")
+        assert callable(getattr(module, "serving", None) or getattr(module, "run", None))
 
 
 def test_explain_prints_three_nodes_and_fl2va_five(capsys):

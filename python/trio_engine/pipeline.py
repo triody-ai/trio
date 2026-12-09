@@ -178,6 +178,18 @@ def qwen3_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "cod
     return p
 
 
+def sophon_realtime(thinker: str = "thinker", talker: str = "talker") -> Pipeline:
+    """Sophon v2's gateway-shaped graph: heard audio drives parallel speech and thought; speech is voiced.
+
+    The official weight pack executes this graph.  It is described here so the catalog remains plain data; trio's
+    engine does not bind these nodes.
+    """
+    p = Pipeline()
+    speech, thought = p.add(thinker, p.input("mic"), outputs=("speech", "thought"))
+    p.output(p.add(talker, speech, outputs=("audio",)), thought)
+    return p
+
+
 def diffusion(stepper: str, decoder: str | None = None) -> Pipeline:
     """Iterative denoising, optionally followed by a one-shot decoder (VAE)."""
     p = Pipeline()
