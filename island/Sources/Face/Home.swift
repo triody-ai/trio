@@ -297,23 +297,27 @@ private struct JobsPage: View, Settings {
                 }
             }
 
-            if !setup.projects.isEmpty || setup.codingName == "Codex" {
+            if !setup.projects.isEmpty || setup.coding.backend != .claude {
                 Heading("Projects").padding(.top, 32)
                 VStack(spacing: 6) {
                     ForEach(setup.projects, id: \.self) { folder in
                         Project(folder: folder, usual: folder == setup.usual) { setup.wish(.usual(folder)) }
                     }
                 }
-                if setup.codingName == "Codex" {
+                if setup.coding.backend != .claude {
                     Button("Choose Project") { setup.wish(.project) }.buttonStyle(Key(filled: false))
                 }
             }
 
             Heading(setup.codingName).padding(.top, 32)
-            if setup.codingName == "Codex" {
+            if setup.coding.backend != .claude {
                 row("Local CLI", setup.standing[.claude] == .met ? "Installed" : nil, Ink.ink3) {
                     if setup.standing[.claude] == .absent {
-                        Button("Get Codex") { setup.wish(.site(.codex)) }.buttonStyle(Key(filled: false))
+                        if setup.coding.backend == .codex {
+                            Button("Get Codex") { setup.wish(.site(.codex)) }.buttonStyle(Key(filled: false))
+                        } else {
+                            Button("Check Again") { setup.wish(.find) }.buttonStyle(Key(filled: false))
+                        }
                     }
                 }
                 .background(Tile())

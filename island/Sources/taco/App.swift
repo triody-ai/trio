@@ -277,7 +277,7 @@ final class App: NSObject, NSApplicationDelegate {
             Task {
                 for await event in door.events {
                     // What a session taco did not begin asks, it asks where it is.
-                    guard began(event.session), owners[event.session] != .codex else {
+                    guard began(event.session), owners[event.session].map({ $0 == .claude }) ?? true else {
                         if event.kind == .asked { door.answer(event.id, nil) }
                         continue
                     }
@@ -314,7 +314,7 @@ final class App: NSObject, NSApplicationDelegate {
                 return log("there is no \(backend.rawValue) on PATH")
             }
             switch found {
-            case .codex:
+            case .local:
                 codings[backend] = found
                 standing(.met, for: backend)
             case .claude(var claude):
@@ -325,7 +325,7 @@ final class App: NSObject, NSApplicationDelegate {
                 codings[backend] = .claude(claude)
                 standing(connected ? .met : .unmet, for: backend)
             }
-            // Keep watching both sets of sessions, including those started before this launch.
+            // Keep watching all sets of sessions, including those started before this launch.
             for round in 0... {
                 if round % 40 == 0, case .claude(let cli) = found { folders = await Task.detached(operation: { cli.folders() }).value }
                 await list(backend)
@@ -407,6 +407,7 @@ final class App: NSObject, NSApplicationDelegate {
                 if !began(id) { mine.append(App.short(id)) }
                 Mac.began = mine
                 await list(coding.backend)
+                if coding.backend == .dsh { Task { await followDsh(id) } }
                 // Where Claude Code went on in a copy, the copy is what is read from now on.
                 if reading.row?.id == row.id, let copy = island.table.rows.first(where: { $0.id.hasPrefix(id) }), copy.id != row.id {
                     (carried, reading.row) = (reading.said, copy)
@@ -492,7 +493,9 @@ final class App: NSObject, NSApplicationDelegate {
         }
         guard let arguments = coding.terminal(island.table[row.id] ?? row) else {
             read(row)
-            reading.refused = "Terminal is available after this turn finishes and Codex has saved a session."
+            reading.refused = coding.backend == .dsh
+                ? "dsh headless jobs are read here."
+                : "Terminal is available after this turn finishes and Codex has saved a session."
             return
         }
         let command = ([coding.executable.path] + arguments).map(App.quote).joined(separator: " ")
@@ -532,7 +535,7 @@ final class App: NSObject, NSApplicationDelegate {
             switch coding {
             case .claude:
                 island.change { $0.seed(owned, keeping: other) }
-            case .codex:
+            case .local:
                 island.change { $0.replace(with: owned, keeping: other) }
                 for row in island.table.rows where owners[row.id] == backend {
                     let old = before[row.id]
@@ -546,6 +549,14 @@ final class App: NSObject, NSApplicationDelegate {
             }
         }
         tell()
+    }
+
+    /// Poll recently handed dsh jobs while they run so the regular scan does not delay the result.
+    private func followDsh(_ id: String) async {
+        while !Task.isCancelled, island.table[id]?.phase == .working {
+            try? await Task.sleep(for: .milliseconds(250))
+            await list(.dsh)
+        }
     }
 
     /// Whether a session is one taco began.
@@ -563,8 +574,8 @@ final class App: NSObject, NSApplicationDelegate {
     /// The model is told where a job can go whenever that changes.
     private func tell() {
         guard surveyed || codingStanding[backend] != .asking else { return }
-        let usual = backend == .codex ? Mac.codexProject : Mac.usual
-        let chosen = backend == .codex ? usual.flatMap { folder in
+        let usual = Mac.project(for: backend)
+        let chosen = backend != .claude ? usual.flatMap { folder in
             var directory: ObjCBool = false
             return FileManager.default.fileExists(atPath: folder, isDirectory: &directory) && directory.boolValue ? folder : nil
         } : nil
@@ -1247,8 +1258,8 @@ final class App: NSObject, NSApplicationDelegate {
         telling = nil
         if let from = welcome?.from, mine.count > from, App.short(row.id) == mine[from] { welcome?.told = true }
         island.dismiss()
-        if case .codex(let cli) = coding(for: row) {
-            do { try cli.seen(row) } catch { log("could not mark Codex job heard: \(error)") }
+        if case .local(let cli) = coding(for: row) {
+            do { try cli.seen(row) } catch { log("could not mark local job heard: \(error)") }
             guard island.table[row.id]?.at == row.at else { return }
         }
         island.change { $0.seen(row.id) }
@@ -1398,7 +1409,7 @@ final class App: NSObject, NSApplicationDelegate {
                 }
             }
         case .usual(let folder):
-            if backend == .codex { Mac.codexProject = folder } else { Mac.usual = folder }
+            Mac.saveProject(folder, for: backend)
             tell()
         case .project:
             let picker = NSOpenPanel()
@@ -1652,13 +1663,14 @@ final class App: NSObject, NSApplicationDelegate {
                 if !began(id) { mine.append(App.short(id)) }
                 Mac.began = mine
                 owners[id] = backend
-                if backend == .codex { Mac.codexProject = found.to.cwd } else { Mac.usual = found.to.cwd }
+                Mac.saveProject(found.to.cwd, for: backend)
                 // The session is on the notch before the job stops being a dot of its own.
                 await list(backend)
                 gone(order, found.name, id, backend: backend)
-                if backend == .codex, let row = island.table[id] {
+                if backend != .claude, let row = island.table[id] {
                     if row.phase == .done { finished(id) } else { progress(id) }
                 }
+                if backend == .dsh { await followDsh(id) }
             case .failure(let error):
                 lose(order, "\(error)".trimmingCharacters(in: .whitespacesAndNewlines))
                 await list(backend)

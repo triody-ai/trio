@@ -1,23 +1,31 @@
 import Foundation
 import Sessions
 
-/// A background turn writes its event stream and exit status to disk, even when taco quits.
-/// The directory's id belongs to taco. Codex names the resumable thread in the event stream.
-public struct Codex: Sendable {
-    public static let model = "gpt-6.2-sol"
+/// Local CLI turns write output and exit status to disk, even when taco quits.
+/// Taco owns the job id. Codex also supplies a resumable thread id in its event stream.
+public struct Background: Sendable {
+    public enum Kind: String, Sendable {
+        case codex, dsh
+
+        var backend: CodingBackend { self == .codex ? .codex : .dsh }
+    }
+
+    public let kind: Kind
+    public static let codexModel = "gpt-6.2-sol"
     public let executable: URL
     private let environment: [String: String]?
     private let jobs: URL
 
-    public init?(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        guard let (executable, environment) = CodingBackend.codex.locate(environment) else { return nil }
-        self.init(executable: executable, environment: environment)
+    init?(kind: Kind, environment: [String: String]) {
+        guard let (executable, environment) = kind.backend.locate(environment) else { return nil }
+        self.init(kind: kind, executable: executable, environment: environment)
     }
 
-    public init(executable: URL, environment: [String: String]? = nil, jobs: URL? = nil) {
+    init(kind: Kind, executable: URL, environment: [String: String]? = nil, jobs: URL? = nil) {
+        self.kind = kind
         self.executable = executable
         self.environment = environment
-        self.jobs = jobs ?? URL.applicationSupportDirectory.appending(path: "taco/codex")
+        self.jobs = jobs ?? URL.applicationSupportDirectory.appending(path: "taco/\(kind.rawValue)")
     }
 
     private struct Job: Codable {
@@ -40,10 +48,10 @@ public struct Codex: Sendable {
         printf '%s\\n' "$status" > "$turn/exiting" && /bin/mv "$turn/exiting" "$turn/status"
         """
 
-    static func arguments(resuming thread: String?) -> [String] {
+    private static func codexArguments(resuming thread: String?) -> [String] {
         ["exec"]
             + (thread == nil ? [] : ["resume"])
-            + ["--json", "--skip-git-repo-check", "-m", model, "-c", "model_reasoning_effort=\"low\"",
+            + ["--json", "--skip-git-repo-check", "-m", codexModel, "-c", "model_reasoning_effort=\"low\"",
                "-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"workspace-write\""]
             + (thread.map { [$0] } ?? []) + ["-"]
     }
@@ -54,7 +62,7 @@ public struct Codex: Sendable {
         case .new: id = UUID().uuidString.lowercased()
         case .after(let session, _): id = session
         }
-        guard let directory = directory(id) else { throw CodingError(description: "Invalid Codex job id.") }
+        guard let directory = directory(id) else { throw CodingError(description: "Invalid \(kind.backend.name) job id.") }
         let fs = FileManager.default
         let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         let cwd: String
@@ -66,7 +74,7 @@ public struct Codex: Sendable {
             try JSONEncoder().encode(job).write(to: directory.appending(path: "job.json"), options: .atomic)
         case .after:
             guard let job: Job = read(directory.appending(path: "job.json")) else {
-                throw CodingError(description: "Codex job \(id) could not be found.")
+                throw CodingError(description: "\(kind.backend.name) job \(id) could not be found.")
             }
             cwd = job.cwd
         }
@@ -75,26 +83,39 @@ public struct Codex: Sendable {
         guard lock >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            throw CodingError(description: "This Codex job is already being sent.")
+            throw CodingError(description: "This \(kind.backend.name) job is already being sent.")
         }
 
         let previous = turns(in: directory)
         if let (folder, turn) = previous.last, working(folder, turn) {
-            throw CodingError(description: "This Codex job is still working.")
+            throw CodingError(description: "This \(kind.backend.name) job is still working.")
         }
-        let thread = thread(in: previous)
+        let prompt: String
+        let arguments: [String]
+        switch kind {
+        case .codex:
+            prompt = brief.text
+            arguments = Self.codexArguments(resuming: thread(in: previous))
+        case .dsh:
+            prompt = ""
+            let context = previous.last.map { folder, turn in
+                let result = outcome(in: folder, output: output(in: folder))
+                return "Previous task:\n\(turn.task.prefix(1500))\n\nPrevious result:\n\(result.suffix(6000))\n\nFollow-up task:\n"
+            } ?? ""
+            arguments = ["--profile", "headless", "--", context + brief.text]
+        }
         let folder = directory.appending(path: UUID().uuidString)
         try fs.createDirectory(at: folder, withIntermediateDirectories: false, attributes: permissions)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", Self.runner, "taco-codex", folder.path, executable.path] + Self.arguments(resuming: thread)
+        process.arguments = ["-c", Self.runner, "taco-\(kind.rawValue)", folder.path, executable.path] + arguments
         process.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try Data(brief.text.utf8).write(to: folder.appending(path: "prompt"))
+            try Data(prompt.utf8).write(to: folder.appending(path: "prompt"))
             let started = Date().timeIntervalSince1970
             try process.run()
             let turn = Turn(task: brief.task, started: started, pid: process.processIdentifier)
@@ -116,22 +137,23 @@ public struct Codex: Sendable {
             guard UUID(uuidString: id) != nil, let job: Job = read(directory.appending(path: "job.json")),
                 let (folder, turn) = turns(in: directory).last else { return nil }
             let running = working(folder, turn)
-            let events = events(in: folder)
-            let result = running ? nil : outcome(in: folder, events: events)
+            let output = output(in: folder)
+            let result = running ? nil : outcome(in: folder, output: output)
             let read = fs.fileExists(atPath: folder.appending(path: "seen").path)
             let phase: Phase = running ? .working : (read ? .idle : .done)
             return Row(id: id, name: job.name, cwd: job.cwd, kind: .background,
-                       phase: phase, doing: running ? events.doing ?? Doing(tool: "", what: "Running Codex") : nil,
-                       used: events.used, said: result, at: turn.started)
+                       phase: phase, doing: running ? output.doing ?? Doing(tool: "", what: "Running \(kind.backend.name)") : nil,
+                       used: output.used, said: result, at: turn.started)
         }.sorted { ($0.at, $0.id) > ($1.at, $1.id) }
     }
 
     public func said(in row: Row) -> [Said] {
         guard let directory = directory(row.id) else { return [] }
         return turns(in: directory).flatMap { folder, turn in
-            let events = events(in: folder)
-            let failure = working(folder, turn) ? nil : failure(in: folder, events: events)
-            return [.you(turn.task)] + events.said + (failure.map { [.note($0)] } ?? [])
+            let output = output(in: folder)
+            let failure = working(folder, turn) ? nil : failure(in: folder, output: output)
+            let said = kind == .dsh && failure != nil ? [] : output.said
+            return [.you(turn.task)] + said + (failure.map { [.note($0)] } ?? [])
         }
     }
 
@@ -142,15 +164,16 @@ public struct Codex: Sendable {
     }
 
     public func terminal(_ row: Row) -> [String]? {
-        guard row.phase != .working, let directory = directory(row.id),
+        guard kind == .codex, row.phase != .working, let directory = directory(row.id),
             let thread = thread(in: turns(in: directory)) else { return nil }
         return ["resume", "--include-non-interactive", thread]
     }
 
     public func draw(_ row: Row, said: [Said], accent: String, tint: String) throws -> String {
+        guard kind == .codex else { throw CodingError(description: "dsh jobs use the text result.") }
         let input = Drawing.manner(accent: accent, tint: tint) + "\n\n" + Drawing.prompt(row: row, said: said)
         let answer = try CodingCLI(executable: executable, environment: environment).run(
-            ["exec", "-c", "approval_policy=\"never\"", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-m", Self.model, "-"],
+            ["exec", "-c", "approval_policy=\"never\"", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-m", Self.codexModel, "-"],
             input: input, in: NSTemporaryDirectory(), within: 240
         )
         guard let page = Drawing.page(in: answer) else { throw CodingError(description: "Codex did not return a page.") }
@@ -179,22 +202,29 @@ public struct Codex: Sendable {
     }
 
     private func thread(in turns: [(URL, Turn)]) -> String? {
-        turns.reversed().lazy.compactMap { events(in: $0.0).thread }.first
+        turns.reversed().lazy.compactMap { output(in: $0.0).thread }.first
     }
 
-    private func events(in folder: URL) -> CodexEvents {
-        CodexEvents((try? Data(contentsOf: folder.appending(path: "events"))) ?? Data())
+    private func output(in folder: URL) -> TurnOutput {
+        let data = (try? Data(contentsOf: folder.appending(path: "events"))) ?? Data()
+        switch kind {
+        case .codex: return TurnOutput(codex: data)
+        case .dsh: return TurnOutput(dsh: data)
+        }
     }
 
-    private func outcome(in folder: URL, events: CodexEvents) -> String {
-        failure(in: folder, events: events) ?? events.answer ?? "Codex finished without a final message."
+    private func outcome(in folder: URL, output: TurnOutput) -> String {
+        failure(in: folder, output: output) ?? output.answer ?? "\(kind.backend.name) finished without a final message."
     }
 
-    private func failure(in folder: URL, events: CodexEvents) -> String? {
+    private func failure(in folder: URL, output: TurnOutput) -> String? {
         let status = try? String(contentsOf: folder.appending(path: "status"), encoding: .utf8)
-        if status?.trimmingCharacters(in: .whitespacesAndNewlines) == "0", events.finished { return nil }
+        if status?.trimmingCharacters(in: .whitespacesAndNewlines) == "0", output.finished { return nil }
         let stderr = try? String(contentsOf: folder.appending(path: "stderr"), encoding: .utf8)
-        let detail = events.error ?? stderr?.split(separator: "\n").last.map(String.init)
-        return detail.map { "Codex stopped: \($0)" } ?? "Codex stopped before completing the turn."
+        let lines = stderr?.split(separator: "\n") ?? []
+        let detail = output.error ?? (kind == .dsh ? lines.first { $0.hasPrefix("Error: ") }.map(String.init) : nil)
+            ?? lines.last.map(String.init)
+        let name = kind.backend.name
+        return detail.map { "\(name) stopped: \($0)" } ?? "\(name) stopped before completing the turn."
     }
 }

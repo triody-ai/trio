@@ -2,7 +2,7 @@ import Foundation
 import Sessions
 
 public enum CodingBackend: String, CaseIterable, Sendable {
-    case codex, claude
+    case codex, claude, dsh
 
     public static func resolve(
         environment: [String: String], saved: String?
@@ -13,11 +13,18 @@ public enum CodingBackend: String, CaseIterable, Sendable {
         return (saved.flatMap(Self.init(rawValue:)) ?? .codex, false)
     }
 
-    public var name: String { self == .codex ? "Codex" : "Claude Code" }
+    public var name: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude Code"
+        case .dsh: "dsh"
+        }
+    }
 
     public func open(environment: [String: String] = ProcessInfo.processInfo.environment) -> Coding? {
         switch self {
-        case .codex: Codex(environment: environment).map(Coding.codex)
+        case .codex: Background(kind: .codex, environment: environment).map(Coding.local)
+        case .dsh: Background(kind: .dsh, environment: environment).map(Coding.local)
         case .claude: Claude(environment: environment).map(Coding.claude)
         }
     }
@@ -30,60 +37,65 @@ public enum CodingBackend: String, CaseIterable, Sendable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var dirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init) + ["\(home)/.local/bin"]
         if self == .claude { dirs.append("\(home)/.claude/local") }
+        if self == .dsh {
+            if let pnpm = environment["PNPM_HOME"], !pnpm.isEmpty { dirs.append(pnpm) }
+            dirs.append("\(home)/Library/pnpm")
+        }
         dirs += ["/opt/homebrew/bin", "/usr/local/bin"]
+        if self == .dsh { environment["PATH"] = (dirs + ["/usr/bin", "/bin"]).joined(separator: ":") }
         guard let found = dirs.map({ "\($0)/\(rawValue)" }).first(where: FileManager.default.isExecutableFile) else { return nil }
         return (URL(fileURLWithPath: found), environment)
     }
 }
 
 public enum Coding: Sendable {
-    case codex(Codex), claude(Claude)
+    case local(Background), claude(Claude)
 
     public var backend: CodingBackend {
         switch self {
-        case .codex: .codex
+        case .local(let cli): cli.kind.backend
         case .claude: .claude
         }
     }
 
     public var executable: URL {
         switch self {
-        case .codex(let cli): cli.executable
+        case .local(let cli): cli.executable
         case .claude(let cli): cli.executable
         }
     }
 
     public func hand(_ brief: Brief) throws -> String {
         switch self {
-        case .codex(let cli): try cli.hand(brief)
+        case .local(let cli): try cli.hand(brief)
         case .claude(let cli): try cli.hand(brief)
         }
     }
 
     public func rows() throws -> [Row] {
         switch self {
-        case .codex(let cli): try cli.rows()
+        case .local(let cli): try cli.rows()
         case .claude(let cli): try cli.rows()
         }
     }
 
     public func said(in row: Row) -> [Said] {
         switch self {
-        case .codex(let cli): cli.said(in: row)
+        case .local(let cli): cli.said(in: row)
         case .claude(let cli): cli.said(in: row)
         }
     }
 
     public func draw(_ row: Row, said: [Said], accent: String, tint: String) throws -> String {
         switch self {
-        case .codex(let cli): try cli.draw(row, said: said, accent: accent, tint: tint)
+        case .local(let cli): try cli.draw(row, said: said, accent: accent, tint: tint)
         case .claude(let cli): try cli.draw(row, said: said, accent: accent, tint: tint)
         }
     }
 
     public func terminal(_ row: Row) -> [String]? {
         switch self {
-        case .codex(let cli): cli.terminal(row)
+        case .local(let cli): cli.terminal(row)
         case .claude: row.kind == .background ? ["attach", String(row.id.prefix(8))] : ["--resume", row.id]
         }
     }

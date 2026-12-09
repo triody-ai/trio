@@ -245,15 +245,20 @@ enum Mac {
         defaults.set(backend.rawValue, forKey: "codingBackend")
     }
 
-    static var codexProject: String? {
-        get { UserDefaults.standard.string(forKey: "codexProject") }
-        set { UserDefaults.standard.set(newValue, forKey: "codexProject") }
+    private static func projectKey(for backend: CodingBackend) -> String {
+        switch backend {
+        case .codex: "codexProject"
+        case .dsh: "dshProject"
+        case .claude: "usual"
+        }
     }
 
-    /// The folder the last job went to: where the next goes when nobody says.
-    static var usual: String? {
-        get { UserDefaults.standard.string(forKey: "usual") }
-        set { UserDefaults.standard.set(newValue, forKey: "usual") }
+    static func project(for backend: CodingBackend) -> String? {
+        UserDefaults.standard.string(forKey: projectKey(for: backend))
+    }
+
+    static func saveProject(_ folder: String, for backend: CodingBackend) {
+        UserDefaults.standard.set(folder, forKey: projectKey(for: backend))
     }
 }
 

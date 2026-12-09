@@ -28,7 +28,7 @@ enum Taco {
         taco icon <dir>                                 the app's icon and the disk image's background, as pictures
         taco draw <session> <page.html>                 what came of a session, drawn as its card is
         taco watch                                      the selected backend’s sessions
-        taco hand [--to <session>] [--in <dir>] <task>  a task for Codex in the background, or Claude Code when selected
+        taco hand [--to <session>] [--in <dir>] <task>  a task for the selected coding backend
         taco connect | disconnect                       Claude Code is given taco's plugin, or has it taken away
         taco doctor                                     what taco needs of this Mac, and how each stands
         """
@@ -162,7 +162,9 @@ enum Taco {
         let coding = backend.open()
         let path: String
         switch coding {
-        case .codex(let cli): path = "\(cli.executable.path), model \(Codex.model)"
+        case .local(let cli):
+            let mode = cli.kind == .codex ? "model \(Background.codexModel)" : "headless profile"
+            path = "\(cli.executable.path), \(mode)"
         case .claude(let cli): path = "\(cli.executable.path), \(cli.connected() ? "with" : "without") taco's plugin"
         case nil: path = "none"
         }
@@ -177,7 +179,7 @@ enum Taco {
         let places: Places
         switch coding {
         case .claude(let cli): places = Places(folders: cli.folders())
-        case .codex(let cli): places = Places(sessions: (try? cli.rows()) ?? [], folders: [Mac.codexProject].compactMap { $0 })
+        case .local(let cli): places = Places(sessions: (try? cli.rows()) ?? [], folders: [Mac.project(for: backend)].compactMap { $0 })
         case nil: places = Places()
         }
         let projects = places.folders.isEmpty ? "none" : places.folders.map(places.name).joined(separator: ", ")
@@ -204,7 +206,7 @@ enum Taco {
             (cli, to) = (try coding(), .new(in: dir ?? FileManager.default.currentDirectoryPath))
         }
         let id = try cli.hand(Brief(task: task, to: to))
-        print(cli.backend == .codex ? "handed to Codex: \(id)" : "handed over: claude attach \(id)")
+        print(cli.backend == .claude ? "handed over: claude attach \(id)" : "handed to \(cli.backend.name): \(id)")
     }
 
     static func watch(_ coding: Coding) async throws {

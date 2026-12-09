@@ -21,13 +21,24 @@ in `~/Library/Application Support/taco/codex`. Use Terminal (⌘T) on a
 finished job to open the saved Codex session interactively. With the CLI,
 `taco watch` shows job IDs for `taco hand --to <id>`.
 
-Choose **Codex** or **Claude Code** in **Settings → Coding backend**. taco
+Choose **Codex**, **Claude Code**, or **dsh** in **Settings → Coding backend**. taco
 keeps this choice for new sessions. You can also set
-`TACO_CODING_BACKEND=claude` or `TACO_CODING_BACKEND=codex` when launching
+`TACO_CODING_BACKEND=dsh`, `TACO_CODING_BACKEND=claude`, or `TACO_CODING_BACKEND=codex` when launching
 taco to override the saved choice. The picker is disabled while an
 override is active. Existing sessions keep their backend when you switch.
 Claude Code sessions support the plugin, slash commands and approval
 replies.
+
+### dsh
+
+taco runs the local `dsh --profile headless` in the selected project using
+your dsh profile and credentials. Check the profile in a terminal with
+`dsh --profile headless "Say hello"`. To try a job through taco, run
+`TACO_CODING_BACKEND=dsh taco hand --in /path/to/project "Summarize this project"`.
+
+The notch shows the final text as soon as the turn exits. Jobs are kept in
+`~/Library/Application Support/taco/dsh`. A follow-up starts a headless
+turn with the previous task and result as context.
 
 ## Handing a job over
 

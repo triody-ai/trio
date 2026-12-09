@@ -312,6 +312,16 @@ struct Page: Equatable {
             }
             waiting = "Checking for Codex…"
 
+        case (.claude, let standing) where codingName == "dsh":
+            title = standing == .met ? "dsh is installed" : "Checking for dsh"
+            words = "taco uses the local dsh headless profile. Make sure dsh is on PATH and the profile can answer a task."
+            main = switch standing {
+            case .asking: nil
+            case .met: Act(label: "Continue", deed: .next)
+            default: Act(label: "Check Again", deed: .wish(.find))
+            }
+            waiting = "Checking for dsh…"
+
         case (.claude, .absent):
             title = "Claude Code isn\u{2019}t here yet"
             words = "taco hands its work to Claude Code. Install it, then come back here."
@@ -371,7 +381,7 @@ struct Page: Equatable {
                 main = Act(label: "Done", deed: .done)
             } else {
                 waiting = ""
-                if codingName == "Codex", place == nil {
+                if codingName != "Claude Code", place == nil {
                     main = Act(label: "Choose Project", deed: .wish(.project))
                 }
                 other = [Act(label: "Skip", deed: .done)]

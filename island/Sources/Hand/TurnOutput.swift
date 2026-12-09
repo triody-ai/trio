@@ -1,7 +1,7 @@
 import Foundation
 import Sessions
 
-struct CodexEvents {
+struct TurnOutput {
     private(set) var thread: String?
     private(set) var finished = false
     private(set) var error: String?
@@ -36,7 +36,7 @@ struct CodexEvents {
         let thread_id: String?, message: String?, error: Failure?, item: Item?
     }
 
-    init(_ data: Data) {
+    init(codex data: Data) {
         let decoder = JSONDecoder()
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard let event = try? decoder.decode(Event.self, from: line) else { continue }
@@ -65,6 +65,16 @@ struct CodexEvents {
             default:
                 break
             }
+        }
+    }
+
+    init(dsh data: Data) {
+        // The headless profile writes the final assistant message as plain text.
+        finished = true
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            answer = text
+            said = [.claude(text)]
         }
     }
 }
