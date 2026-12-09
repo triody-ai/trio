@@ -23,7 +23,7 @@ It downloads the weights, loads them, warms up, and says:
   try      curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
   play     python playground/app.py --api-base http://localhost:8000
   measure  trio bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
-  docs     https://justkyriecai.github.io/trio/cookbook/llm/
+  docs     https://triody-ai.github.io/trio/cookbook/llm/
 ```
 
 ## 2. Use it

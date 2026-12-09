@@ -9,6 +9,9 @@ Realtime-native inference engine for live models
 <b>More concurrency, less latency, same hardware.</b>
 </p>
 <p align="center">
+  <a href="https://triody-ai.github.io/trio/"><img src="https://img.shields.io/badge/Trio-Docs-C3734A?labelColor=1C1B1A" alt="Trio documentation"></a>
+  <a href="bench/results/personaplex/"><img src="https://img.shields.io/badge/1_H100-128_duplex_calls-C3734A?labelColor=1C1B1A" alt="PersonaPlex benchmark: 128 in-process duplex calls on one H100"></a>
+  <a href="bench/results/goodcall/"><img src="https://img.shields.io/badge/Goodcall-%E2%88%BC8%C3%97_capacity-C3734A?labelColor=1C1B1A" alt="PersonaPlex benchmark: about 8 times vLLM-Omni good-call capacity on one H200 at a 150 ms latency budget"></a>
   <a href="docs/get_started/quickstart.md"><img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10 or newer"></a>
   <a href="https://github.com/triody-ai/trio/actions/workflows/lint.yml"><img src="https://github.com/triody-ai/trio/actions/workflows/lint.yml/badge.svg?branch=main" alt="Lint status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 license"></a>
@@ -19,7 +22,7 @@ Website: <a href="https://triody.io"><b>https://triody.io</b></a>
 </p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
+| <a href="https://triody-ai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
 </p>
 
 <p align="center">
