@@ -307,7 +307,7 @@ struct Unveiling: View {
             if !flying { drawing }
         case .undrawn:
             if let row = card.row {
-                Film(page: ResultFilm.page(for: row), zoom: spread.zoom, take: take, playing: shown, lens: lens)
+                Film(page: ResultFilm.page(for: row, said: reading.row?.id == row.id ? reading.said : []), zoom: spread.zoom, take: take, playing: shown, lens: lens)
             }
         }
     }
