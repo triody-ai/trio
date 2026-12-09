@@ -63,6 +63,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Free runner disk for the Docker build
+        run: |
+          df -h / /var/lib/docker
+          # Toolchains for this job come from the Dockerfile.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/hostedtoolcache
+          docker image prune --all --force
+          df -h / /var/lib/docker
       - uses: docker/build-push-action@v6
         with:
           context: .
