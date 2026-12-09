@@ -16,7 +16,7 @@ none; a model this small answers there too).
 It downloads the weights, loads them, warms up, and says:
 
 ```text
-  trio 0.9.0 · Qwen/Qwen2.5-0.5B-Instruct
+  trio 0.10.0 · Qwen/Qwen2.5-0.5B-Instruct
   Text: chat and completions · ready in 14 s · arena 20.3 GiB
 
   serves   http://localhost:8000/v1/chat/completions, http://localhost:8000/v1/completions

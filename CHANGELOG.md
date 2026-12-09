@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0: cesium is now trio
 
 Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):
 MiniCPM-o's call, with a model that hands a task off by `<|delegate|>`.
@@ -16,7 +16,7 @@ this.
 
 cesium is now trio. The package is `trio-engine` (`import trio_engine`),
 the command is `trio`, the core crate is `trio-core`, the image is
-`ghcr.io/justkyriecai/trio`, the environment variables begin `TRIO_`, the
+`ghcr.io/triody-ai/trio`, the environment variables begin `TRIO_`, the
 metrics `trio:`, the logger is `trio`, and the realtime event a second of
 the microphone is answered by is `trio.unit.done`. Nothing answers to the
 old names: a client that waits for `cesium.unit.done`, or a deployment that
@@ -25,9 +25,9 @@ the rename are read as they are (`trio_engine.bench.goodcall` reads the
 `cesium` wire as `trio`, and `cesium-moshi` as `trio-moshi`). The entries of
 0.9.0 and before keep the names they were written in.
 
-Docs and links name the repository `justkyriecai/trio`
-(https://github.com/justkyriecai/trio,
-https://justkyriecai.github.io/trio/).
+Docs and links name the repository `triody-ai/trio`
+(https://github.com/triody-ai/trio,
+https://triody-ai.github.io/trio/).
 
 Self-Forcing is served (`trio serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
 distilled to make a video three latent frames at a time, played as it is

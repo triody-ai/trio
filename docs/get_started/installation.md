@@ -58,7 +58,7 @@ gated models. It needs the
 The image has every extra: it serves whatever the catalog has, and takes
 a call over either wire.
 
-A release's image is tagged with its version (`:0.9.0`); `:latest` is the
+A release's image is tagged with its version (`:0.10.0`); `:latest` is the
 last release.
 
 ## From source
