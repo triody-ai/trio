@@ -1,5 +1,5 @@
 <p align="center">
-<img src="docs/assets/t0/readme_hero.png" alt="Trio — The first realtime-native inference engine for live models" width="75%">
+<img src="docs/assets/t0/readme_hero.png" alt="Trio" width="100%">
 </p>
 <h1 align="center">Trio</h1>
 <h3 align="center">
