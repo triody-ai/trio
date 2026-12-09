@@ -1,4 +1,5 @@
 import AppKit
+import Hand
 import Sessions
 import SwiftUI
 import WebKit

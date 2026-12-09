@@ -170,6 +170,7 @@ public struct Background: Sendable {
     }
 
     public func draw(_ row: Row, said: [Said], accent: String, tint: String) throws -> String {
+        if kind == .dsh, ResultFilm.isWeather(row) { return ResultFilm.page(for: row) }
         let input = Drawing.manner(accent: accent, tint: tint) + "\n\n" + Drawing.prompt(row: row, said: said)
         let cli = CodingCLI(executable: executable, environment: environment)
         let answer: String
@@ -192,7 +193,7 @@ public struct Background: Sendable {
                 Project task: \(row.name)
                 \(Drawing.prompt(row: row, said: said, room: 2800))
                 """
-            let response = try cli.run(["--profile", "headless", "--", prompt], in: directory.path, within: 90)
+            let response = try cli.run(["--profile", "headless", "--", prompt], in: directory.path, within: 240)
             guard let start = response.range(of: "<svg", options: .caseInsensitive),
                   let end = response.range(of: "</svg>", options: [.caseInsensitive, .backwards]),
                   start.lowerBound < end.upperBound else { throw CodingError(description: "dsh did not return an illustration.") }
