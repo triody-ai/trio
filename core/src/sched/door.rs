@@ -78,36 +78,50 @@ impl Scheduler {
     }
 
     /// The time between two steps the world's clock asks of `session`, less the clock's lead: a stream the
-    /// client gives, open and dated, brings a step's worth of positions to each of its readers that often.
-    /// None when no such stream has a clock (yet: a call's is set at its first frame).
+    /// client gives, open and dated, brings a step's worth of positions to each of its readers that often; and
+    /// a dated stream a node writes asks a step's worth of it that often (a conversation says a position a
+    /// step, a decoder what it read: a video's blocks, played at their rate).  None when no such stream has a
+    /// clock (yet: a call's is set at its first frame).
     fn beat(&self, session: &Session) -> Option<u64> {
-        given(session)
-            .filter_map(|s| {
-                let clock = session.streams[s].clock?;
-                let positions = session
-                    .pipeline
-                    .readers(s)
-                    .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
-                    .min()?;
+        let heard = given(session).filter_map(|s| {
+            let clock = session.streams[s].clock?;
+            let positions = session
+                .pipeline
+                .readers(s)
+                .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
+                .min()?;
+            Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
+        });
+        let said = session
+            .pipeline
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(n, node)| {
+                let positions = self.steppers[session.steppers[n]]
+                    .spec
+                    .advance
+                    .positions()?;
+                let clock = session.streams[node.outputs[0]].clock?;
                 Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
-            })
-            .min()
+            });
+        heard.chain(said).min()
     }
 
-    /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
-    /// through, with a row of every node that is open on it and of the session's own, each at all the context
-    /// it will ever keep (`steady`): a call is let in for the whole of it, its time as its memory is.  The
-    /// steppers of a worker take turns and their steps add up, and so does what each may take over its
-    /// prediction (`jitter`), as variances do, one stepper's being nothing to another's; workers run at once,
+    /// Seconds a round is predicted to take with `session` in it: a beat of each stepper the session runs
+    /// through (`foresee`), with a row of every node that is open on it and of the session's own, each at all
+    /// the context it will ever keep: a call is let in for the whole of it, its time as its memory is.  The
+    /// steppers of a worker take turns and their batches add up, and so does what each may take over its
+    /// prediction (`jitter`), as variances do, one batch's being nothing to another's; workers run at once,
     /// and the round is the longest's.  None where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
         let mut workers: HashMap<u32, (f64, f64)> = HashMap::new();
-        for (stepper, _, time, jitter) in self.foresee(session)? {
+        for beat in self.foresee(session)? {
             let (sum, spread) = workers
-                .entry(self.steppers[stepper].spec.worker)
+                .entry(self.steppers[beat.stepper].spec.worker)
                 .or_default();
-            *sum += time;
-            *spread += jitter.powi(2);
+            *sum += beat.seconds;
+            *spread += beat.jitter.powi(2);
         }
         workers
             .into_values()
@@ -115,13 +129,32 @@ impl Scheduler {
             .reduce(f64::max)
     }
 
-    /// Of each stepper `session` runs through, the rows of a round with it (`round`), the seconds they are
-    /// predicted to take and the jitter allowed over that.  None where a stepper has no prediction yet.
-    fn foresee(&self, session: &Session) -> Option<Vec<(StepperId, Resource, f64, f64)>> {
-        let mut rows = vec![Resource::default(); self.steppers.len()];
-        for s in self.sessions.values().chain([session]) {
+    /// Of each stepper `session` runs through, a beat with it (`round`).  A node's step that comes once a beat
+    /// (a window's stride, a position of a conversation, a denoising step) is a row of one batch.  So is the
+    /// step of a node that takes an element whole, an element a beat, which reads it and says the first
+    /// position of its piece: as many positions as its stepper's nodes have read an element in.  The sessions
+    /// are in step (a server puts them so), and the rest of their pieces are batches after it, `decode_steps`
+    /// positions a batch, each with a row of every node still saying its piece: as many as the stepper's
+    /// nodes were seen to say of an element (`said`).  None where a stepper has no prediction yet.
+    fn foresee(&self, session: &Session) -> Option<Vec<Beat>> {
+        let mut once = vec![Resource::default(); self.steppers.len()];
+        let mut each = once.clone();
+        // A session already open is in the round once.
+        let others = self
+            .sessions
+            .values()
+            .filter(|&s| !std::ptr::eq(s, session));
+        for s in others.chain([session]) {
             for (n, node) in s.nodes.iter().enumerate().filter(|(_, node)| !node.done()) {
-                rows[s.steppers[n]] += steady(&self.steppers[s.steppers[n]].spec, node);
+                let (stepper, state) = (s.steppers[n], &self.steppers[s.steppers[n]]);
+                let context = node.kept_context(&state.spec);
+                if node.says_pieces(&state.spec) {
+                    let steps = u64::from(state.spec.decode_steps.max(1));
+                    once[stepper] += positions(&state.spec, state.seen.read.max(1), context);
+                    each[stepper] += positions(&state.spec, steps, context);
+                } else {
+                    once[stepper] += a_step(&state.spec, context);
+                }
             }
         }
         let mut through = session.steppers.clone();
@@ -131,14 +164,32 @@ impl Scheduler {
             .into_iter()
             .map(|stepper| {
                 let state = &self.steppers[stepper];
-                Some((
+                let rows = said(state, each[stepper].rows);
+                let then = rows.len() as u64;
+                let mut after = 0.0;
+                for r in rows {
+                    after += state.predict(each[stepper].scaled(r, each[stepper].rows))?;
+                }
+                Some(Beat {
                     stepper,
-                    rows[stepper],
-                    state.predict(rows[stepper])?,
-                    state.jitter(),
-                ))
+                    once: once[stepper],
+                    each: each[stepper],
+                    then,
+                    seconds: state.predict(once[stepper])? + after,
+                    jitter: state.jitter() * ((1 + then) as f64).sqrt(),
+                })
             })
             .collect()
+    }
+
+    /// The round the door foresees now for open session `id`, with the sessions open and none more: the beat
+    /// the tightest of them keeps and what its round is foreseen to take, as for a session refused (`late`).
+    /// None where the session is not open, keeps no beat, or a stepper has no prediction yet.
+    pub fn foreseen(&self, id: SessionId) -> Option<Foreseen> {
+        let session = self.sessions.get(&id)?;
+        let beat_ns = self.sessions.values().filter_map(|s| self.beat(s)).min()?;
+        let steppers = self.foresee(session)?;
+        Some(Foreseen { beat_ns, steppers })
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
@@ -228,9 +279,10 @@ impl Scheduler {
                 .stepper(&node.stepper)
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[stepper].spec;
-            if node.inputs.len() > 1 && !spec.advance.reads_several() {
+            if node.inputs.len() > spec.advance.reads() {
                 return Err(format!(
-                    "node {} reads {} streams: only a denoising node reads more than one",
+                    "node {} reads {} streams: a node that advances by a token reads one, and by a window \
+                     two (its window, and a stream beside it)",
                     node.name,
                     node.inputs.len()
                 ));
@@ -306,8 +358,9 @@ impl Scheduler {
     /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
     ///
     /// On a stream that keeps the world's pace (`pace`), when it is given is what the session is dated by: its
-    /// clock is set by the first position given, and moved when the world falls a beat behind it.  The answer
-    /// says so, if this did.
+    /// clock is set by the first positions given, and moved when the world falls a beat behind it.  The answer
+    /// says so, if this did.  Elements given together are dated by the last of them, where the world is now:
+    /// those before it were the world's sooner (silence a server put before a call's first frame).
     pub fn append(
         &mut self,
         id: SessionId,
@@ -328,7 +381,7 @@ impl Scheduler {
                 stream.credit()
             ));
         }
-        let at = stream.head();
+        let at = stream.head() + total - elements.last().map_or(0, |(_, len)| *len);
         for (payload, len) in elements {
             stream
                 .push(payload.clone(), *len)
@@ -577,4 +630,49 @@ fn dates(pipeline: &Pipeline, s: usize) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Rows of each batch of positions after the one that reads an element, of `n` nodes of `state`'s that say a
+/// piece of what they read.  A node that says `p` positions of an element is in the first `(p - 1) /
+/// decode_steps` of them (`Seen::said`, the last pieces said).  Batch `j` has as many rows as the nodes still
+/// saying theirs at it: of `n`, each still saying with the share of pieces seen that long, the most there are
+/// in all but `1 - Knobs::quantile` of beats; and it is booked while that is a row or more.  Before
+/// `Knobs::least` pieces are seen, every node in each batch the longest piece seen made.
+pub(super) fn said(state: &StepperState, n: u64) -> Vec<u64> {
+    let steps = u64::from(state.spec.decode_steps.max(1));
+    let batches: Vec<u64> = state
+        .seen
+        .said
+        .iter()
+        .map(|&p| p.saturating_sub(1).div_ceil(steps))
+        .collect();
+    let longest = batches.iter().copied().max().unwrap_or(0);
+    if n == 0 || batches.len() < state.knobs.least {
+        return vec![n; longest as usize];
+    }
+    let q = state.knobs.quantile;
+    (1..=longest)
+        .map(|j| {
+            let p = batches.iter().filter(|&&b| b >= j).count() as f64 / batches.len() as f64;
+            at_most(n, p, q)
+        })
+        .take_while(|&rows| rows > 0)
+        .collect()
+}
+
+/// The least `k` that `k` or fewer of `n`, each with chance `p`, are in a share `q` of draws or more: the
+/// binomial's `q` quantile.
+pub(super) fn at_most(n: u64, p: f64, q: f64) -> u64 {
+    if p >= 1.0 {
+        return n;
+    }
+    let mut term = (1.0 - p).powf(n as f64);
+    let mut below = term;
+    let mut k = 0;
+    while below < q && k < n {
+        term *= (n - k) as f64 / (k + 1) as f64 * p / (1.0 - p);
+        k += 1;
+        below += term;
+    }
+    k
 }

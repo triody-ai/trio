@@ -1,4 +1,4 @@
-"""A tiny random Moshi, the checkpoint of one as PersonaPlex ships it, and a voice."""
+"""A tiny random Moshi, the checkpoint of one as kyutai or PersonaPlex ships it, and a voice."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import torch
 pytest.importorskip("moshi")
 from moshi.models import lm as kyutai
 
-from cesium.models import moshi as pp
+from trio_engine.models import moshi as pp
 
 DIM, LAYERS, HEADS, FFN = 64, 2, 4, 176
 DEP_DIM, DEP_LAYERS, DEP_HEADS, DEP_FFN = 32, 2, 2, 88
@@ -18,7 +18,7 @@ VOICE_FRAMES = 3
 
 
 def tiny_lm(dep_q: int = 16, context: int = 64) -> kyutai.LMModel:
-    """kyutai's Moshi, small, with PersonaPlex's depformer of sixteen codebooks."""
+    """kyutai's Moshi, small, with PersonaPlex's depformer of sixteen codebooks, or Moshi's of eight."""
     torch.manual_seed(0)
     m = kyutai.LMModel(
         delays=list(pp.DELAYS),
@@ -61,8 +61,9 @@ def tiny_lm(dep_q: int = 16, context: int = 64) -> kyutai.LMModel:
     return m
 
 
-def checkpoint(m: kyutai.LMModel, path: Path, context: int = 64) -> None:
-    """The model in the layout of the released file: one `in_proj_weight` a layer, the codebooks' stacked."""
+def checkpoint(m: kyutai.LMModel, path: Path, context: int = 64, model_type: str | None = "personaplex") -> None:
+    """The model in the layout of the released file: one `in_proj_weight` a layer, the codebooks' stacked.  A
+    config.json says PersonaPlex's; kyutai's has none."""
     from safetensors.torch import save_file
 
     state = {}
@@ -93,7 +94,8 @@ def checkpoint(m: kyutai.LMModel, path: Path, context: int = 64) -> None:
             )
         )
     )
-    (path / "config.json").write_text(json.dumps({"model_type": "personaplex"}))
+    if model_type:
+        (path / "config.json").write_text(json.dumps({"model_type": model_type}))
 
 
 def voice(path: Path, name: str = "TEST") -> dict:

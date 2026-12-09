@@ -18,13 +18,14 @@ A server serves one model. The `model` field of a request is not read.
 | [`POST /v1/completions`](#v1completions) | the same |
 | [`POST /v1/audio/speech`](#v1audiospeech) | Orpheus |
 | [`POST /v1/images/generations`](#v1imagesgenerations) | DiT |
-| [`/v1/videos`](#v1videos) | MiniMax-H3 |
+| [`/v1/videos`](#v1videos) | MiniMax-H3, Self-Forcing |
 | [`WS /v1/realtime`](#v1realtime) | PersonaPlex, MiniCPM-o |
 | [`POST /v1/realtime/calls`](#v1realtimecalls) | PersonaPlex, MiniCPM-o |
 
 A server asked for what its model does not make says so, in each
 endpoint's refusals below. A MiniMax-H3 server has its own endpoints and
-the first row, and no others: the rest are a plain 404 there.
+the first row, and no others: the rest are a plain 404 there. So has a
+Self-Forcing server.
 
 The server serves the API and nothing else. The pages for a browser are
 the [playground](../get_started/playground.md), a client of this API like
@@ -51,7 +52,7 @@ A request with nothing wrong with it may still find the server unable to
 take it. That is a 503, before a byte of an answer, streamed or not:
 
 ```json
-{"error": {"message": "the server holds as many sessions as it was told to, and all are taken (cesium serve --sessions)",
+{"error": {"message": "the server holds as many sessions as it was told to, and all are taken (trio serve --sessions)",
            "type": "server_error", "code": "sessions"}}
 ```
 
@@ -63,7 +64,7 @@ clients try a 503 again on their own.
 |---|---|
 | `sessions` | As many sessions are open as the server holds (`--sessions`). |
 | `memory` | A call: the server has no memory for it beside the calls that are open. |
-| `late` | A call: with it, the calls that are open would be late; or it was let in, and the server found no time to read its prompt while a line may ring. |
+| `late` | A call, or a video played as it is made: with it, the ones that are open would be late; or a call was let in, and the server found no time to read its prompt while a line may ring. |
 | `closing` | The server is shutting down. |
 | `broken` | The server's engine has stopped. |
 
@@ -127,14 +128,14 @@ under it.
 
 ```json
 {"object": "list", "data": [{
-  "id": "Qwen/Qwen2.5-Omni-3B", "object": "model", "owned_by": "cesium",
+  "id": "Qwen/Qwen2.5-Omni-3B", "object": "model", "owned_by": "trio",
   "pipelines": ["text", "omni"], "inputs": ["text", "audio", "image"],
   "voices": ["Chelsie", "Ethan"]}]}
 ```
 
 | Field | |
 |---|---|
-| `id` | The model as it was given to `cesium serve`. A MiniMax-H3 server says `MiniMaxAI/MiniMax-H3`, whatever it was given. |
+| `id` | The model as it was given to `trio serve`. A MiniMax-H3 server says `MiniMaxAI/MiniMax-H3`, whatever it was given. |
 | `pipelines` | What the server makes: `text` (chat and completions), `omni` (spoken answers), `speech` (`/v1/audio/speech`), `image`, `video`, `realtime`. |
 | `inputs` | What a chat message may carry: `text`, and `audio` and `image` for Qwen2.5-Omni. Empty on a server that takes no chat (images, calls). A MiniMax-H3 server says `text` and `image`: a video's prompt and its keyframes. |
 | `voices` | The voices a spoken answer or a call may ask for. Empty when the model has no list. |
@@ -317,7 +318,7 @@ Refused (400), as `{"error": {"message": ...}}`: `a video needs a
 prompt`; seconds outside 5 to 15; a size the model does not make; `n is 1
 to 8 draws, not N`; `a video has keyframes (fl2va) or references
 (ref2va), not both`; ``this server makes t2va and fl2va; ref2va is served
-by `cesium serve --ref2va` ``; `this server makes ref2va: give
+by `trio serve --ref2va` ``; `this server makes ref2va: give
 references`; references the model does not take; a picture that cannot
 be read.
 
@@ -340,6 +341,22 @@ the video is posted. A failed or cancelled video is a 409.
 Cancels the video at its next step, and every draw made with it. Answers
 with the video.
 
+### Self-Forcing
+
+A Self-Forcing video plays as it is made, and is steered as it plays. Its
+`POST /v1/videos` takes `prompt`, `seconds` (5 unless said; as long as
+asked, a block of 0.75 s at a time), `seed`, and `size` only as the
+model's own, `"832x480"`. It is refused at the door (503, `late`) when
+the videos the server is making would no longer play on time with it.
+Its `progress` goes a block at a time, and `prompts` counts the prompts
+it was given. Its mp4 is fragmented a frame at a time.
+
+#### POST /v1/videos/{id}/prompt
+
+`{"prompt": "..."}`: the blocks made after it are made of the new
+prompt, over what the video has played so far. Answers with the video.
+A video made whole, failed or cancelled has nothing left to steer: a 409.
+
 ## /v1/realtime
 
 A call, over a WebSocket, in the shape of OpenAI's Realtime protocol.
@@ -355,10 +372,10 @@ Three models take calls.
 it hears, and yields on its own when it is spoken over.
 [MiniCPM-o](../cookbook/minicpm-o.md) answers a second with a second of
 sound or with nothing, may be shown what a camera shows, and may be
-asked to stop. [Realtime-Venus](../cookbook/realtime-venus.md) is
-MiniCPM-o that also hands off what takes long, as a function call, and
-speaks of the result when it is told it. The line says which it is,
-below.
+asked to stop. [Realtime-Venus](../cookbook/realtime-venus.md) and
+[Sage-Interaction](../cookbook/sage-interaction.md) are MiniCPM-o that
+also hand off what takes long, as a function call, and speak of the
+result when told it. The line says which it is, below.
 
 A server without a full-duplex model takes the socket only to close it,
 with code 1008 and the reason. A MiniMax-H3 server has no such route, and
@@ -388,7 +405,7 @@ loud while the call goes on.
 | `output_audio` | `rate`: the rate of what the call hears. |
 | `video` | `null`, or `{"rate": 1.0}`: the model sees, and is shown what the call's camera shows this many times a second (MiniCPM-o). |
 | `cancel` | Whether `response.cancel` is done (MiniCPM-o) or refused (PersonaPlex). |
-| `tools` | The functions the model calls as it speaks, as a Realtime session says its tools: none, or Realtime-Venus's `delegate`, a task in words (`{"task": "..."}`). |
+| `tools` | The functions the model calls as it speaks, as a Realtime session says its tools: none, or `delegate`, a task in words (`{"task": "..."}`), which is how Realtime-Venus and Sage-Interaction hand a task off. |
 
 ### What the client sends
 
@@ -398,7 +415,7 @@ loud while the call goes on.
 | `input_audio_buffer.append` | `audio`: the microphone, as it is heard. Pieces of any size; the server cuts frames of `input_audio.frame` samples from them on its own beat. |
 | `input_image_buffer.append` | To a model that sees: `image`, a JPEG or a PNG in base64, what the call's camera shows now. A camera may send as often as it likes; the model is shown the latest. |
 | `response.cancel` | To a model that can be asked to stop: the caller has heard enough of what the model is saying. Nothing more of the turn is made, and the server answers `response.cancelled`. What was sent already and not yet played is the client's to drop. |
-| `conversation.item.create` | To a model with `tools`: `item`, a `function_call_output` whose `output` is the result of a task it handed off, in words. The model reads it with the next second of the microphone and speaks of it when it will; no `response.create` is needed. A result with nothing to say, or longer than a second carries (254 tokens), is refused with `invalid_event`. |
+| `conversation.item.create` | To a model with `tools`: `item`, a `function_call_output` whose `output` is the result of a task it handed off, in words. The model reads it as soon as it may be told one, as the vendor's demo server lets one in: at once when it is listening and has answered all it heard, and otherwise when its turn, or its answer to the result before, is over. It speaks of it when it will; no `response.create` is needed. A result with nothing to say, or longer than 254 tokens, is refused with `invalid_event`. |
 | `input_audio_buffer.commit` | Hangs up: what was given goes in, and the call ends when the model has answered it. Closing the socket also ends the call, at once. |
 
 Anything else is answered with an `error` whose `code` is
@@ -418,7 +435,8 @@ the same line may open another with another `session.update`.
 | `session.updated` | The line is picked up: the model has read who it is, and what the caller says from now is answered from its first frame. `session.id` and `session.voice`. It comes as soon as that is so, a few tens of milliseconds on a server with room, and a caller speaks after it, not before. A server that has not found the time in five seconds refuses the call after all (`late`, 1013). Later ones tell the call where it stands, below. |
 | `response.output_audio.delta` | `delta`: the model's speech. PersonaPlex: a frame for every frame of microphone, whether or not the model is talking. MiniCPM-o: what it says when it speaks, and nothing while it listens. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
-| `cesium.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
+| `trio.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen; a second the caller cut short (`response.cancel`) is answered where the model heard it was. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
+| `conversation.item.created` | A result the client gave (`item`, its `function_call_output` and `call_id`) has gone in: the model reads it now, and what it says next is its answer. |
 | `response.output_audio.done` | MiniCPM-o: a stretch of the model's speech is over, and all its sound has been sent as `response.output_audio.delta`: where a client's playing of what it said ends. A stretch ends with the model's turn, or, on Realtime-Venus, early, at a second that only hands a task off. |
 | `response.output_item.done` | A model with `tools` hands a task off: `item` is a `function_call`, its `name` the tool's and its `arguments` the task, with a `call_id` of its own. What it says of the task is no part of the transcript or the speech. The call goes on while the task is done; its result is a `conversation.item.create`. |
 | `response.cancelled` | The answer to `response.cancel`: the turn was cut. The call goes on. |
@@ -558,7 +576,7 @@ TCP proxy, a node behind a login node, a machine behind a firewall that
 lets only TCP in. Name it when the server starts:
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1 --ice-server 'turn:USER:PASS@relay.example.com:3478?transport=tcp'
+trio serve nvidia/personaplex-7b-v1 --ice-server 'turn:USER:PASS@relay.example.com:3478?transport=tcp'
 ```
 
 The server reaches the relay over TCP, which between two data centers

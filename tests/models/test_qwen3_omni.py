@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from cesium.recipe import START
 from support.qwen3_omni import (
     ASSISTANT,
     CODES,
@@ -17,6 +16,7 @@ from support.qwen3_omni import (
     chat,
     make,
 )
+from trio_engine.recipe import START
 
 transformers = pytest.importorskip("transformers")
 
@@ -49,7 +49,7 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
     return text[0, len(prompt) :].tolist(), codes[0][0], wav.reshape(-1)
 
 
-def cesium_run(
+def trio_run(
     path,
     prompt,
     thinker_new,
@@ -66,9 +66,9 @@ def cesium_run(
     `chunk` frames a step, the first `first`, each with `context` frames before it (by default more than any
     test's answer: every chunk sees all that came before, as transformers' one decode does).  On several
     devices the thinker has the first, the talker and code2wav the last."""
-    from cesium import pipeline
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
+    from trio_engine import pipeline
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models.qwen3_omni import Code2Wav, Talker, Thinker
 
     steppers = [
         Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
@@ -120,7 +120,7 @@ PROMPT = chat(("system", [5, 6]), ("user", [17, 42, 9]))
 def test_text_codes_and_audio_match_transformers(tmp_path):
     model = make(tmp_path)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=9)
-    text, codes, wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=9)
+    text, codes, wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=9)
     assert text == hf_text
     assert codes.tolist() == hf_codes.tolist()
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
@@ -132,7 +132,7 @@ def test_chunks_are_the_whole_decode(tmp_path, chunk, first):
     decoder is causal, so a chunk's samples are final up to its right edge."""
     model = make(tmp_path)
     _, _, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
-    _, _, wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, chunk=chunk, first=first)
+    _, _, wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, chunk=chunk, first=first)
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
 
 
@@ -141,8 +141,8 @@ def test_two_devices_answer_as_one(tmp_path, overlap):
     """The thinker in one arena, the talker and code2wav in another (two pools of one allocator), with and
     without a worker per device: the answer one device gives."""
     make(tmp_path)
-    one_text, one_codes, one_wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=9)
-    text, codes, wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=9, device="cpu,cpu", overlap=overlap)
+    one_text, one_codes, one_wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=9)
+    text, codes, wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=9, device="cpu,cpu", overlap=overlap)
     assert text == one_text and codes.tolist() == one_codes.tolist()
     torch.testing.assert_close(wav, one_wav, atol=1e-4, rtol=0)
 
@@ -153,7 +153,7 @@ def test_a_conversation_is_heard_in_its_user_turns(tmp_path):
     earlier = [IM_START, ASSISTANT, NEWLINE, 8, 8, 3, IM_END, NEWLINE]  # an answer already given
     prompt = chat(("system", [5, 6]), ("user", [17, 42]))[:-3] + earlier + chat(("user", [61, 2, 9]))
     hf_text, hf_codes, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=8, speaker="Chelsie")
-    text, codes, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=8, speaker="chelsie")
+    text, codes, wav = trio_run(tmp_path, prompt, thinker_new=5, talker_new=8, speaker="chelsie")
     assert text == hf_text and codes.tolist() == hf_codes.tolist()
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
 
@@ -165,8 +165,8 @@ def test_graphs_on_cuda_answer_as_the_cpu(tmp_path, monkeypatch, again):
     same checkpoint gives on the CPU, where they are transformers'."""
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
     make(tmp_path, head_dim=16)
-    cpu_text, cpu_codes, cpu_wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16)
-    text, codes, wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda")
+    cpu_text, cpu_codes, cpu_wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16)
+    text, codes, wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda")
     assert text == cpu_text
     assert codes.tolist() == cpu_codes.tolist(), (codes[:, :4].tolist(), cpu_codes[:, :4].tolist())
     torch.testing.assert_close(wav, cpu_wav, atol=2e-3, rtol=0)
@@ -179,8 +179,8 @@ def test_two_gpus_answer_as_the_cpu(tmp_path, monkeypatch):
     text, codes and audio the same checkpoint gives on the CPU."""
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
     make(tmp_path, head_dim=16)
-    cpu_text, cpu_codes, cpu_wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16)
-    text, codes, wav = cesium_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda:0,cuda:1")
+    cpu_text, cpu_codes, cpu_wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16)
+    text, codes, wav = trio_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda:0,cuda:1")
     assert text == cpu_text
     assert codes.tolist() == cpu_codes.tolist(), (codes[:, :4].tolist(), cpu_codes[:, :4].tolist())
     torch.testing.assert_close(wav, cpu_wav, atol=2e-3, rtol=0)
@@ -190,9 +190,9 @@ def test_two_gpus_answer_as_the_cpu(tmp_path, monkeypatch):
 @torch.inference_mode()
 def test_predictor_graph_matches_eager(tmp_path):
     """The code predictor replayed from its graph gives the codes its eager run gives, for a partly filled bucket."""
-    from cesium.batch import Sampling
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.qwen3_omni import Talker, Thinker
+    from trio_engine.batch import Sampling
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models.qwen3_omni import Talker, Thinker
 
     make(tmp_path, head_dim=16)
     thinker, talker = (
@@ -229,13 +229,13 @@ def test_predictor_graph_matches_eager(tmp_path):
 
 def test_requests_together_sound_as_alone(tmp_path):
     """Two answers at once: the talker batches its rows, code2wav its equal windows; each is what it is alone."""
-    from cesium import pipeline
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
+    from trio_engine import pipeline
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models.qwen3_omni import Code2Wav, Talker, Thinker
 
     make(tmp_path)
     prompts = [PROMPT, chat(("user", [61, 2, 9, 9]))]
-    alone = [cesium_run(tmp_path, p, thinker_new=6, talker_new=10, context=4, chunk=4) for p in prompts]
+    alone = [trio_run(tmp_path, p, thinker_new=6, talker_new=10, context=4, chunk=4) for p in prompts]
     steppers = [
         Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
         Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
@@ -273,8 +273,8 @@ def test_requests_together_sound_as_alone(tmp_path):
 @torch.inference_mode()
 def test_code2wav_graphs_are_the_eager_decode(tmp_path):
     """Captured decodes, the codes padded on the right to the graph's length, give the eager decode's samples."""
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.qwen3_omni import Code2Wav
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models.qwen3_omni import Code2Wav
 
     make(tmp_path, head_dim=16)
     wav = Code2Wav(str(tmp_path))

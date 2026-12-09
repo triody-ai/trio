@@ -46,6 +46,11 @@ impl Scheduler {
                 batches.push(l);
             }
         }
+        // Steppers of one worker take turns, in the order their batches are handed over: in the order of the
+        // steppers, a video's next block was made before the frames of the block before it, which were due
+        // first and came a block late (0.64 s to a fresh server's first frame, where 0.39 once a block was
+        // held for its prompt).
+        batches.sort_by_key(|b| b.due_ns);
         batches
     }
 
@@ -187,6 +192,7 @@ impl Scheduler {
 
         let mut steps: Vec<Step> = Vec::new();
         let mut made: Vec<(Resource, u64)> = Vec::new(); // each step's resource and deadline
+        let mut prompts: Vec<bool> = Vec::new(); // whether each step's node was in its prompt
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
@@ -205,6 +211,7 @@ impl Scheduler {
             if room == 0 {
                 break;
             }
+            let prompt = self.sessions[&id].nodes[n].in_prompt();
             let Some(step) = self.step_for(id, n, &spec, room) else {
                 continue;
             };
@@ -260,12 +267,18 @@ impl Scheduler {
             used_tokens += res.tokens as u32;
             earliest = earliest.min(deadline);
             made.push((res, deadline));
+            prompts.push(prompt);
             steps.push(Step {
                 session: id,
                 node: n,
                 life: self.sessions[&id].lives[n],
                 kind,
             });
+        }
+        if spec.chunks.is_none() {
+            self.fit(
+                stepper, &spec, &mut steps, &mut made, &prompts, ahead, now_ns,
+            );
         }
         if steps.is_empty() {
             return None;
@@ -274,7 +287,8 @@ impl Scheduler {
         if !(spec.chunks.is_some() && steps[0].kind.chunk()) {
             let round = steps.iter().any(|step| {
                 let session = &self.sessions[&step.session];
-                fed_by_world(session, step.node) && dated_by_world(session, step.node)
+                fed_by_world(session, step.node)
+                    && dated_by_world(&self.steppers, session, step.node)
             });
             let k = self.cut(stepper, &made, round, now_ns);
             for step in steps.drain(k..).rev() {
@@ -301,9 +315,18 @@ impl Scheduler {
         // beat gave all of this beat's, and a call that gave none this beat (picked up and not yet talking,
         // done talking and not yet gone, a frame late) gives at the next beat at the soonest.  Held for it,
         // every call of the beat waited for the batch's deadline for nothing: 40 ms on one beat in thirteen,
-        // for sixty-four PersonaPlex calls on an H200.
+        // for sixty-four PersonaPlex calls on an H200.  A batch of steps the world may still steer (`steered`)
+        // waits the same way, for what the world may still give them: a video's next block made as soon as it
+        // could be was made of the prompt there was then, and a prompt given after it was seen only once the
+        // blocks made ahead of it had played, the more of them the longer the video (4.6 s of blocks ahead at
+        // the median of 40, on an H200 that makes a block in 0.63 s of the 0.75 s it plays).
+        let steered = || {
+            steps
+                .iter()
+                .all(|s| self.steered(&self.sessions[&s.session], s.node))
+        };
         let go = match self.steppers[stepper].knobs.release {
-            Release::Hold if all_dated && self.world_coming(stepper) => self
+            Release::Hold if all_dated && (self.world_coming(stepper) || steered()) => self
                 .starts_by(stepper, total, earliest)
                 .filter(|&go| go > self.quiet_ns),
             Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
@@ -323,9 +346,11 @@ impl Scheduler {
             steps,
             resource: total,
             made_ns: now_ns,
+            due_ns: earliest,
         };
         self.next_batch += 1;
         self.steppers[stepper].busy = true;
+        self.hold_state(&batch, true);
         self.batches.insert(batch.id, batch.clone());
         Some(batch)
     }
@@ -357,11 +382,11 @@ impl Scheduler {
     fn feed(&mut self) {
         for session in self.sessions.values_mut().filter(|r| !r.failed) {
             for n in 0..session.nodes.len() {
-                let per_element = self.steppers[session.steppers[n]].spec.per_element;
+                let spec = &self.steppers[session.steppers[n]].spec;
                 let Some(&input) = session.pipeline.nodes[n].inputs.first() else {
                     continue;
                 };
-                session.nodes[n].feed(per_element, &session.streams[input]);
+                session.nodes[n].feed(spec, &session.streams[input]);
             }
         }
     }
@@ -375,7 +400,20 @@ impl Scheduler {
             && !session.nodes[n].done()
             && !self.runnable(session, n)
             && fed_by_world(session, n)
-            && dated_by_world(session, n)
+            && dated_by_world(&self.steppers, session, n)
+    }
+
+    /// Whether node `n` of `session` makes what the world may still steer: it is conditioned on the newest of its
+    /// input (`Manifest::reads_newest`), the world still gives what that input is made of, and it has made a
+    /// position already.  Its first is made of what the client has just given, and the client waits for it.
+    /// Nor is a step held for it before its stepper's guard is known: held with none, the blocks of a server's
+    /// first video came up to a quarter of a second late.
+    fn steered(&self, session: &Session, n: usize) -> bool {
+        let stepper = &self.steppers[session.steppers[n]];
+        stepper.spec.reads_newest
+            && stepper.guarded()
+            && fed_by_world(session, n)
+            && session.streams[session.pipeline.nodes[n].outputs[0]].head() > 0
     }
 
     /// Whether a batch of `stepper` has steps still to come from the world, which it may wait for.
@@ -432,10 +470,100 @@ impl Scheduler {
         Some((due, go))
     }
 
-    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.
+    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.  A node
+    /// conditioned on the newest of its input waits, besides, while the node that writes it has a newer one to
+    /// make or is making it: a prompt given as a video plays steers the very next block, which would otherwise
+    /// be made in the round the prompt is encoded in, on the page before it.  Not where the writer can make
+    /// nothing (its output full): that waits for this node.
     fn runnable(&self, session: &Session, n: usize) -> bool {
         let spec = &self.steppers[session.steppers[n]].spec;
-        session.nodes[n].runnable(spec, session, n)
+        if !session.nodes[n].runnable(spec, session, n) {
+            return false;
+        }
+        if !spec.reads_newest {
+            return true;
+        }
+        let (_, s) = input_reader(&session.pipeline, n);
+        !session
+            .pipeline
+            .writer(s)
+            .is_some_and(|w| self.runnable(session, w))
+    }
+
+    /// Of a stepper that runs prompts and positions as one batch: the chunk of a prompt in `steps` gets what
+    /// time the batch's other steps leave it before the earliest of their deadlines, and the batch is over by
+    /// when the steps the world is about to give have to start (`ahead`), as a chunk of a stepper that runs
+    /// them apart is given the program that will be (`pack`).  It is cut to the most positions that fit, as
+    /// the stepper's cost is predicted with them and with its guard, and the rest of the prompt goes in the
+    /// time later batches leave; where not a position fits, it waits.  A session whose prompt is long (a
+    /// question answered on what a call recalls) is late of its own making, and the calls that are talking
+    /// are not made late for it.  Nothing is cut where nothing is known of what a batch takes.
+    #[allow(clippy::too_many_arguments)]
+    fn fit(
+        &mut self,
+        stepper: StepperId,
+        spec: &Manifest,
+        steps: &mut Vec<Step>,
+        made: &mut Vec<(Resource, u64)>,
+        prompts: &[bool],
+        ahead: Option<(u64, u64)>,
+        now_ns: u64,
+    ) {
+        let chunks: Vec<bool> = (0..steps.len())
+            .map(|i| prompts[i] && steps[i].kind.chunk())
+            .collect();
+        let guard = self.guard_ns(stepper);
+        let dated = (0..steps.len())
+            .filter(|&i| !chunks[i] && made[i].1 != u64::MAX)
+            .map(|i| made[i].1.saturating_sub(guard))
+            .min();
+        let Some(by) = dated.into_iter().chain(ahead.map(|(_, go)| go)).min() else {
+            return;
+        };
+        let left = by.saturating_sub(now_ns) as f64 / 1e9;
+        let fits = |s: &Self, r: Resource| s.steppers[stepper].predict(r).is_none_or(|t| t <= left);
+        let mut kept = (0..steps.len())
+            .filter(|&i| !chunks[i])
+            .fold(Resource::default(), |a, i| a + made[i].0);
+        let mut gone = Vec::new();
+        for i in (0..steps.len()).filter(|&i| chunks[i]) {
+            if fits(self, kept + made[i].0) {
+                kept += made[i].0;
+                continue;
+            }
+            let (id, n) = (steps[i].session, steps[i].node);
+            self.unmake_step(id, n, &steps[i].kind);
+            // The most positions of it that fit: what a step of so many takes is known once it is made.
+            let (mut lo, mut hi) = (0, made[i].0.tokens.saturating_sub(1) as u32);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                let fit = self.make_step(id, n, spec, mid).map(|(kind, res)| {
+                    self.unmake_step(id, n, &kind);
+                    fits(self, kept + res)
+                });
+                match fit {
+                    Some(true) => lo = mid,
+                    _ => hi = mid - 1,
+                }
+            }
+            match (lo > 0).then(|| self.make_step(id, n, spec, lo)).flatten() {
+                Some((kind, res)) => {
+                    steps[i].kind = kind;
+                    made[i].0 = res;
+                    kept += res;
+                }
+                None => gone.push(i),
+            }
+        }
+        for &i in gone.iter().rev() {
+            steps.remove(i);
+            made.remove(i);
+        }
+        // What a prompt gave way to may never come: the scheduler is woken when that can no longer be on
+        // time, and the prompt waits for it no more.
+        if let (false, Some((due, _))) = (gone.is_empty(), ahead) {
+            self.held = Some(self.held.map_or(due, |h| h.min(due)));
+        }
     }
 
     /// Node `n`'s next step, of at most `room` positions, with its pages taken from the arena; None if the

@@ -50,7 +50,7 @@ def tree(
     (path / "core" / "Cargo.toml").write_text(f'[package]\nname = "x"\nversion = "{version}"\n\n[dependencies]\n')
     (path / "pyproject.toml").write_text(f"[project]\n{pyproject}\n[tool.x]\nversion = 1\n")
     (path / "CHANGELOG.md").write_text(CHANGELOG)
-    (path / "README.md").write_text(f"```\n  cesium {shown} · some/model\n```\n")
+    (path / "README.md").write_text(f"```\n  trio {shown} · some/model\n```\n")
     return path
 
 
@@ -84,10 +84,10 @@ def test_this_tree_states_its_version_once_and_shows_it_where_a_server_is_shown(
     assert release.problems(ROOT) == []
 
 
-def test_cesium_says_its_version(capsys):
-    from cesium import __version__, cli
+def test_trio_says_its_version(capsys):
+    from trio_engine import __version__, cli
 
     with pytest.raises(SystemExit) as left:
         cli.main(["--version"])
-    assert left.value.code == 0 and capsys.readouterr().out.strip() == f"cesium {__version__}"
+    assert left.value.code == 0 and capsys.readouterr().out.strip() == f"trio {__version__}"
     assert __version__ == release.version()  # the package that is installed was built from this tree

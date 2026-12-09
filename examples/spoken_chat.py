@@ -1,6 +1,6 @@
 """Ask an omni model a question and get the answer in text and in speech, both as they are made.
 
-    cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct
+    trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct
     pip install openai
     python examples/spoken_chat.py "Tell me a short story about a lighthouse keeper." --out answer.wav
 

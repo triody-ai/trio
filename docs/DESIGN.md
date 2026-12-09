@@ -1,9 +1,9 @@
 # Design
 
-This is the reasoning behind cesium's shape. The README says what it is;
+This is the reasoning behind trio's shape. The README says what it is;
 this says why, and what holds the code to it.
 
-## What cesium holds to
+## What trio holds to
 
 Seven things. Each is held where it is cheapest to hold: by the code
 itself where a mistake can be made impossible to write, by a check that
@@ -14,11 +14,11 @@ remember.
 | | What it means here | What holds the code to it |
 |---|---|---|
 | **The real world is streams with clocks.** | Four data structures follow from that sentence, and every name from them. A concept that cannot be said in those words should not exist. | Review: this one is judgment. [NAMING.md](NAMING.md) is the vocabulary. |
-| **On time, or refused.** | Faster than the clock is worth nothing; late is a failure; a session that would make the others late is not let in. | The door (`core/src/sched/door.rs`). What was late is counted where it is handed over (`/metrics`). `cesium bench`, and the runs kept in `bench/journals/`, replayed by the tests through the scheduler as it is. |
+| **On time, or refused.** | Faster than the clock is worth nothing; late is a failure; a session that would make the others late is not let in. | The door (`core/src/sched/door.rs`). What was late is counted where it is handed over (`/metrics`). `trio bench`, and the runs kept in `bench/journals/`, replayed by the tests through the scheduler as it is. |
 | **One scheduler, which knows no model.** | It sees streams, pages and nodes waiting for positions. A model that needs something it cannot say changes the data structures, not the scheduler. | The core is Rust and is handed manifests and pipelines, nothing of a model. The way a node advances is private to `sched/node.rs`: a part of the scheduler that branched on it would not compile. Whether a new manifest field is a capability or one model's special case is review. |
 | **Components do not reach into one another.** | The scheduler, the kernels, the models, the engine and the servers each import only what is beneath them, so one can be made faster, or replaced, without the others being read. | One table, `.github/scripts/components.py`: the components in order and what each may import. A check reads every import and refuses one the table does not name; it runs on every commit. |
 | **Each component has its own oracle.** | A kernel is held to its torch reference, a model to transformers, diffusers or the vendor's loop, a server to what the engine gives for the same request. A thing is tested once, where it lives. | The layout of `tests/`, checked (`.github/scripts/check_tests.py`). |
-| **The core holds no knob; a model's knobs are its recipe's.** | What the scheduler, the door and the servers decide by is derived from what a model declares or measured on the machine as it runs. What is left to choose (when a batch goes, how much it leaves itself, how many calls the door holds, how fast the cost model forgets) is a knob of one stepper, and its value is data: one recipe for each model and card, made by load-testing that model on that card (`cesium tune`, to come) and served as it is, fixed (`cesium serve`). Tuning one model on one card cannot move another model, or the same model on another card. | `Knobs` has no default: a stepper is registered with its own, and the scheduler reads a stepper's knobs for that stepper alone. `core/src/sched/isolation_tests.rs` turns every knob of one model and finds the other's every batch and token unmoved, to the nanosecond. A recipe is one file, whole, reading no other (`tests/engine/test_recipe.py`). The register (`plan/CONSTANTS.md`) names every number on the decision path and where it comes from; `tests/ci/test_constants.py` fails on one it does not name, and on a number in the core it does not call derived. |
+| **The core holds no knob; a model's knobs are its recipe's.** | What the scheduler, the door and the servers decide by is derived from what a model declares or measured on the machine as it runs. What is left to choose (when a batch goes, how much it leaves itself, how many calls the door holds, how fast the cost model forgets) is a knob of one stepper, and its value is data: one recipe for each model and card, made by load-testing that model on that card (`trio tune`, to come) and served as it is, fixed (`trio serve`). Tuning one model on one card cannot move another model, or the same model on another card. | `Knobs` has no default: a stepper is registered with its own, and the scheduler reads a stepper's knobs for that stepper alone. `core/src/sched/isolation_tests.rs` turns every knob of one model and finds the other's every batch and token unmoved, to the nanosecond. A recipe is one file, whole, reading no other (`tests/engine/test_recipe.py`). The register (`plan/CONSTANTS.md`) names every number on the decision path and where it comes from; `tests/ci/test_constants.py` fails on one it does not name, and on a number in the core it does not call derived. |
 | **A change costs what it touches.** | What a change has to pass is the tests of the components it is in and of those that import them: seconds for most. The number of models does not change what a pull request costs. | `scripts/check`, and CI, both reading the same table. Everything runs at night. |
 
 ## The problem
@@ -33,8 +33,7 @@ orchestrator in front, leaves nobody who sees the whole graph, partitions
 memory per network, and copies every intermediate through a process
 boundary.
 
-The fix is not a better orchestrator. It is data structures that describe
-the graph.
+The fix is data structures that describe the graph.
 
 ## Four data structures
 
@@ -64,14 +63,20 @@ enough: a caller speaks over what a model is saying. The client closes
 the stream it reads, and the stretch it was in is over: no node behind
 it makes more of it, as far up as the node whose stretch it was, which
 is told with its next step and ends its turn as it would have ended one
-itself. That is barge-in, and it takes nothing back.
+itself. What that node made for the stretch in a step already under way
+when the stretch closed has nowhere to go, and is dropped. The client is
+told at which position of the node's first stream it was told (`Cut`):
+what it says from there on, it says knowing. That is barge-in, and it
+takes nothing back.
 
 Truncation takes back: at a position it rolls the writer back (for an AR
 node: fewer tokens, its last kept token re-run for logits) and
 everything downstream with it, to be made again, which is how rejected
 speculation works without special machinery. What can be rolled back is
-what can be made again: a node that writes one stream and still has what
-it read. A denoising node cannot be.
+what can be made again: a node whose streams advance together, cut at the
+same position, that still has what it read and what its next step attends
+to. A node that keeps a window of context goes back only as far as its
+window still reaches. A denoising node cannot be.
 
 A clock need not have started. A stream the world gives tells its time
 only when the world starts giving it (a call's microphone, at its first
@@ -139,7 +144,17 @@ compared. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
 stream no node writes is one the client gives. A node advances over at
 most one stream; a denoising node may read several, each whole, one after
-another (a prompt's hidden states, then its conditions). The pipeline names steppers,
+another (a prompt's hidden states, then its conditions). An
+autoregressive node may instead read its input for what conditions it
+(`reads_newest`): each step takes the newest element there is and waits
+for none after the first, so a video's prompt changed as it plays
+conditions its next block. A dated step after the first waits until it
+has to start, as long as the world may still change what conditions it:
+the blocks of a video are made as late as they can be, so what plays is
+what was asked last, and not what was asked when the block was made
+ahead. A window reads one more beside the stream it advances over, whose
+elements wait for no stride: each is the next step's, whole (what a call
+is told, read between two of its seconds). The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a session is opened.
 
@@ -174,7 +189,9 @@ preempts the most recently admitted one rather than stalling. New work
 whose input is whole simply waits. New work the world is still feeding
 cannot wait, for memory or for time: it is let in at the door only if its
 pages are there and a round of every stepper still fits in a beat with it,
-and is refused otherwise, with the reason.
+and is refused otherwise, with the reason. A beat is how often the world
+gives a step's worth (a call's microphone) or asks for one (a video's
+blocks, played at their rate).
 
 The cost of a step is additive in a small per-step resource vector
 (rows, tokens, tokens × context, state bytes). The function of the sum is
@@ -195,7 +212,13 @@ then never makes one batch of chunks and positions, writes down what each
 program was seen to take, and gives a prompt that has to give way the
 largest program that will be over in time, filled to its tokens. A call
 that picks up while others are talking has its prompt read between their
-frames.
+frames. A stepper that runs a prompt in one batch with positions gives
+its chunk the time the batch's other steps and those about to come leave,
+as the fit foresees it with the stepper's guard over that, and no more;
+the rest goes in what later batches leave. That bound is only as good as
+the fit, which has seen batches with chunks in them as they ran: a
+question asked of a call, answered on thousands of positions of what it
+recalls, is read over a few beats and makes no call late.
 
 Steps of a token a row are programs too, a captured graph for each of a
 few sizes of batch, and a batch runs as the smallest that holds it. Its
@@ -217,8 +240,10 @@ is refused there and not failed at the step that finds no slot.
 
 ## Process model
 
-One scheduler, whatever the devices. Each device's steppers run in order
-on a worker, so a page is never reused under a step in flight; a stepper
+One scheduler, whatever the devices. Each device's steppers take turns
+on a worker, the batch due first first, so a page is never reused under a
+step in flight and a later stage is not made to wait behind an earlier
+one's work for later output; a stepper
 whose steps hold no pages may have a worker of its own. A worker that finishes
 a step ticks the scheduler itself, so the devices keep each other busy
 without a thread in between. Python runs the math (model code, kernels)

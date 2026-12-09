@@ -1,18 +1,18 @@
 # MiniCPM-o 4.5, full duplex, on one H200
 
-How many calls one card keeps on time, SGLang-Omni's and cesium's, and what
-cesium says against the vendor's own loop. 2026-11-24 and 25, NUS Hopper,
+How many calls one card keeps on time, SGLang-Omni's and trio's, and what
+trio says against the vendor's own loop. 2026-11-24 and 25, NUS Hopper,
 one H200 141 GB and the 12 cores that come with it (Xeon 8480+), the
 site's PyTorch container; `openbmb/MiniCPM-o-4_5` at `fb09628e`, bf16.
 
 **From the third round on the two are the same thing**: the whole model,
 microphone in, waveform out, the flow in half precision and five Euler
-steps a chunk. SGLang-Omni keeps 64 calls on time. cesium keeps 144, one
+steps a chunk. SGLang-Omni keeps 64 calls on time. trio keeps 144, one
 unit late of 12960; asked for 160 it serves 135 on time and refuses the
 rest for memory; with the checkpoint's own ten steps it keeps 112, none
 late. With a camera on, a frame a second, it keeps 32 (the most that was
 asked). In the first two rounds
-cesium's call ended at the speech decoder's codes (and in the first it had
+trio's call ended at the speech decoder's codes (and in the first it had
 no ear, and was given what the vendor's made of the microphone): what a
 column of those says is of that much of the model.
 
@@ -20,9 +20,9 @@ column of those says is of that much of the model.
 level, with the units late, the lag's quantiles, how long an answer took
 to begin, what each stepper ran and the card. It holds every level of
 SGLang-Omni's four configurations and how each was launched, since its
-baseline is frozen and will not be run again; cesium's last four runs
+baseline is frozen and will not be run again; trio's last four runs
 (16 to 19); and its two checks against the vendor's loop. The readings of
-cesium's runs 1 to 15 are the tables below. The files a run wrote (every
+trio's runs 1 to 15 are the tables below. The files a run wrote (every
 call's every unit, the configurations as SGLang-Omni printed them, its own
 recorder's stages) are in this branch's history and not in its tree.
 
@@ -39,7 +39,7 @@ engine samples by default. About a fifth of the units speak, in both
 
 - **lag**: when a unit's answer was whole, less when the client had sent
   the unit's last audio. SGLang-Omni's is the receipt of its own
-  `sglang.unit.done`, scored by its own `score_session`; cesium's is the
+  `sglang.unit.done`, scored by its own `score_session`; trio's is the
   backbone at the `<unit>` it waits at and the speech decoder stopped, and
   the wait for the server's beat (a tenth of a second) is counted.
 - **late**: a unit whose lag is over a second, or never answered.
@@ -89,28 +89,28 @@ units that speak). A unit that speaks is whole in 190 ms.
 
 For scale, its record on an H100 is 4 calls held, 8 in doubt.
 
-## cesium against the vendor's loop
+## trio against the vendor's loop
 
 `scripts/minicpm_o_vendor.py`: the checkpoint's own `MiniCPMODuplex`,
 unchanged, greedy, over the call's microphone, in float32 (transformers
 4.51.0, which it asks for). It wrote down what it gave its backbone (a
 prompt of 8 tokens, 60 vectors of reference audio and 2 tokens; ten vectors
-a second) and what it said. `scripts/minicpm_o_calls.py check`: cesium,
+a second) and what it said. `scripts/minicpm_o_calls.py check`: trio,
 greedy, over the same vectors.
 
 | | text tokens | S3 codes | turns ended |
 |---|---|---|---|
 | vendor, float32 | 282 | 50 | 1 |
-| cesium, float32 | 282, all equal | 50, all equal | 1 |
-| cesium, bfloat16 | 282, all equal | equal to the 14th | 1 |
+| trio, float32 | 282, all equal | 50, all equal | 1 |
+| trio, bfloat16 | 282, all equal | equal to the 14th | 1 |
 
 Token for token in the vendor's precision, on the real weights, the first
 time they were loaded. In the precision it serves in the text is the same
 and the codes part at the fourteenth, as a sampled decoder's do in bf16.
-The vendor's loop took 100 ms a second of call, one call at a time; cesium
+The vendor's loop took 100 ms a second of call, one call at a time; trio
 took 3.5 s for the 90.
 
-## cesium: three runs
+## trio: three runs
 
 `scripts/hpc_minicpm_o_calls.sh`. Late units of all, lag p50 / p99 in ms.
 
@@ -141,9 +141,9 @@ gate, 96 with no unit late, where SGLang-Omni holds 64 of the whole model.
 At 48 calls the 99th unit of a hundred is whole in 320 ms against its 630
 to 670; at 64, 378 against 830. Those are not the same work: its 39 ms of
 voice decoder and 8 ms of perception are in its numbers and nothing of
-either is in cesium's.
+either is in trio's.
 
-What stops cesium at 112 is not the card, which is 40% busy. Every stepper
+What stops trio at 112 is not the card, which is 40% busy. Every stepper
 of a device runs on one thread: at 96 calls the backbone's batches are 40 s
 of the 90, the speech decoder's 17 s, and there are 15 000 batches, each
 through the scheduler and Python. The speech decoder's are 3.5 rows each:
@@ -158,7 +158,7 @@ stepper ran (`waits`). At 128 calls the steppers of the device ran 58% of
 the time, the card was half idle, and a unit's answer was half a second
 old: nothing was slow, rows were waiting for each other.
 
-| calls | run 4: five codes a batch | run 5: a batch of what is ready | run 6: and cesium's ear |
+| calls | run 4: five codes a batch | run 5: a batch of what is ready | run 6: and trio's ear |
 |---|---|---|---|
 | 96 | 0 of 8640, 109 / 336 | | |
 | 112 | 0 of 10080, 176 / 646 | | |
@@ -186,7 +186,7 @@ old: nothing was slow, rows were waiting for each other.
    answer is due when its second is whole; with a lead of less the
    scheduler held it, the engine idle, for calls that had not come.
 
-Run 6 hears the microphone with cesium's own ear, held to the vendor's on
+Run 6 hears the microphone with trio's own ear, held to the vendor's on
 the real weights (`against_the_vendors_loop` in `summary.json`): its vectors are within
 0.03 of 13, and microphone to codes is the vendor's loop token for token,
 282 text tokens and 50 codes. With it, 160 calls have no unit late and the
@@ -196,7 +196,7 @@ a call, 147 MB, and the levels above 160 were not run with it.
 
 ## The third round: the whole model
 
-Runs 7 to 13. A call is the model whole: cesium's ear, the
+Runs 7 to 13. A call is the model whole: trio's ear, the
 backbone, the speech decoder, and the flow and the vocoder that speak its
 codes (`flow.py`, `hift.py`, `wave.py`), a voice read from the checkpoint's
 reference recording (`voice.py`). Each is held to the vendor's on the real
@@ -229,7 +229,7 @@ and the lag of the median unit and of the hundredth, in ms:
 
 SGLang-Omni's best, the same model at the same five steps: 64 calls, 4 of
 5760 late, 88 / 830; at 72, 8.9% late. By its gate, which counts a level
-with a call refused as not held, cesium holds 112 and at ten steps 96;
+with a call refused as not held, trio holds 112 and at ten steps 96;
 what it serves on time of a level it does not hold whole is 119 to 144.
 A question is answered, to the first sound, in 1.30 to 1.35 s at the
 median here (runs 11 and 13) and in 1.76 s there.
@@ -267,7 +267,7 @@ median here (runs 11 and 13) and in 1.76 s there.
     level on it, and at 128 the door refused four calls for memory.
     Runs 11 and 13 are every level on a server of its own size.
 
-What stops cesium now is the door, and what the door counts is real. It
+What stops trio now is the door, and what the door counts is real. It
 lets a call in if a round fits the beat with every call speaking at once,
 which a fifth of them do: the flow's worker is then 6 ms a call (the
 vocoder a turn at a time unless the turns are whole units, and what a turn
@@ -297,7 +297,7 @@ Runs 14 to 19.
     | 144 | **144** | 3 of 12960 (0.02%) | 150 / 640 |
     | 160 | 149 | 0 of 13410 | 149 / 650 |
 
-    By SGLang-Omni's gate cesium holds 144 calls to its 64. A question
+    By SGLang-Omni's gate trio holds 144 calls to its 64. A question
     is answered, to the first sound, in 1.35 s at the median.
 16. **What a turn's flow keeps was torch's** (`wave.py`). A quarter of a
     gigabyte a turn, taken when a turn began: a server of a hundred calls
@@ -342,11 +342,11 @@ Runs 14 to 19.
     the backbone's last token of it, which a quick flow may be ahead of
     (`scripts/minicpm_o_calls.py`, since). SGLang-Omni takes a camera too
     (`sglang.input_image.append`, up to four frames a unit, and slices of
-    them, which cesium does not cut); its baseline here was run by voice
+    them, which trio does not cut); its baseline here was run by voice
     alone and is frozen, so there is nothing to hold these against, and
     they say nothing of which keeps more calls with a camera.
 18. **A server** (`assembly.py`, `calls.py`, `models/minicpm_o/call.py`).
-    `cesium serve openbmb/MiniCPM-o-4_5` on the card, called once over its
+    `trio serve openbmb/MiniCPM-o-4_5` on the card, called once over its
     WebSocket by `examples/realtime.py`: half a minute of the microphone
     up at 16 kHz, 9.3 s of speech down at 24 kHz, no unit late
     (`scripts/hpc_minicpm_o_calls.sh`, `WHAT=...-serve`). One call: what a
@@ -368,7 +368,7 @@ Runs 14 to 19.
 
 ## What the first round found
 
-1. **No call was let in** (`python/cesium/pipeline.py`). The backbone's
+1. **No call was let in** (`python/trio_engine/pipeline.py`). The backbone's
    outputs had the default buffer, a million positions, and the door sets
    aside a buffer's worth of pages for the second output of a call the
    world feeds: every call was refused for memory. The branch's own test
@@ -399,7 +399,7 @@ each is met.
 
 ## What is not known yet
 
-- Where SGLang-Omni stops between 64 and 72, and where cesium would if
+- Where SGLang-Omni stops between 64 and 72, and where trio would if
   the door let more in: at 144 calls the device's thread is three quarters
   busy, the flow's 60%, and the card 72%.
 - Every level is one run, and the door's count moves with the run: 119,

@@ -61,9 +61,12 @@ export function call(model) {
     const o = document.createElement("option"); o.textContent = o.value = v; $("voice").append(o);
   }
   $("call").hidden = false;
+  // A model that is who its checkpoint is (Moshi) is told nothing: no role to write.
+  const told = model.instructions !== false;
+  $("role").hidden = $("role").labels[0].hidden = !told;
 
   const reading = (html, bad = false) => { $("callReading").innerHTML = html; $("callReading").classList.toggle("late", bad); };
-  const who = () => ({ voice: $("voice").value, instructions: $("role").value });
+  const who = () => ({ voice: $("voice").value, ...(told ? { instructions: $("role").value } : {}) });
 
   // What the server says, on either wire.  `heard` takes the model's voice when it comes as events.
   function said(m, heard) {

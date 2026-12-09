@@ -1,12 +1,12 @@
 [package]
-name = "cesium-core"
-version = "0.9.0"
+name = "trio-core"
+version = "0.10.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Data structures of the cesium inference engine: pages, streams, pipelines, scheduler"
+description = "Data structures of the trio inference engine: pages, streams, pipelines, scheduler"
 
 [lib]
-name = "cesium_core"
+name = "trio_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

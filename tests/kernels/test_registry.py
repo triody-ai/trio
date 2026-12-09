@@ -6,7 +6,7 @@ import sys
 import pytest
 import torch
 
-from cesium import kernels
+from trio_engine import kernels
 
 
 def test_a_reference_is_an_ops_last_and_nothing_registers_behind_it():
@@ -26,10 +26,10 @@ def test_the_gated_delta_rule_prefers_flas_kernels_where_they_are_installed(tmp_
     ops.mkdir(parents=True)
     (ops / "gated_delta_rule.py").write_text("def chunk_gated_delta_rule(*a, **kw): ...\n")
     asked = (
-        "import os, torch; from cesium import kernels\n"
+        "import os, torch; from trio_engine import kernels\n"
         "for op in ('gdn_chunk', 'gdn_recurrent'):\n"
         "    print(kernels.select(op, torch.device('cuda')).__name__, kernels.select(op, torch.device('cpu')).__name__)\n"
-        "os.environ['CESIUM_REFERENCE_KERNELS'] = '1'\n"
+        "os.environ['TRIO_REFERENCE_KERNELS'] = '1'\n"
         "print(kernels.select('gdn_chunk', torch.device('cuda')).__name__)\n"
     )
     said = subprocess.run(

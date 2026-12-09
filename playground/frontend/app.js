@@ -19,7 +19,7 @@ async function open() {
     return setTimeout(open, 2000);
   }
   $("none").hidden = true;
-  document.title = `cesium · ${model.id}`;
+  document.title = `trio · ${model.id}`;
   $("model").textContent = model.id;
   status("ready", "Ready");
   room((model.pipelines || []).includes("realtime") ? call(model) : ask(model));

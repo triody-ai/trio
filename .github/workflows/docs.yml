@@ -8,6 +8,7 @@ on:
     paths: ["docs/**", "mkdocs.yml", ".github/workflows/docs.yml"]
   pull_request:
     paths: ["docs/**", "mkdocs.yml", ".github/workflows/docs.yml"]
+  workflow_dispatch:
 
 concurrency:
   group: docs-${{ github.event.pull_request.number || github.ref }}
@@ -29,7 +30,7 @@ jobs:
           python-version: "3.12"
       - run: pip install "mkdocs-material>=9.5,<10"
       - run: mkdocs build --strict
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: target/site
 
@@ -45,4 +46,4 @@ jobs:
       url: ${{ steps.pages.outputs.page_url }}
     steps:
       - id: pages
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

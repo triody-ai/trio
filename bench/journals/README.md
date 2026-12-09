@@ -6,7 +6,7 @@ number of sessions, how many are on time at each grade of tolerance. `tests/benc
 the scheduler as it is now, on a CPU, in seconds, and fails if a session that was on time is late.
 
 ```bash
-cesium bench personaplex --levels 32,64,128 --keep bench/journals/personaplex-h100   # on the card
+trio bench personaplex --levels 32,64,128 --keep bench/journals/personaplex-h100   # on the card
 pytest tests/bench -k kept                                                           # anywhere, afterwards
 ```
 

@@ -111,5 +111,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:${{ needs.tag.outputs.version }}
-            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository_owner }}/trio:${{ needs.tag.outputs.version }}
+            ghcr.io/${{ github.repository_owner }}/trio:latest

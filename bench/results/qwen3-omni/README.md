@@ -1,15 +1,15 @@
-# Qwen3-Omni-30B-A3B-Instruct: cesium against vLLM-Omni on two H100s
+# Qwen3-Omni-30B-A3B-Instruct: trio against vLLM-Omni on two H100s
 
 Both engines on 2× H100 80GB HBM3 (Modal), the same split: the thinker on
 cuda:0, the talker and code2wav on cuda:1. vLLM-Omni 0.32.0 runs its
 default deploy, `qwen3_omni_moe.yaml` ("verified on 2x H100", CUDA graphs,
-async chunks of 4 then 25 frames). cesium runs
-`cesium serve … --pipeline qwen3-omni --device cuda:0,cuda:1`.
+async chunks of 4 then 25 frames). trio runs
+`trio serve … --pipeline qwen3-omni --device cuda:0,cuda:1`.
 `H100x2.json` holds every number below.
 
 Two clients, both against each server:
 
-- **ours** (`bench/pipelines.py cesium`): two real prompts (a two-sentence answer,
+- **ours** (`bench/pipelines.py trio`): two real prompts (a two-sentence answer,
   a short story), each sent N times at once (so 2N answers in flight; the tables' "streams" is N),
   greedy text, Ethan's voice.
   First audio, real-time factor (generation time / audio length) and
@@ -20,7 +20,7 @@ Two clients, both against each server:
 
 ## Ours (short real prompts)
 
-| streams | first audio cesium / vLLM-Omni | RTF cesium / vLLM-Omni | silence cesium / vLLM-Omni |
+| streams | first audio trio / vLLM-Omni | RTF trio / vLLM-Omni | silence trio / vLLM-Omni |
 |---|---|---|---|
 | 1 | **0.10** / 0.16 s | 0.12 / **0.11** | **0.00** / 0.04 s |
 | 4 | **0.13** / 1.00 s | **0.15** / 0.16 | **0.00** / 0.03 s |
@@ -36,19 +36,19 @@ Two clients, both against each server:
 | 8 | **369** / 795 ms | **199** / 1097 | **737** / 1246 | 0.182 / **0.177** | 32.9 / **40.5** |
 | 16 | **523** / 813 ms | **328** / 894 | **1230** / 1241 | 0.249 / **0.229** | 53.8 / **60.3** |
 
-cesium / vLLM-Omni in every cell.  Their workload's random answers differ in length run to run (this run
+trio / vLLM-Omni in every cell.  Their workload's random answers differ in length run to run (this run
 made 1247 seconds of audio at four streams, vLLM-Omni's 1505), so differences under about 20% at four
 streams and up are noise, and audio per wall second follows how long the answers happened to be.
 
 ## What it says
 
-Every first-audio figure goes to cesium, on both clients and at every level: one scheduler over the three
+Every first-audio figure goes to trio, on both clients and at every level: one scheduler over the three
 models, deadlines from each answer's playback clock, and stages joined by streams (the talker prefills as
 the thinker's vectors arrive, code2wav's first chunk is one frame).  With real prompts first audio grows
 from 0.10 s to 0.36 s between two and thirty-two answers at once, against 0.16 s to 1.49 s, and a listener hears
 almost no gap, where vLLM-Omni leaves 0.54 s at thirty-two.  With 2500-token prompts (N streams) the mean is 1.6x to
 3.9x lower, the median 1.5x to 4.3x, the p99 10.9x at one stream and level at sixteen.  Generation keeps
-up: cesium's RTF is the lower from eight answers up on real prompts and at one and four streams on long
+up: trio's RTF is the lower from eight answers up on real prompts and at one and four streams on long
 ones, within 3% at eight and 9% at sixteen.
 
 How it got there, largest first: the thinker built the talker's prompt a vector per token in Python

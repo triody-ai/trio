@@ -14,7 +14,7 @@ import modal
 image = modal.Image.debian_slim(python_version="3.12").pip_install(
     "torch==2.8.0", "safetensors", "huggingface_hub", "numpy", extra_index_url="https://download.pytorch.org/whl/cpu"
 )
-app = modal.App("cesium-convert-dit", image=image)
+app = modal.App("trio-convert-dit", image=image)
 hf_cache = modal.Volume.from_name("cesium-hf-cache", create_if_missing=True)
 
 REPO = "facebook/DiT-XL-2-256"

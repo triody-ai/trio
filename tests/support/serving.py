@@ -18,7 +18,7 @@ def make_tokenizer(path):
 @contextmanager
 def session_log():
     """The lines sessions leave as they are let go of, while this is open: each as the JSON it is."""
-    lines, log, handler = [], logging.getLogger("cesium.sessions"), logging.Handler()
+    lines, log, handler = [], logging.getLogger("trio.sessions"), logging.Handler()
     handler.emit = lambda record: lines.append(json.loads(record.getMessage()))
     level = log.level
     log.addHandler(handler)

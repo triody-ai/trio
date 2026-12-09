@@ -7,7 +7,7 @@ a turn's first unit is spoken whatever its length; its last flushes what is left
 reference voice's own codes, which are speech, cut into units as a turn is: a short one, whole ones, a short
 last one.
 
-What is written down, for cesium's own to be held to:
+What is written down, for trio's own to be held to:
 
   voice    the reference as the flow reads it: its codes, its speaker's embedding, its mel
   noise    the flow's noise, which is drawn once when the model is made

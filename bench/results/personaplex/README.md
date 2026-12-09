@@ -1,6 +1,6 @@
 # PersonaPlex-7B, full duplex, on one H100
 
-How many calls one card holds with no frame late, and what cesium says
+How many calls one card holds with no frame late, and what trio says
 against NVIDIA's own loop on the same audio. Everything here ran on
 Modal (`scripts/modal_personaplex.py`), one H100 80 GB, bf16 weights,
 the reference's test clip (`assets/test/input_assistant.wav`, the first
@@ -9,12 +9,12 @@ the reference's test clip (`assets/test/input_assistant.wav`, the first
 ## Against the reference
 
 `moshi.offline`, greedy, over the clip: 150 frames, 89 of system prompt
-before them. cesium, greedy, over the same frames (`check.json`,
+before them. trio, greedy, over the same frames (`check.json`,
 `reference.json`):
 
 | | frames | text agrees from the start | equal in all | audio frames |
 |---|---|---|---|---|
-| cesium against NVIDIA's loop | 150 | 106 | 114 | 150 |
+| trio against NVIDIA's loop | 150 | 106 | 114 | 150 |
 
 The first 106 frames agree token for token: the model listens (PAD)
 while the user speaks and opens with the same word. From there the two
@@ -86,7 +86,7 @@ and its microphone and speaker a clock on the same timeline, so frames
 arrive all over the 80 ms and the scheduler holds each batch until the
 earliest deadline leaves no more than the batch is predicted to take,
 plus 8 ms; the calls that arrive meanwhile ride along (`Scheduler::wake`,
-plan/DUPLEX.md).
+the duplex design notes).
 
 `bench-aligned-7-spread.json`, 64 calls, phases a 1/64 of a frame apart:
 
@@ -132,14 +132,12 @@ The tail of every row is the stall at frame 0; the medians stand.
   a draft stack on its main, not merged) keeps 80 calls of 30 s on one H100
   with at most 2 stalled, and at 128 is about 2 s late; on its main at the
   time, 16 calls had one stall. Neither publishes a latency to hold
-  cesium's p99 against. The two side by side, under random arrivals on
+  trio's p99 against. The two side by side, under random arrivals on
   one H200, are in [goodcall](../goodcall/README.md).
 - SGLang-Omni: one session a Mimi encoder, one by default.
 - NVIDIA's own full-duplex server (VoiceChat-11B): 4 sessions on an H100
   PCIe (arXiv 2609.21967).
 
-See [plan/FIRST-DEMO.md](../../../plan/FIRST-DEMO.md) for the sources and
-[plan/DUPLEX.md](../../../plan/DUPLEX.md) for what the architecture buys.
 
 ## What is not in these numbers
 
@@ -147,7 +145,7 @@ See [plan/FIRST-DEMO.md](../../../plan/FIRST-DEMO.md) for the sources and
   frame a call); from 2048 frames (2.7 minutes) on it stops, the pages
   before the window going back (`Manifest.context`, after these runs).
   The reference also re-encodes the system prompt in front of its
-  window; cesium does not yet. 128 calls of 30 s fit in the arena with
+  window; trio does not yet. 128 calls of 30 s fit in the arena with
   8 GiB to spare.
 - Admission: a call is admitted while there is memory; no prediction of
   whether everyone stays on time (the seventh step).

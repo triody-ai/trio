@@ -1,119 +1,163 @@
 # Changelog
 
-## Unreleased
+## 0.10.0: cesium is now trio
 
-taco hands jobs to the local Codex CLI by default with `gpt-6.2-sol`.
-The notch shows progress and results from Codex, and finished sessions
-can be resumed in a terminal. Settings saves Codex or Claude Code for new
-sessions. A valid `TACO_CODING_BACKEND` value overrides the saved choice.
-Existing sessions keep their backend, including Claude Code sessions
-with plugin updates and approval replies.
+Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):
+MiniCPM-o's call, with a model that hands a task off by `<|delegate|>`.
+The span is not spoken. The line asks the client to call `delegate`, the
+same function call as Realtime-Venus, and a result told back is read into
+the open session as soon as the model may be told one. The checkpoint has
+no `<backend>`: a result is the tool turn it was trained on
+(`<|im_start|>tool`, the JSON of the result, `<|im_end|>`). `trio serve
+--delegate URL` does the tasks itself, by one chat completion to an
+OpenAI-compatible backend, and tells each call the reply as a client
+would. FD-Bench and the official Time Speak scheduler are not part of
+this.
 
-The island (`island/`): taco, an app for the Mac's notch, and a program
-of its own beside the engine. While it is on it hears you, with no name
-to call: what it cannot do itself it offers to Codex on a card under
-the notch: the agent, the project and the session it goes to, and what
-is to be done. Tab sends it and Esc drops it, from any app; saying more
-edits it where it stands, what is added written in and what is taken out
-struck through, and while it goes the card shows how far it has got. It goes to a new
-background session, with the words you said. The notch shows the
-sessions taco began, a dot and a row each, and under a session at work
-the tool it is using now; while one works the notch widens around it, its
-name on one side and the tool, what it is used on and how far it has got
-on the other; taco knows the same and says it when asked. With Claude Code selected, the
-notch answers a session's question where it is, and goes to a session
-when its row is clicked. When
-one stops the notch lights up, and Tab has taco say what came of it, in
-the voice and on the line of the conversation; at the row's end two keys
-say so, `tab` Hear it and `hold` See it, the second filling while Tab is held. A session clicked opens in
-a window of taco's, to be read as it goes: what was asked, what the session said in its Markdown (tables, lists, quotes, code), the tools it
-used between, the commands run in it. What a Claude Code session asks is answered
-there with all of it to read: the whole command, the edit, the plan, the
-questions with their answers to choose; yes, yes and don't ask again, or
-no and what to do instead. A slash lists the Claude Code session’s commands.
-Terminal (⌘T, or a right-click on a session) opens the session in the selected CLI. The notch widens the moment the Mac
-hears a voice (a voice, as the Mac tells it from keys being struck) and
-comes down with taco's answer. Under a mouse the notch lists the newest
-three sessions (as many as Settings says) and any that asks; the rest are
-folded into a line. What
-is next is typed or said into the session's window, and goes to the
-session. A job not yet heard stays done until it is, and taco, told
-what came of it the moment it stopped, knows when asked. Tab held shows
-it as well. With Claude Code selected, it makes a short animation of what came of each job
-as it stops, and the job is done on the notch once it is made; the notch
-swells under a held Tab, the card is made ready, unseen, while the key is
-down, and it pours out of the notch as a
-window comes out of the Dock, with the session beside it to go on with.
-After three minutes with nothing said to it (Settings: up to half an hour,
-or never), and no job it handed over still to be told, taco hangs up and
-sleeps, its ring grey and breathing, and wakes to "taco taco", heard on
-the Mac alone by Apple's on-device recognition; what came of a job can be
-said only on the line that took it, so that line is kept for it. The
-notch opens from its centre under a mouse. Turned on, taco asks for what
-it lacks (the microphone, Speech Recognition) rather than
-only saying so, and three bars by its switch say how quickly MOSS-Live
-answers; an account out of credit is said, with the way to top it up,
-rather than dialled again every three seconds.
-A Claude Code session that asks leave is answered out loud, with a yes or a no.
-A job that is done is sent to someone as a picture from its window (Share):
-what was said out loud, what the session did, and what came of it.
-taco is seal red, as Triody's mark is, or pine green.
-`island/scripts/dmg.sh` makes a disk image of it for both kinds of Mac. The first time it is opened a
-window asks for what it needs, a page each: the microphone, a key for
-MOSS-Live (which it speaks through for now; the key is asked of MOSS-Live
-and then kept in a file of taco's only you can read), and a local coding CLI. The Claude Code setup page can also install taco’s plugin. The line to the model is
-closed while taco is off (the ring in the notch, Triody's mark set
-turning, is the switch), while the Mac sleeps, and while the screen is
-locked. The first run ends on a job of your own:
-its last page suggests one, and follows it from what you say to what
-taco says came of it. After the first run the window has a page for each
-thing taco does (its voice, its jobs and where they go, writing ahead)
-and one for how it looks and behaves.
+cesium is now trio. The package is `trio-engine` (`import trio_engine`),
+the command is `trio`, the core crate is `trio-core`, the image is
+`ghcr.io/triody-ai/trio`, the environment variables begin `TRIO_`, the
+metrics `trio:`, the logger is `trio`, and the realtime event a second of
+the microphone is answered by is `trio.unit.done`. Nothing answers to the
+old names: a client that waits for `cesium.unit.done`, or a deployment that
+sets `CESIUM_API_KEY`, is to be changed with the server. Runs kept before
+the rename are read as they are (`trio_engine.bench.goodcall` reads the
+`cesium` wire as `trio`, and `cesium-moshi` as `trio-moshi`). The entries of
+0.9.0 and before keep the names they were written in.
 
-taco writes ahead of you, a research preview with a page of its own in
-the window, off until turned on there: in any app, where you write at length, what you would type next
-appears in grey after the caret, in the app's own type and inside the
-field, for Tab to take, Esc to drop, or typing
-to eat. It reads what apps say they show, as a screen reader does, never
-a picture: the conversation around the field, and the last half hour of
-your attention across apps (what you stayed on, copied and sent). It
-writes in your words, from what you sent before and, for Claude, from
-what you said in the Claude Code sessions already on the Mac. On, it always
-offers: an empty field a whole message, a begun one the rest of the
-sentence; off, never. Its switch is at the foot of the notch too. While it works the notch
-widens and its ring beats beside PREDICTING. DeepSeek's `deepseek-flash`
-writes it, with its key kept beside MOSS-Live's. Each key can be tried,
-changed and removed in the window, and each paid service says what it
-costs: how long DeepSeek's balance lasts at your pace, and what MOSS-Live's
-minutes on the line come to today and in a month.
-Realtime-Venus is served (`cesium serve
+Docs and links name the repository `triody-ai/trio`
+(https://github.com/triody-ai/trio,
+https://triody-ai.github.io/trio/).
+
+Self-Forcing is served (`trio serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
+distilled to make a video three latent frames at a time, played as it is
+made and steered as it plays (`POST /v1/videos/{id}/prompt`). A block is a
+step of an autoregressive node and a page of keys and values, the video's
+frames a stream on a clock, so the blocks of every video due together are
+one batch, the one due soonest goes first, and a video the card could not
+keep on time is refused at the door. The scheduler gained what it needed
+and no more: a node conditioned on the newest element of its input
+(`Manifest.reads_newest`), rolled back only as far as its window still
+holds, and a beat from a dated stream a node writes. `trio bench
+self-forcing` counts a video's frames as its viewer gets them (the
+`video` workload): on an H200 one video plays on time, its first frames
+0.40 s after it is asked for, and a second is refused. A block after the
+first is made as late as it can be (a step the world may still steer
+waits until it has to start), so a prompt plays within about a second
+and a half of being given, however long the video has played.
+
+`trio serve kyutai/moshiko-pytorch-bf16` (or `moshika`) serves kyutai's
+Moshi as a call on `/v1/realtime`, on the model code that serves
+PersonaPlex: what differs between the two checkpoints is read from the
+checkpoint. A Moshi call says nothing of who it is; one that does is
+refused, and a line says which a model takes (`instructions`). On an
+H200 under random arrivals a call's p99 is 35 ms alone and 56 ms at 64
+calls; kyutai's own server answers one call in 20 ms and takes no other.
+
+Mimi's encoder, as a server runs it on a GPU, heard a call as kyutai's
+Mimi does only until another stepper was bound after it: from a call's
+second frame on, PersonaPlex and Moshi were given codes that half the
+time differed from what was said. Mimi's graphs read freed memory where
+the package set a state anew; its state is now always written in place.
+Where nothing had taken that memory, the graph faulted instead: a
+server of 256 sessions with its door's time test off faulted at its
+177th call, the first batch past 176.
+
+A step whose fault leaves the GPU able to run nothing more stops the
+engine, and the server ends with a status that is not 0, to be
+restarted. It went on before, every step failing and every call let in
+failing with them.
+
+trio serves Hibiki-Zero, kyutai's simultaneous translator from French,
+Spanish, Portuguese and German into English (`kyutai/hibiki-zero-3b-pytorch-bf16`),
+as calls on `/v1/realtime`: every call's frame of a beat is one batch
+through Mimi, the model and Mimi again. On one H200 it carries 101 calls
+under random arrivals with 99 % of them answered within 103 ms, where
+kyutai's own server serves one call at a time. `docs/cookbook/hibiki-zero.md`
+says how.
+
+A PersonaPlex or Moshi call that outlasts its window (3000 frames, four
+minutes, or `--context`) attended to up to a page less one of frames
+kyutai's ring had let go, and from there said other things than kyutai's
+loop. It now attends to its window to the frame: attention takes a
+window, and masks the positions of a call's oldest page that have left it.
+
+Realtime-Venus is served (`trio serve
 inclusionAI/Realtime-Venus/Realtime-Venus-Omni`): MiniCPM-o's call, with
 a model that hands off what takes long. The line asks the client to call
 a `delegate` function as OpenAI's Realtime API asks for a tool call, and
-the client's `conversation.item.create` with the result is read with the
-next second of the microphone. A model in a folder of a Hugging Face
+the client's `conversation.item.create` with the result is read as soon
+as the model may be told one, as the vendor's demo reads it: a unit of
+its own between two seconds, the model listening and having answered all
+it heard. A window may read a stream beside its own, whose elements wait
+for no stride. `trio serve --delegate CONFIG` does the tasks itself,
+by the vendor's harness (Realtime-Venus-Harness) and its configuration,
+and tells each call their results as a client would. A model in a folder of a Hugging Face
 repository is served by `owner/name/folder`, and a repository of
 several models says how to serve each. A MiniCPM-o checkpoint downloaded
 from the Hub now has its flow and vocoder's files. A task the model ends
 with the end of its turn, as the checkpoint as often does, is handed off
 as one ended by `</delegate>`, as the vendor's harness takes it; before,
 it was dropped, and so were most of what Realtime-Venus-Omni asked.
-MiniCPM-o says when a stretch of its speech is all sent
-(`response.output_audio.done`), where a client's playing of it ends; and
+A unit the speech decoder said no code of, with no turn being spoken
+(Realtime-Venus handing a task off just after a turn), is handed over as
+no sound: before, nothing was, and its `trio.unit.done` waited for the
+next turn's sound, seconds later. MiniCPM-o says when a stretch of its
+speech is all sent (`response.output_audio.done`), where a client's
+playing of it ends; and
 an error that answers an event with an `event_id` carries it back, as
 OpenAI's Realtime API does.
 
-taco speaks through MOSS-Live, OpenAI's Realtime API or a cesium server,
-one Voice setting, MOSS-Live unless another is chosen; what is kept for
-each stays kept. Whichever it is, the task the model hands off is the
-card, and what came of it is told back to the call and said in the same
-voice. On cesium the line is Realtime-Venus, and what you say is made into
-words on the Mac. The line to OpenAI is written to its published API and
-not yet tried against OpenAI's server.
+`trio serve --remember SECONDS` keeps that much of each Realtime-Venus
+call on the host, as the checkpoint's `memory_adapter` keeps it, and a
+call may be asked of it in words (`conversation.item.create`, a user's
+`input_text`): the question recalls the seconds the vendor's memory
+recalls and is answered on a branch of the call, a session the door
+counts, while what the call says is held back. A second is kept as what
+the backbone read of it and said, a twentieth of the vendor's KV, and
+what is recalled is computed again when asked. Off unless said.
+
+A call to MiniCPM-o or Realtime-Venus is put in step with every other:
+the server puts frames of silence before its first, so that each second
+it hears ends on the beat every call's does, and the calls' seconds are
+read as one batch. Calls that picked up apart were each read alone, a
+batch a call, at as many times a second as there were calls.
+
+A Realtime-Venus call past the seconds it keeps no longer moves its
+keys and values when a second is forgotten: they stay where they were
+computed, the second forgotten is hidden from the call's queries, and the
+pages wholly of it go back. Moving them took 19 ms a call a second on an
+H200, the call's whole window each time. What the call attends to is the
+vendor's (token for token in float32), and nearer exact in bfloat16,
+since nothing is turned again.
+
+The door books a beat of a node that reads an element whole and says a
+piece of it (MiniCPM-o's backbone, its speech decoder) as the batches it
+runs: one of every call's step that reads an element, then a batch of each
+position after it, of the calls still saying their piece there in all but
+the knobs' share of beats, as the stepper was seen to say pieces. It booked
+a beat as one batch of a position a call, and let in calls whose seconds
+took longer than a second.
+
+A prompt read in one batch with the positions of calls that are talking
+(MiniCPM-o's backbone) takes the time their steps leave it, and the rest
+of it goes in later batches: a question asked of a Realtime-Venus call,
+read on the seconds it recalls, made every call's second late with it.
 
 `scripts/realtime_delegate.py` drives a call that hands a task off as a
 client does: a line said, the task taken, the result told, and what the
 model says of it heard and timed.
+
+A node that reads a stream may keep a window of the elements it reads
+(`Manifest.sliding_elements`): past it the oldest stretch of its context
+is forgotten where it is, its stepper told what to hide (`step.forgot`),
+and the pages wholly of it go back, so it holds no more than it keeps.
+The door books it at its window, each element at its longest.
+A MiniCPM-o or Realtime-Venus call keeps its last 120 seconds so, as the
+vendor's loop keeps them; a call holds no more however long it runs, and
+the door books 2.3 GB of it. `trio serve --context N` keeps N positions as
+before.
+
 
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
@@ -123,23 +167,30 @@ later. Under random arrivals on an H200 a call's p99 is now 36 ms alone
 and 62 ms at 64 calls.
 
 Every knob the scheduler decides a model's batches and calls by is that
-model's, read from its recipe for the card (`cesium/cookbook/<model>/<card>.toml`),
-and `cesium serve` prints which recipe it serves by. A model with no
+model's, read from its recipe for the card (`trio_engine/cookbook/<model>/<card>.toml`),
+and `trio serve` prints which recipe it serves by. A model with no
 recipe for its card is served by where a tune starts from, and says so.
 
-`cesium serve --context N` keeps N positions of a call in place of the
+`trio serve --context N` keeps N positions of a call in place of the
 model's own, and `--flow-steps` sets MiniCPM-o's Euler steps a chunk, so
-two servers compared keep the same window. MiniCPM-o says when each
-second of the microphone is answered (`cesium.unit.done`), as SGLang-Omni
-says `sglang.unit.done`. A server prints every thread's stack to its log
-on `SIGUSR1`.
+two servers compared keep the same window. MiniCPM-o says when each second
+of the microphone is answered (`trio.unit.done`), as SGLang-Omni says
+`sglang.unit.done`; after `response.cancel` it still answers every second
+once, in order, and at the end of a call its last ones. A client is told where a node heard the stretch it was in
+was cut (`Cut`), and what the node made for that stretch in a step already
+under way is dropped. A server prints every thread's stack to its log on
+`SIGUSR1`.
 
-`python -m cesium.bench.caller` drives any of the realtime servers (cesium,
+`python -m trio_engine.bench.caller` drives any of the realtime servers (trio,
 vLLM-Omni, SGLang-Omni) with calls that come and go at random, 20 ms of
-microphone a packet, and `python -m cesium.bench.goodcall` reads its runs:
+microphone a packet, and `python -m trio_engine.bench.goodcall` reads its runs:
 how many Erlangs a card carries with 99 % of calls good within a latency
 budget, and each call's latency against the calls on the line
 (`bench/results/goodcall`).
+A call asked a task (a function call) is given its result back `--task`
+seconds later, and `goodcall` reads how long the result took to go in and
+then to be heard. With `--camera IMAGE` every call's camera shows that
+picture once a second.
 
 A call is answered a frame for every frame it sent. The silence the
 server makes a call's first frame up with, and a late one, moved its
@@ -167,7 +218,7 @@ the steps it left would be a batch of their own on every beat after, and
 from 192 calls of PersonaPlex up the server fell behind and stayed behind.
 
 How the scheduler sends batches is a value, and a server started with
-`CESIUM_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
+`TRIO_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
 and still does), `greedy` (a batch goes as soon as it can), `window` (a
 fixed time after a stepper first had a step) or `fifo` (every stepper a
 queue by arrival), with the guard a held batch leaves itself and a factor
@@ -182,13 +233,13 @@ beside it: a call holds no more than its window. The door had owed each
 call its window and its prompt again, a sixth more for MiniCPM-o at a
 context of 3200, and let 123 calls onto an H200 that holds 144.
 
-MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
+MiniCPM-o 4.5 is served as a call: `trio serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
 second at a time, with the frame the camera sent in it
 (`input_image_buffer.append`, or a video track over WebRTC); the backbone
 reads a second and says a unit; a turn of speech is a stretch of the
 streams behind it, and the client is told a stretch is whole. `pip
-install 'cesium-engine[minicpm-o]'` brings what a voice is read with.
+install 'trio-engine[minicpm-o]'` brings what a voice is read with.
 
 A caller who has heard enough closes what the model is saying.
 `response.cancel`, of a model that takes turns, closes the stream of its
@@ -228,8 +279,8 @@ now returns a `Served` and knows no server, and `Server` lists no
 modality. For code that drove a `Server` itself: `server.tok`,
 `server.lm`, `server.duplex` and the like are `server.served.tok` and so
 on, `server.playback()` is `server.served.playback()`, `Row.serving` is
-gone (`cesium serve` imports the module a row names), and
-`cesium.server.serving` is `cesium.api.serving`. Nothing a client of the
+gone (`trio serve` imports the module a row names), and
+`trio_engine.server.serving` is `trio_engine.api.serving`. Nothing a client of the
 HTTP API sees has changed.
 
 A manifest reaches the scheduler as it is. `PyScheduler.register` took a
@@ -253,10 +304,10 @@ China missed 676 of its 950 beats). Over UDP a lost packet is silence in
 its place and nothing waits for it; aiortc's own audio jitter buffer,
 which held everything for 320 ms after a lost packet, is replaced by one
 that holds nothing. A server that cannot take UDP (a pod behind a TCP
-proxy) is reached through a TURN relay, `cesium serve --ice-server`. The
+proxy) is reached through a TURN relay, `trio serve --ice-server`. The
 playground calls this way, says under the button which wire a call is
 on and what the browser measures of it, and falls back to the WebSocket
-where it finds no way over UDP. `pip install 'cesium-engine[duplex]'`
+where it finds no way over UDP. `pip install 'trio-engine[duplex]'`
 brings aiortc.
 
 A request may name a `seed` (`/v1/chat/completions`, `/v1/completions`). What
@@ -270,7 +321,7 @@ same speech. Without one, as before.
 the codec does not make a position of every position it reads (seven tokens
 a frame): it now reads again from the frame the cut fell in.
 
-A run can be kept for the schedulers after it to be held to. `cesium bench
+A run can be kept for the schedulers after it to be held to. `trio bench
 ... --keep PATH` writes the engine's journal and, beside it, what its
 replay gives at each number of sessions; a run kept in `bench/journals/`
 is replayed by the tests through the scheduler as it is, on a CPU, in
@@ -278,7 +329,7 @@ seconds, and a session that was on time and is late fails them. A change
 to how the scheduler packs or dates a step is checked where there is no
 card.
 
-`cesium bench` says what a batch of each stepper costs (a batch, a row, a
+`trio bench` says what a batch of each stepper costs (a batch, a row, a
 token), which is what to read before and after a change to one model; and
 it installs with what it imports (httpx), as the MiniCPM-o extra does
 (transformers).
@@ -298,16 +349,16 @@ Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
 `flash-linear-attention` is installed. They were registered behind the
 torch references and never selected.
 
-Every model that needs a library cesium does not install has an extra
-that brings it: `cesium-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
-(transformers) and `cesium-engine[dit]` for DiT (diffusers) are new, and a
+Every model that needs a library trio does not install has an extra
+that brings it: `trio-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
+(transformers) and `trio-engine[dit]` for DiT (diffusers) are new, and a
 server asked for one of them without it says so in a line before it loads
 anything, where it stopped with `ModuleNotFoundError`. The Docker image
 has every extra: it serves MiniCPM-o and takes a call over WebRTC, which
 it did not.
 
-For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
-since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
+For anyone upgrading: `Engine.submit` and `trio.plan`, which have warned
+since 0.9.0, are gone. They are `Engine.open` and `trio_engine.pipeline`.
 
 ## 0.9.0: on time, or refused
 

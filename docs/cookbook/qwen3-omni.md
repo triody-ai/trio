@@ -2,7 +2,7 @@
 
 Qwen3-Omni-30B-A3B is a thinker, a talker and a vocoder: the thinker (a
 mixture of experts) writes the answer, the talker turns it into speech
-codes as it is written, and code2wav turns the codes into sound. cesium
+codes as it is written, and code2wav turns the codes into sound. trio
 runs the three as one graph under one scheduler. Every sample of the
 answer has a deadline, the moment a listener will play it, and the
 deadline is inherited up the graph.
@@ -14,29 +14,29 @@ for this model yet.
 
 - **Two GPUs, or one large one.** The measured deploy is two H100 80 GB:
   the thinker on the first, the talker and code2wav on the second
-  ([bench/results/qwen3-omni](https://github.com/justkyriecai/cesium/tree/main/bench/results/qwen3-omni)).
+  ([bench/results/qwen3-omni](https://github.com/justkyriecai/trio/tree/main/bench/results/qwen3-omni)).
   It also runs on one card; the one-card run that is kept was on an H200.
   Smaller cards were not measured.
 - **The `omni` extra.** code2wav is built from `transformers`' class and
   the tokenizer is read through it:
 
     ```bash
-    pip install 'cesium-engine[omni]'
+    pip install 'trio-engine[omni]'
     ```
 
 ## Serve it
 
 ```bash
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct
+trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct
 ```
 
-On a machine with two GPUs or more, cesium takes the first two: the
+On a machine with two GPUs or more, trio takes the first two: the
 thinker on `cuda:0`, the talker and code2wav on `cuda:1`. On a machine
 with one, everything is on it. To say it yourself:
 
 ```bash
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0,cuda:1
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0 --gpu-memory-utilization 0.92
+trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0,cuda:1
+trio serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0 --gpu-memory-utilization 0.92
 ```
 
 `--gpu-memory-utilization` takes a value a device, `0.9,0.6` by default:
@@ -121,16 +121,16 @@ flight):
 | 16 | 0.36 s | 0.27 | 0.03 s |
 
 With the ruler's `spoken-chat` workload (audio from 2 s after the
-question, and never dry), cesium held 64 sessions on time in three runs of
+question, and never dry), trio held 64 sessions on time in three runs of
 three; three runs at 96 sessions kept 96, 48 and 62
-([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+([bench/results/ruler](https://github.com/justkyriecai/trio/tree/main/bench/results/ruler)).
 These are single runs; differences under about 10% are noise.
 
 To measure your own machine:
 
 ```bash
-cesium bench qwen3-omni --url http://localhost:8000   # against a server already running
-cesium bench qwen3-omni                               # or one of its own: stop yours first
+trio bench qwen3-omni --url http://localhost:8000   # against a server already running
+trio bench qwen3-omni                               # or one of its own: stop yours first
 ```
 
 ## Limits

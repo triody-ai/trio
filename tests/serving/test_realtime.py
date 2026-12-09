@@ -1,4 +1,4 @@
-"""Calls over /v1/realtime, on a server as `cesium serve` makes one: a tiny random PersonaPlex, and in place of
+"""Calls over /v1/realtime, on a server as `trio serve` makes one: a tiny random PersonaPlex, and in place of
 Mimi's two ends, which need its weights, a codec that does no math (a frame of microphone is eight codes, eight
 codes are a frame of silence).  What is under test is the server: who is let in, what a call is told."""
 
@@ -10,13 +10,13 @@ from starlette.websockets import WebSocketDisconnect
 
 pytest.importorskip("moshi")
 
-from cesium.calls import Duplex
-from cesium.front import REFUSALS
-from cesium.models import moshi as pp
-from cesium.pipeline import Pipeline
-from cesium.server import ENDS
 from support.calls import FRAME, emptied, server_of
 from support.serving import session_log
+from trio_engine.calls import Duplex
+from trio_engine.front import REFUSALS
+from trio_engine.models import moshi as pp
+from trio_engine.pipeline import Pipeline
+from trio_engine.server import ENDS
 
 MB = 1 << 20
 PERIOD = pp.FRAME / pp.SAMPLE_RATE
@@ -117,6 +117,7 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
                 "model": server.model,
                 "voices": ["TEST"],
                 "capabilities": server.served.duplex.capabilities,
+                "instructions": True,
                 "input_audio": {"rate": server.served.sample_rate, "frame": server.served.frame},
                 "output_audio": {"rate": server.served.sample_rate},
                 "video": None,
@@ -244,7 +245,7 @@ def test_a_line_is_picked_up_when_its_prompt_is_read(calls, monkeypatch):
     """A caller is told the line is up (`session.updated`) once the model has read the call's prompt, and not
     before: what it says from then is answered from the first frame.  A server that does not find the time
     within what a line may ring refuses the call after all, as it refuses at the door."""
-    import cesium.server as serving
+    import trio_engine.server as serving
 
     client, server = calls
     with client.websocket_connect("/v1/realtime") as ws:
@@ -313,3 +314,30 @@ def test_a_call_lasts_as_long_as_a_call_may(impatient):
             assert hung_up_on(ws) == 1000
         assert emptied(server)
     assert [line["ended"] for line in lines] == ["finished"]
+
+
+def test_moshi_answers_a_call_as_its_checkpoint_is(tmp_path, monkeypatch):
+    """kyutai's Moshi, served as `trio serve kyutai/moshiko-pytorch-bf16` serves it: the line says the model takes
+    no role and has one voice, the checkpoint's; a call that says who it is is refused out loud and the line stays
+    up, and one that says nothing is picked up at once (there is no prompt to read) and answered frame for frame."""
+    from support.calls import Heard, Said
+    from support.moshi import CARD, checkpoint, tiny_lm
+
+    monkeypatch.setattr(pp, "SILENCE", tuple(c % CARD for c in pp.SILENCE))
+    monkeypatch.setattr(pp, "MimiEncoder", Heard)
+    monkeypatch.setattr(pp, "MimiDecoder", Said)
+    path = tmp_path / "moshiko"
+    checkpoint(tiny_lm(dep_q=8), path, model_type=None)
+    with server_of(str(path), pipeline="moshi") as (client, server):
+        model = client.get("/v1/models").json()["data"][0]
+        assert (model["voices"], model["instructions"]) == (["moshiko"], False)
+        with client.websocket_connect("/v1/realtime") as ws:
+            refused = call(ws, {"instructions": "You are a pirate."})
+            assert refused["type"] == "error" and "takes no instructions" in refused["error"]["message"]
+            ws.send_json({"type": "session.update", "session": {}})
+            assert ws.receive_json()["session"]["voice"] == "moshiko"
+            heard = talk(ws, frames=4)
+            assert sum(e["type"] == "response.output_audio.delta" for e in heard) >= 3
+            ws.send_json({"type": "input_audio_buffer.commit"})
+            until(ws, "response.done")
+        assert emptied(server)

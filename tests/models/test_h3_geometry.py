@@ -3,8 +3,8 @@
 import pytest
 import torch
 
-from cesium.models import h3
 from support.h3 import canvas, fl2va
+from trio_engine.models import h3
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")

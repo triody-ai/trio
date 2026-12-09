@@ -1,5 +1,5 @@
 name: Feature request
-description: A model, an endpoint or a behaviour cesium should have
+description: A model, an endpoint or a behaviour trio should have
 labels: [enhancement]
 body:
   - type: textarea

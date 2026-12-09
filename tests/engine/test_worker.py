@@ -6,12 +6,12 @@ import os
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models.llama import Llama
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
 from support.llama import make
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.models.llama import Llama
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 

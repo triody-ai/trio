@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cesium.bench import arrivals, goodcall
+from trio_engine.bench import arrivals, goodcall
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,9 +59,9 @@ def test_a_unit_is_timed_from_its_last_sample_in_the_calls_own_audio():
 
 
 def test_the_caller_waits_for_the_units_the_reader_will_ask_for():
-    """cesium put 100 ms of silence first: its units end 100 ms sooner in the call's audio, and a call of
+    """trio put 100 ms of silence first: its units end 100 ms sooner in the call's audio, and a call of
     43.92 s is owed 44 of them, not 43.  A caller that hung up at 43 cut the last one off."""
-    from cesium.bench.caller import units_owed
+    from trio_engine.bench.caller import units_owed
 
     sends = [[0.02 * (k + 1)] * 3 for k in range(2196)]
     for ms in (0.0, -100.0, -40.0, 80.0):
@@ -114,18 +114,47 @@ def test_a_paced_call_is_timed_against_the_packet_the_server_says_it_answered():
 
 
 def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is_out():
-    from cesium.models.minicpm_o.call import Duplex
-    from cesium.models.minicpm_o.layout import Tokens
+    from trio_engine.models.minicpm_o.call import Duplex
+    from trio_engine.models.minicpm_o.layout import Tokens
 
     t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
                chunk_tts_eos=9, turn_eos=10)  # fmt: skip
     duplex = object.__new__(Duplex)
     duplex.omni = types.SimpleNamespace(tokens=t)
     read = duplex.units()
-    assert read("text", [5, 1]) == [0]  # listened: answered with its `<unit>`
-    assert read("text", [6, 42, 43, 8, 1, 5, 1]) == [2]  # unit 1 spoken, waits for its sound; unit 2 listened
-    assert read("audio", b"") == [1]
-    assert read("audio", b"") == []
+    assert read.text([5, 1]) == [0]  # listened: answered with its `<unit>`
+    assert read.text([6, 42, 43, 8, 1, 5, 1]) == [2]  # unit 1 spoken, waits for its sound; unit 2 listened
+    assert read.audio() == [1]
+    assert read.audio() == []
+
+
+def test_a_unit_cut_short_is_answered_where_the_backbone_heard_the_cut():
+    """The caller wants no more of what the model is saying.  Unit 1 was given the speech decoder by a step
+    that was out when the cut came, and its sound is dropped with the turn: it is answered where the backbone
+    heard the cut.  The next unit is the one the backbone stops with, and gives the decoder nothing.  Cut in the
+    middle of a unit, the backbone says the rest of it to no one: answered with its `<unit>`."""
+    from trio_engine.models.minicpm_o.call import Duplex
+    from trio_engine.models.minicpm_o.layout import Tokens
+
+    t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
+               chunk_tts_eos=9, turn_eos=10)  # fmt: skip
+    duplex = object.__new__(Duplex)
+    duplex.omni = types.SimpleNamespace(tokens=t)
+    read = duplex.units()
+    assert read.text([6, 42, 8, 2, 1], 0) == []  # unit 0 spoken
+    assert read.audio() == [0]
+    assert read.text([6, 44, 8], 5) == []  # unit 1 spoken, by the step that was out
+    read.cut(8)
+    assert read.text([2, 1], 8) == [1]  # its sound is not coming
+    assert read.text([10, 5, 2, 1], 10) == [2]  # the unit it stops with: `<|turn_eos|>`, and it listens
+    assert read.audio() == []
+
+    read = duplex.units()
+    assert read.text([6, 42, 43], 0) == []
+    read.cut(3)
+    assert read.text([44, 8, 2, 1], 3) == [0]  # what was left of unit 0 was said to no one
+    assert read.text([10, 5, 2, 1], 7) == [1]
+    assert read.audio() == []
 
 
 def a_port() -> int:
@@ -134,11 +163,11 @@ def a_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.mark.parametrize("wire", ["cesium", "vllm-omni", "cesium-minicpm-o", "sglang-omni"])
+@pytest.mark.parametrize("wire", ["trio", "vllm-omni", "trio-minicpm-o", "sglang-omni"])
 def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_path):
     pytest.importorskip("websockets")
     pytest.importorskip("uvloop")
-    from cesium.bench.caller import WIRES
+    from trio_engine.bench.caller import WIRES
 
     w = WIRES[wire]
     clip = tmp_path / "mic.wav"
@@ -150,12 +179,12 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
     table.write_text(json.dumps(arrivals.table(calls, kind="poisson", load=6)))
     env = {"PYTHONPATH": str(ROOT / "python")}
     port = a_port()
-    server = subprocess.Popen([sys.executable, "-m", "cesium.bench.fake", "--wire", wire, "--port", str(port),
+    server = subprocess.Popen([sys.executable, "-m", "trio_engine.bench.fake", "--wire", wire, "--port", str(port),
                                "--delay-ms", "30", "--most", "5"], env=env)  # fmt: skip
     try:
         time.sleep(1.0)
         out = tmp_path / "run"
-        subprocess.run([sys.executable, "-m", "cesium.bench.caller", "--wire", wire, "--table", str(table),
+        subprocess.run([sys.executable, "-m", "trio_engine.bench.caller", "--wire", wire, "--table", str(table),
                         "--url", f"ws://127.0.0.1:{port}/v1/realtime", "--clip", str(clip), "--out", str(out),
                         "--drain", "1", "--lead", "1"], env=env, check=True, timeout=120)  # fmt: skip
     finally:
@@ -172,6 +201,42 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
         sum(c["measured"] for c in inn) / run["meta"]["table"]["measured"]
     )
     assert math.isclose(goodcall.attainment(run, 0.020), 0.0)
+
+
+def test_a_result_given_back_is_timed_from_going_in_to_the_first_sound_of_its_answer(tmp_path):
+    pytest.importorskip("websockets")
+    pytest.importorskip("uvloop")
+    from trio_engine.bench.caller import WIRES
+
+    w = WIRES["trio-minicpm-o"]
+    clip = tmp_path / "mic.wav"
+    with wave.open(str(clip), "wb") as f:
+        f.setparams((1, 2, w.rate, 0, "NONE", "NONE"))
+        f.writeframes(np.random.default_rng(0).normal(0, 800, 4 * w.rate).astype("<i2").tobytes())
+    table = tmp_path / "t.json"
+    calls = arrivals.poisson(3, arrivals.Durations(4, 0.3, 3, 6), warm=1, window=4, seed=1)
+    table.write_text(json.dumps(arrivals.table(calls, kind="poisson", load=3)))
+    env = {"PYTHONPATH": str(ROOT / "python")}
+    port = a_port()
+    server = subprocess.Popen([sys.executable, "-m", "trio_engine.bench.fake", "--wire", "trio-minicpm-o", "--port",
+                               str(port), "--delay-ms", "30", "--asks"], env=env)  # fmt: skip
+    try:
+        time.sleep(1.0)
+        out = tmp_path / "run"
+        subprocess.run([sys.executable, "-m", "trio_engine.bench.caller", "--wire", "trio-minicpm-o", "--table",
+                        str(table), "--url", f"ws://127.0.0.1:{port}/v1/realtime", "--clip", str(clip), "--out",
+                        str(out), "--drain", "1", "--lead", "1", "--task", "0.5"], env=env, check=True, timeout=120)  # fmt: skip
+    finally:
+        server.kill()
+    run = goodcall.read_run(out)
+    inn = [c for c in run["calls"] if c["in"]]
+    assert inn and all(c["told"]["tasks"] == c["told"]["given"] == len(c["told"]["reply"]) == 1 for c in inn)
+    # The server lets the result in 30 ms after it was given, and answers 30 ms later: the client may hear the two
+    # nearly at once on a loaded machine, but never the answer sooner than 60 ms after it gave the result, nor
+    # either timed from the task's asking (0.5 s before).
+    for c in inn:
+        wait, reply = c["told"]["wait"][0], c["told"]["reply"][0]
+        assert 0.029 <= wait <= 0.25 and 0 <= reply and 0.059 <= wait + reply <= 0.3
 
 
 def test_the_floor_is_the_fastest_systems_serial_calls_and_no_curve_reads_them():

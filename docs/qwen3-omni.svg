@@ -6,7 +6,7 @@
   </defs>
   <rect width="1040" height="650" rx="16" fill="#ffffff"/>
 
-  <!-- ================= Qwen3-Omni on cesium ================= -->
+  <!-- ================= Qwen3-Omni on trio ================= -->
   <rect x="40" y="36" width="900" height="40" rx="20" fill="#0969da"/>
   <text x="490" y="61" text-anchor="middle" font-size="14" fill="#ffffff"><tspan font-weight="700">one scheduler</tspan> · thinker, talker and code2wav of every request in one tick · earliest deadline first</text>
 

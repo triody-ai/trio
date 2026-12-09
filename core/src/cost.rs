@@ -32,6 +32,18 @@ impl Resource {
     pub fn is_zero(&self) -> bool {
         *self == Resource::default()
     }
+
+    /// `rows` of the `of` rows of this, each as much as the others: what `rows` of them cost.
+    pub fn scaled(&self, rows: u64, of: u64) -> Resource {
+        let part =
+            |x: u64| (u128::from(x) * u128::from(rows)).div_ceil(u128::from(of.max(1))) as u64;
+        Resource {
+            rows,
+            tokens: part(self.tokens),
+            tokens_ctx: part(self.tokens_ctx),
+            state_bytes: part(self.state_bytes),
+        }
+    }
 }
 
 impl Add for Resource {

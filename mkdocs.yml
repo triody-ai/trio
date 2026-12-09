@@ -1,8 +1,8 @@
-site_name: cesium
+site_name: trio
 site_description: The real-time inference engine for live intelligence
-site_url: https://justkyriecai.github.io/cesium/
-repo_url: https://github.com/justkyriecai/cesium
-repo_name: justkyriecai/cesium
+site_url: https://triody-ai.github.io/trio/
+repo_url: https://github.com/triody-ai/trio
+repo_name: triody-ai/trio
 edit_uri: edit/main/docs/
 site_dir: target/site
 
@@ -31,7 +31,7 @@ markdown_extensions:
   - toc: {permalink: true}
 
 nav:
-  - cesium: index.md
+  - trio: index.md
   - Get started:
       - Installation: get_started/installation.md
       - Quickstart: get_started/quickstart.md
@@ -44,14 +44,18 @@ nav:
       - Troubleshooting: serving/troubleshooting.md
   - Cookbook:
       - PersonaPlex, full duplex: cookbook/personaplex.md
+      - Moshi, full duplex: cookbook/moshi.md
+      - Hibiki-Zero, translation: cookbook/hibiki-zero.md
       - MiniCPM-o, full duplex: cookbook/minicpm-o.md
       - Realtime-Venus, full duplex with tasks: cookbook/realtime-venus.md
+      - Sage-Interaction, full duplex with a backend: cookbook/sage-interaction.md
       - Qwen3-Omni: cookbook/qwen3-omni.md
       - Qwen2.5-Omni: cookbook/qwen-omni.md
       - Text models: cookbook/llm.md
       - Orpheus, speech: cookbook/orpheus.md
       - DiT, images: cookbook/dit.md
       - MiniMax-H3, video: cookbook/h3.md
+      - Self-Forcing, live video: cookbook/self-forcing.md
   - Design:
       - Design: DESIGN.md
       - Naming: NAMING.md

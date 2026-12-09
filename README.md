@@ -1,173 +1,174 @@
-<h1 align="center">cesium</h1>
+<p align="center">
+<img src="docs/assets/t0/readme_hero.png" alt="Trio" width="100%">
+</p>
+<h1 align="center">Trio</h1>
 <h3 align="center">
-The real-time inference engine for live intelligence
+Realtime-native inference engine for live models
 </h3>
+<p align="center">
+<b>More concurrency, less latency, same hardware.</b>
+</p>
+<p align="center">
+  <a href="https://triody-ai.github.io/trio/"><img src="https://img.shields.io/badge/Trio-Docs-C3734A?labelColor=1C1B1A" alt="Trio documentation"></a>
+  <a href="bench/results/personaplex/"><img src="https://img.shields.io/badge/1_H100-128_duplex_calls-C3734A?labelColor=1C1B1A" alt="PersonaPlex benchmark: 128 in-process duplex calls on one H100"></a>
+  <a href="bench/results/goodcall/"><img src="https://img.shields.io/badge/Goodcall-%E2%88%BC8%C3%97_capacity-C3734A?labelColor=1C1B1A" alt="PersonaPlex benchmark: about 8 times vLLM-Omni good-call capacity on one H200 at a 150 ms latency budget"></a>
+  <a href="docs/get_started/quickstart.md"><img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10 or newer"></a>
+  <a href="https://github.com/triody-ai/trio/actions/workflows/lint.yml"><img src="https://github.com/triody-ai/trio/actions/workflows/lint.yml/badge.svg?branch=main" alt="Lint status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 license"></a>
+</p>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> |
+Website: <a href="https://triody.io"><b>https://triody.io</b></a>
 </p>
+
+<p align="center">
+| <a href="https://triody-ai.github.io/trio/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="https://discord.gg/gkH9NnEYY"><b>Discord</b></a> |
+</p>
+
+<p align="center">
+<b>2026-12</b>: trio is open source, as a research preview. Tech blog coming soon.
+</p>
+
 
 ---
 
-Inference engines are built for turns: a prompt in, an answer out, the
-next one after. The world doesn't take turns. The person on the call
-keeps talking while the model answers. The camera keeps sending frames.
-Live intelligence is a model that is there the whole time: listening and
-watching, answering on time, interrupted and interrupting.
+## About
 
-cesium serves it. Every model of a session, whatever it is (a language
-model, a codec, a denoiser), is scheduled as one graph by one scheduler,
-each step placed by when its result will be heard. Faster than the clock
-is worth nothing; late is a failure.
+**trio is the first realtime-native inference engine for live models:**
+voices that listen while they speak, and next, video steered as it plays
+and robots that act as they see. A live model
+holds a session for minutes and answers on a clock, where a late step is
+a stutter the user hears. Today's engines split it into a chain of stages,
+each with its own scheduler and its own slice of GPU memory, so nobody
+schedules for the moment the user hears the answer. trio runs every
+stage of every session under [one deadline scheduler](docs/DESIGN.md) and
+one memory arena per GPU.
 
-## Try it
+**More concurrency, less latency, same hardware**, measured under
+[goodcall](bench/README.md) (Poisson arrivals, frame-latency SLO).
+
+On one H100, PersonaPlex keeps **128** full-duplex calls at **46 ms**
+median with no frame late when the engine is run **in process**; through
+`trio serve` the same card keeps **64** calls at ~43 ms median with 0 late
+frames (~50 for calls of any length). See the
+[PersonaPlex cookbook](docs/cookbook/personaplex.md).
+
+Under a tight latency budget on one H200, PersonaPlex carries about
+**8×** the good-call capacity of vLLM-Omni
+(C(B=150 ms): 65.6 vs 8.2 Erlangs;
+[goodcall results](bench/results/goodcall/)).
+
+Separately, on Qwen3-Omni (text-in spoken chat, 8 streams), first audio is ~8.5× sooner than
+vLLM-Omni ([results](bench/results/qwen3-omni/)).
+
+**128 in-process · 64 through the server · ~8× goodcall at a tight SLO.**
+
+<p align="center">
+<img src="docs/assets/t0/deadline-scheduler.png" alt="Live stream clocks set deadlines for one scheduler across sessions and stages. Encoder, decoder, and vocoder share one memory arena per GPU." width="100%">
+</p>
+
+## Quickstart
+
+Call PersonaPlex-7B, NVIDIA's full-duplex speech model, on a Linux
+machine with an NVIDIA GPU. Its weights are gated: accept the license on
+[its Hugging Face page](https://huggingface.co/nvidia/personaplex-7b-v1)
+first.
 
 ```bash
-pip install cesium-engine
-cesium serve Qwen/Qwen2.5-0.5B-Instruct
+pip install 'trio-engine[duplex]'
+hf auth login
+trio serve nvidia/personaplex-7b-v1
 ```
+
+When the server says it is ready, start the playground from a clone of
+this repository, in another terminal:
 
 ```bash
-curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
+python playground/app.py --api-base http://localhost:8000
 ```
 
-That model runs on a CPU. One command serves a model, a Hugging Face
-repository or a directory: what the checkpoint is, and so how it is
-served, is read from the checkpoint, and the machine's GPUs are found.
-The API is OpenAI's, so the client you already have works. When the
-server is up it prints a first request to send, how to open it in a
-browser ([the playground](docs/get_started/playground.md)) and how to
-measure it (`cesium bench`).
+Open <http://localhost:7860>, press **Call** and talk. Interrupt it.
 
-Python 3.10 or later; Linux with an NVIDIA GPU for anything but a small
-text model. [Installation](docs/get_started/installation.md) has the
-extras, the Docker image and building from source.
+No GPU? `trio serve Qwen/Qwen2.5-0.5B-Instruct` answers on a laptop
+CPU, through OpenAI's API. The [quickstart](docs/get_started/quickstart.md)
+goes on from here, and [installation](docs/get_started/installation.md)
+has the other extras, the Docker image and building from source.
 
-[taco](island/README.md) is a voice app for the Mac notch. Say what you
-want done and press Tab to send it to Codex. You can follow the job in the
-notch and hear the result when it finishes. Claude Code is optional.
+## Models
 
-## What it serves
+Each row is one `trio serve` away and has a page in the
+[cookbook](docs/cookbook/): what it needs, how to call it, and what a
+machine was measured to keep.
 
-| Pipeline      | A session is                                      | Try it with                        | Serves                                     |
-|---------------|---------------------------------------------------|------------------------------------|--------------------------------------------|
-| `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`         | `/v1/realtime`, `/v1/realtime/calls`       |
-| `minicpm-o`   | Full duplex with a camera, a second at a time     | `openbmb/MiniCPM-o-4_5`            | `/v1/realtime`, `/v1/realtime/calls`       |
-| `qwen3-omni`  | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | `/v1/chat/completions`                     |
-| `qwen-omni`   | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`             | `/v1/chat/completions`                     |
-| `llm`         | Text: chat and completions                        | `Qwen/Qwen2.5-0.5B-Instruct`       | `/v1/chat/completions`, `/v1/completions`  |
-| `orpheus`     | Speech from text                                  | `unsloth/orpheus-3b-0.1-ft`        | `/v1/audio/speech`, `/v1/chat/completions` |
-| `dit`         | Images, from an ImageNet class                    | `facebook/DiT-XL-2-256`            | `/v1/images/generations`                   |
-| `h3`          | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`             | `/v1/videos`                               |
+| Pipeline           | A session is                                      | Try it with                                      | Serves                                     |
+|--------------------|---------------------------------------------------|--------------------------------------------------|--------------------------------------------|
+| `personaplex`      | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`                       | `/v1/realtime`, `/v1/realtime/calls`       |
+| `moshi`            | Full-duplex speech, in its own voice              | `kyutai/moshiko-pytorch-bf16`                    | `/v1/realtime`, `/v1/realtime/calls`       |
+| `hibiki-zero`      | Speech translated as it is spoken, into English   | `kyutai/hibiki-zero-3b-pytorch-bf16`             | `/v1/realtime`, `/v1/realtime/calls`       |
+| `minicpm-o`        | Full duplex with a camera, a second at a time     | `openbmb/MiniCPM-o-4_5`                          | `/v1/realtime`, `/v1/realtime/calls`       |
+| `realtime-venus`   | Full duplex that hands off what takes long        | `inclusionAI/Realtime-Venus/Realtime-Venus-Omni` | `/v1/realtime`, `/v1/realtime/calls`       |
+| `sage-interaction` | Full duplex that hands a task to a backend        | `internlm/Sage-Interaction`                      | `/v1/realtime`, `/v1/realtime/calls`       |
+| `qwen3-omni`       | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct`               | `/v1/chat/completions`                     |
+| `qwen-omni`        | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`                           | `/v1/chat/completions`                     |
+| `llm`              | Text: chat and completions                        | `Qwen/Qwen2.5-0.5B-Instruct`                     | `/v1/chat/completions`, `/v1/completions`  |
+| `orpheus`          | Speech from text                                  | `unsloth/orpheus-3b-0.1-ft`                      | `/v1/audio/speech`, `/v1/chat/completions` |
+| `dit`              | Images, from an ImageNet class                    | `facebook/DiT-XL-2-256`                          | `/v1/images/generations`                   |
+| `h3`               | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`                           | `/v1/videos`                               |
+| `self-forcing`     | Video played as it is made, steered as it plays   | `gdhe17/Self-Forcing`                            | `/v1/videos`                               |
 
-`cesium models` prints this table. `llm` is Llama, Mistral, Qwen2, Qwen2.5,
-Qwen3, Qwen3-MoE, Qwen3.5 and Qwen3.8. Each row has a page in the
-[cookbook](docs/cookbook/): what the model needs installed, how to serve
-and call it, and what a machine was measured to keep.
-[examples/](examples/) has a short client for each kind.
+`llm` covers Llama, Mistral, Qwen2, Qwen2.5, Qwen3, Qwen3-MoE, Qwen3.5 and
+Qwen3.8.
 
-## On time
-
-Full-duplex speech, PersonaPlex-7B on one H100
-([how it was measured](docs/cookbook/personaplex.md#how-many-sessions)):
-
-| | Calls at once | Microphone to speaker | Late frames |
-|---|---:|---|---|
-| The engine, in process | **128** | 46 ms median, 50 ms p99 | 0 of 48 000 |
-| Through `cesium serve`, over WebSockets | **64** | 43 ms median, 53 ms p99 | 0 of 24 000 |
-
-Spoken answers, Qwen3-Omni-30B-A3B on two H100s, against vLLM-Omni 0.32.0
-in its official two-GPU deploy ([every level](bench/results/qwen3-omni/),
-and where vLLM-Omni still leads):
-
-| | cesium | vLLM-Omni | |
-|---|---:|---:|---|
-| First audio, 16 spoken answers at once | **0.14 s** | 1.19 s | 8.5x sooner |
-| First audio, 32 spoken answers at once | **0.36 s** | 1.49 s | 4.1x sooner |
-| Silence a listener hears, 32 answers at once | **0.03 s** | 0.54 s | 18x less |
-
-Video with sound, MiniMax-H3 on four H200s ([bench/results/h3](bench/results/h3/)):
-
-| | cesium | against |
-|---|---:|---|
-| Prompt to mp4, a 5 s video, 50 steps | **73.9 s** | 75.10 s, SGLang's official figure on the same cards |
-| A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in the order they came |
-
-These are single runs; differences under about 10% are noise. `cesium
-bench <pipeline>` measures your own machine: how many sessions it keeps
-on time, and where the time went.
-
-A server keeps the sessions it has on time and refuses the one it could
-not: a session is let in at a door or told why not (a 503, with the
-reason), and what was handed over late is a number anyone can read
-(`/metrics`). [In production](docs/serving/production.md) is what a
-server owes the layers outside it; [deploy](docs/serving/deploy.md) fits
-a model to a machine; [the API](docs/serving/api.md) is every endpoint.
-
-## How it works
-
-Engines for omni models grew out of an engine for one autoregressive
-model: a chain of stage engines, each with its own scheduler and its own
-share of GPU memory, with an orchestrator in front. Nobody sees the whole
-session, so nothing is scheduled for the moment a listener hears the
-answer.
-
-cesium starts from one sentence: the real world is streams with clocks.
-Four data structures follow, and nothing else.
+## Docs
 
 | | |
 |---|---|
-| **Stream** | The world itself: positions in order, on a clock that says when each is due. Deadlines are read from it and inherit upstream. |
-| **Stepper** | How a model keeps up with the world, one step at a time: a token, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across sessions, whatever the network. |
-| **Page** | The state a stepper keeps between steps. One arena per device; weights, KV, latents and recurrent state are pages in it, so memory flows between models instead of being carved up. |
-| **Pipeline** | Which streams a session joins, and through which steppers. It is data: `cesium explain qwen3-omni` prints one. |
+| [Get started](docs/get_started/quickstart.md) | Serve a model, call it from OpenAI's client, measure it with `trio bench` |
+| [Deploy](docs/serving/deploy.md) | Which GPUs, how much memory, how many sessions at once, Docker |
+| [In production](docs/serving/production.md) | Admission, `/metrics`, health checks, draining, Kubernetes |
+| [A demo across the internet](docs/get_started/demo.md) | A rented GPU and a TURN relay, so anyone can call it |
+| [API reference](docs/serving/api.md) | Every endpoint, including OpenAI's Realtime API |
+| [Design](docs/DESIGN.md) | What trio holds to, and why |
 
-<p align="center">
-  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against cesium: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
-</p>
+## taco
 
-The scheduler, memory, execution, kernels and models are separate
-components, each tested against its own oracle and none reaching into
-another, so one can be made faster without the others being touched.
-[docs/DESIGN.md](docs/DESIGN.md) is the reasoning, and what holds the
-code to it.
-
-## A library too
-
-```python
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models import decoder
-from cesium.tokenizer import Tokenizer
-
-lm = decoder("Qwen/Qwen2.5-0.5B-Instruct")  # a stepper called "lm"
-prompt_ids = Tokenizer(lm.path).encode("The capital of France is")
-
-engine = Engine("cuda")
-engine.add(lm)
-engine.open(
-    pipeline.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}}, on_event=print
-)  # Output(session=1, stream="lm.text", pos=0, len=1, payload=("tokens", [id])), ..., Finished(session=1)
-while engine.step():
-    pass
-```
-
-Not yet: tensor parallelism, multi-node, speculative decoding,
-quantization, video input to the omni models. See
-[plan/ROADMAP.md](plan/ROADMAP.md).
+[taco](island/README.md) is a voice in the Mac’s notch. Its voice can run
+through Trio, MOSS-Live, or OpenAI Realtime. It hands tasks to a local
+coding agent (Codex by default, with Claude Code and dsh available) and
+reads back the result.
 
 ## Contributing
 
+trio welcomes contributions from people and from agents. Each component
+is tested against its own oracle (kernels against torch, models token
+for token against transformers), and one command tells a change what it
+has to pass:
+
 ```bash
 scripts/dev_setup.sh && pre-commit install    # once
-scripts/check                                 # what your change has to pass, and no more
+scripts/check
 ```
 
-A new model is a stepper (`manifest`, `bind`, `step`) and a row in the
-catalog. [CONTRIBUTING.md](CONTRIBUTING.md) has the components, what
-each is tested against and what CI runs.
+A new model, a faster kernel, or a measurement on hardware we haven't run
+are all good first contributions. [CONTRIBUTING.md](CONTRIBUTING.md) has
+the components, the checks and what CI runs.
+
+## Community
+
+- **Discord**: [discord.gg/gkH9NnEYY](https://discord.gg/gkH9NnEYY).
+- **Questions and bugs**: [GitHub Issues](https://github.com/triody-ai/trio/issues).
+- **Security issues**: privately, as [SECURITY.md](SECURITY.md) describes.
+
+## Acknowledgements
+
+trio learns from and builds on [vLLM](https://github.com/vllm-project/vllm),
+[SGLang](https://github.com/sgl-project/sglang),
+[transformers](https://github.com/huggingface/transformers),
+[diffusers](https://github.com/huggingface/diffusers), kyutai's
+[Moshi](https://github.com/kyutai-labs/moshi) and
+[PyO3](https://github.com/PyO3/pyo3), and on the teams who released the
+open models it serves.
 
 ## License
 
-Apache License 2.0, as found in the [LICENSE](./LICENSE) file.
+[Apache 2.0](LICENSE).

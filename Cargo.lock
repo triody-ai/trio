@@ -3,8 +3,8 @@
 version = 4
 
 [[package]]
-name = "cesium-core"
-version = "0.9.0"
+name = "trio-core"
+version = "0.10.0"
 dependencies = [
  "pyo3",
 ]

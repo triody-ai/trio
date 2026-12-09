@@ -17,8 +17,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Where the docs show what a server prints when it is ready: `cesium 0.9.0 · model`.
-PRINTED = re.compile(r"^\s*cesium (\d+\.\d+\.\d+\S*) · ", re.M)
+# Where the docs show what a server prints when it is ready: `trio 0.9.0 · model`.
+PRINTED = re.compile(r"^\s*trio (\d+\.\d+\.\d+\S*) · ", re.M)
 
 
 def version(root: Path = ROOT) -> str:

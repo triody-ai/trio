@@ -3,13 +3,13 @@
 import pytest
 import torch
 
-from cesium.kernels import reference
+from trio_engine.kernels import reference
 
 pytestmark = pytest.mark.gpu
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
-from cesium.kernels import paged, select  # noqa: E402
+from trio_engine.kernels import paged, select  # noqa: E402
 
 
 def paged_case(seed, rows, tpp=16, kvh=2, G=4, D=64, chunks=8, ppc=3, dtype=torch.bfloat16):
@@ -85,6 +85,52 @@ def test_decode_attention_splits_long_contexts(G, D):
     got = paged.attention(q, kc, vc, cu, lens, tables, 16, D**-0.5, 1)
     want = reference.attention(q, kc, vc, cu, lens, tables, 16, D**-0.5, 1)
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.parametrize(
+    "rows, window",
+    [
+        ([(1, 3000), (1, 1), (1, 70), (1, 1025)], 1000),  # decode: whole splits of keys before the window
+        ([(1, 45), (1, 40), (1, 3)], 40),  # the window ends inside a page, at it, and is not reached
+        ([(20, 50), (1, 33), (7, 7), (64, 70)], 9),  # prompts: blocks of keys before some queries' window
+        ([(300, 300), (129, 400)], 100),
+    ],
+)
+def test_attention_keeps_to_a_window(rows, window):
+    """A query sees the `window` positions ending with its own, though the table's first page holds older ones."""
+    q, kc, vc, cu, lens, tables = paged_case(11, rows, kvh=2, G=4, D=128, chunks=128, ppc=4)
+    max_q = max(nq for nq, _ in rows)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q, window)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q, window)
+    assert not got.isnan().any()
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.parametrize(
+    "rows, holes",
+    [
+        # decode: a hole inside a page, one across pages, none, and one in a context of many splits
+        ([(1, 40), (1, 70), (1, 9), (1, 3000)], [(5, 13), (17, 50), (0, 0), (300, 330)]),
+        # prompts: a hole across blocks of keys, one ending where a page does, and a row with none
+        ([(20, 90), (7, 40), (64, 140)], [(33, 101), (3, 16), (0, 0)]),
+        ([(1, 200), (129, 400)], [(1, 2), (100, 131)]),
+    ],
+)
+def test_attention_hides_a_hole_and_reads_the_keys_before_it_with_the_queries_before(rows, holes):
+    """Keys [lo, hi) of a row's table are not seen, and those before lo are scored with `q_before`."""
+    q, kc, vc, cu, lens, tables = paged_case(13, rows, kvh=2, G=4, D=128, chunks=128, ppc=4)
+    before = torch.randn_like(q)
+    hole = torch.tensor(holes, device="cuda", dtype=torch.int32)
+    max_q = max(nq for nq, _ in rows)
+    args = (q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q)
+    got = paged.attention(*args, hole=hole, q_before=before)
+    want = reference.attention(*args, hole=hole, q_before=before)
+    assert not got.isnan().any()
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+    # And a hole of nothing is no hole.
+    torch.testing.assert_close(
+        paged.attention(*args, hole=torch.zeros_like(hole), q_before=before), paged.attention(*args)
+    )
 
 
 @pytest.mark.parametrize("D", [256, 32])
@@ -173,7 +219,7 @@ def test_fused_layer_ops_match_reference(dtype):
 
 def test_gated_delta_rule_fla_matches_reference():
     pytest.importorskip("fla")
-    from cesium.kernels import gdn
+    from trio_engine.kernels import gdn
 
     g = torch.Generator(device="cuda").manual_seed(4)
     H, Dk, Dv, T = 4, 32, 32, 70
@@ -204,7 +250,7 @@ def test_gated_delta_rule_fla_matches_reference():
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_moe_matches_reference(tokens, experts, top_k, dtype):
-    from cesium.kernels import moe
+    from trio_engine.kernels import moe
 
     g = torch.Generator(device="cuda").manual_seed(tokens)
     H, I = 256, 96
@@ -225,7 +271,7 @@ def test_a_kernel_is_selected_ahead_of_its_reference():
 @torch.inference_mode()  # as the engine captures
 def test_moe_captures_into_a_graph():
     """Static shapes, no host sync: a decode step's experts replay from a CUDA graph."""
-    from cesium.kernels import moe
+    from trio_engine.kernels import moe
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(8, 128, device="cuda", dtype=torch.bfloat16, generator=g)
@@ -247,13 +293,60 @@ def test_moe_captures_into_a_graph():
 @pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
 @pytest.mark.parametrize("rows", [1, 517, 4096])
 def test_full_attention_on_hopper_matches_reference(rows):
-    from cesium.kernels import flash
+    from trio_engine.kernels import flash
 
     assert flash.fa3() is not None, "the build for this torch and CUDA should be on the hub"
     assert select("full_attention", torch.device("cuda")) is flash.full_attention
     g = torch.Generator(device="cuda").manual_seed(rows)
     q, k, v = (torch.randn(rows, 14, 128, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(3))
     torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+def test_full_attention_of_a_batch_on_hopper_matches_reference():
+    """Two blocks of a video's 4680 queries, each over its own prompt's 512 keys: Self-Forcing's cross-attention."""
+    from trio_engine.kernels import flash
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    q = torch.randn(2, 4680, 12, 128, device="cuda", dtype=torch.bfloat16, generator=g)
+    k, v = (torch.randn(2, 512, 12, 128, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+@pytest.mark.parametrize("starts", [(0,), (28080, 0), (18720, 32760 - 4680, 9360)])
+def test_window_attention_on_hopper_matches_reference(starts):
+    """A block of 4680 queries a row over a window of seven blocks' keys, as Self-Forcing lays them: a row's keys
+    a layer of a run that holds every layer's, those before its start none of its."""
+    from trio_engine.kernels import flash
+
+    assert select("window_attention", torch.device("cuda")) is flash.window_attention
+    g = torch.Generator(device="cuda").manual_seed(len(starts))
+    S, H, D = 32760, 12, 128
+    runs = torch.randn(len(starts), 3, 2, S, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    k, v = runs[:, 1, 0], runs[:, 1, 1]
+    start = torch.tensor(starts, device="cuda", dtype=torch.int32)
+    q = torch.randn(len(starts), 4680, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    torch.testing.assert_close(
+        flash.window_attention(q, k, v, start), reference.window_attention(q, k, v, start), atol=2e-2, rtol=2e-2
+    )
+
+
+def test_gather_pages_lays_a_rows_pages_one_after_another():
+    """Pages of three runs (a layer's keys and values, say) at the arena's stride, longer than a page, gathered
+    for two rows of a window of four, a page more than once: the fast kernel moves the reference's bytes."""
+    from trio_engine.kernels import paged
+
+    assert select("gather_pages", torch.device("cuda")) is paged.gather_pages
+    g = torch.Generator(device="cuda").manual_seed(0)
+    arena = torch.randn(9, 3 * 5000 + 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    src = arena[:, : 3 * 5000].view(9, 3, 5000)
+    pages = torch.tensor([[4, 4, 0, 7], [8, 2, 2, 1]], device="cuda", dtype=torch.int32)
+    out = [torch.zeros(2, 3, 4, 5000, device="cuda", dtype=torch.bfloat16) for _ in range(2)]
+    paged.gather_pages(src, pages, out[0])
+    reference.gather_pages(src, pages, out[1])
+    assert torch.equal(out[0], out[1])
+    assert torch.equal(out[0][1, 2, 3], src[1, 2])
 
 
 def dit_case(n=301, hidden=640, seed=0):
@@ -270,7 +363,7 @@ def dit_case(n=301, hidden=640, seed=0):
 
 
 def test_dit_passes_fused_make_what_the_unfused_ones_do():
-    from cesium.kernels import dit
+    from trio_engine.kernels import dit
 
     x, w, mod, which = dit_case()
     runs, counts = torch.unique_consecutive(which, return_counts=True)
@@ -295,9 +388,63 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do():
         assert torch.equal(x, want)
 
 
+def test_wan_passes_fused_make_what_the_unfused_ones_do():
+    """Wan's AdaLN over a LayerNorm of no weight, and its q and k normed over the whole width and turned in
+    float64, written into pages: an ulp from the passes, where a sum adds in another order."""
+    from trio_engine.kernels import dit
+
+    x, _, mod, which = dit_case()
+    got = dit.modulated_layer_norm(x, 1e-6, mod[:, 0], mod[:, 1], which)
+    want = reference.modulated_layer_norm(x, 1e-6, mod[:, 0], mod[:, 1], which)
+    torch.testing.assert_close(got, want, atol=2**-6, rtol=2**-7)
+    assert (got != want).float().mean() < 0.02
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    runs, tokens, heads, d = 3, 40, 4, 64
+    rows = (2 * torch.randn(runs * tokens, 3 * heads * d, device="cuda", generator=g)).bfloat16()
+    weight = (1 + 0.2 * torch.randn(heads * d, device="cuda", generator=g)).bfloat16()
+    angles = torch.rand(runs * tokens, d // 2, device="cuda", generator=g, dtype=torch.float64) * 100
+    rot = torch.polar(torch.ones_like(angles), angles)
+    page = torch.tensor([4, 0, 2], device="cuda", dtype=torch.int32)
+    for turned in (rot, None):
+        # Pages strided as the arena's KV pages are: a page holds every layer, the rows written one layer's.
+        pages = [torch.zeros(5, 2, tokens, heads * d, device="cuda", dtype=torch.bfloat16)[:, 1] for _ in range(2)]
+        x = rows[:, heads * d : 2 * heads * d]  # a column slice, as of a fused projection
+        dit.normed_rows(x, weight, 1e-6, turned, pages[0], page)
+        reference.normed_rows(x, weight, 1e-6, turned, pages[1], page)
+        torch.testing.assert_close(pages[0], pages[1], atol=2**-6, rtol=2**-7)
+        assert (pages[0] != pages[1]).float().mean() < 0.02
+        assert not pages[0][[1, 3]].any()  # pages no run names are not written
+
+
+@pytest.mark.parametrize("channels", [16, 96, 384])
+def test_wans_vae_norm_fused_makes_what_its_passes_do(channels):
+    """Wan's VAE norm over channels-last frames and its SiLU, written behind a convolution's kept frames: an ulp
+    from the passes, where a sum adds in another order; the kept frames untouched."""
+    from trio_engine.kernels import vae
+
+    g = torch.Generator(device="cuda").manual_seed(3)
+    b, t, h, w = 2, 1 + channels % 3, 6, 10  # a frame alone too, whose stride is anything
+    x = (3 * torch.randn(b, channels, t, h, w, device="cuda", generator=g)).bfloat16()
+    x = x.contiguous(memory_format=torch.channels_last_3d)
+    gamma = (1 + 0.2 * torch.randn(channels, device="cuda", generator=g)).bfloat16()
+    for silu in (True, False):
+        outs = [
+            torch.zeros(b, channels, 2 + t, h, w, device="cuda", dtype=torch.bfloat16).contiguous(
+                memory_format=torch.channels_last_3d
+            )
+            for _ in range(2)
+        ]
+        vae.normed_channels(x, gamma, channels**0.5, silu, outs[0][:, :, 2:])
+        reference.normed_channels(x, gamma, channels**0.5, silu, outs[1][:, :, 2:])
+        torch.testing.assert_close(outs[0], outs[1], atol=2**-6, rtol=2**-7)
+        assert (outs[0] != outs[1]).float().mean() < 0.02
+        assert not outs[0][:, :, :2].any()
+
+
 @pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])
 def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
-    from cesium.kernels import dit
+    from trio_engine.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(size)
     n, heads, d, r = 77, 28, 128, 48  # H3's heads are 128 wide, the first 96 channels rotated
@@ -320,7 +467,7 @@ def test_fp8_rows_quantize_as_the_reference_does(k):
     """The one-pass Triton row quantizer gives the reference's scales exactly, and its float8 codes but for a few
     in a thousand a step apart (the hardware's conversion and torch's: 0.26-0.32% on an L4); the GEMM over them
     is near the reference's, the codes a step apart all that is between the two."""
-    from cesium.kernels import dit
+    from trio_engine.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(k)
     x = torch.randn(1000, k, device="cuda", dtype=torch.bfloat16, generator=g) * 3
@@ -341,8 +488,8 @@ def test_tile_attention_matches_the_reference(gated):
     """VSA's Triton kernels against the references at a sequence like H3's in miniature: text and audio runs (one
     tile of 64 and partial ones), a video grid partial along every axis, 128-wide heads in bfloat16, the q, k
     and v heads first as `qkv_heads` lays them out, the gate a strided view of a wider projection."""
-    from cesium.kernels import sparse
-    from cesium.models import vsa
+    from trio_engine.kernels import sparse
+    from trio_engine.models import vsa
 
     g = torch.Generator(device="cuda").manual_seed(0)
     heads, d = 3, 128
@@ -378,7 +525,7 @@ def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
     """The one-pass MX quantizer gives the reference's scales exactly, laid out as cuBLAS reads them, and its
     codes but for a few in a thousand; torch._scaled_mm over them is near the exact product, as close as a
     scale a row."""
-    from cesium.kernels import dit, reference
+    from trio_engine.kernels import dit, reference
 
     x = torch.randn(1000, 5376, device="cuda", dtype=torch.bfloat16) * 3
     x[:, :64] *= 40  # an outlier block per row, which a scale a row would spread over the whole row
@@ -404,7 +551,7 @@ def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
 def test_the_passes_before_the_gemms_write_mxfp8_as_quantizing_their_output_does():
     """The modulated norm and SwiGLU writing MXFP8 themselves give exactly the codes and scales that quantizing
     what they write unfused does: the same roundings, in registers."""
-    from cesium.kernels import dit, paged
+    from trio_engine.kernels import dit, paged
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
@@ -429,7 +576,7 @@ def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
     """The one-pass NVFP4 quantizer gives the reference's scales and codes, the scales blocked as cuBLAS reads
     them; the modulated norm writing NVFP4 gives what quantizing its output does, SwiGLU nearly; cuBLAS's GEMM
     over them is near the exact product."""
-    from cesium.kernels import dit, reference
+    from trio_engine.kernels import dit, reference
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
@@ -460,8 +607,8 @@ def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
 def test_vsa_s_top_k_is_torch_s():
     """The binary-search top-k picks the same tiles as torch's (ties are measure zero), rows left over a
     program's included."""
-    from cesium.kernels import sparse
-    from cesium.models import vsa
+    from trio_engine.kernels import sparse
+    from trio_engine.models import vsa
 
     g = torch.Generator(device="cuda").manual_seed(0)
     t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
@@ -474,7 +621,7 @@ def test_vsa_s_top_k_is_torch_s():
 def test_a_float32_residual_update_is_addcmul_s():
     """The video VAE's residual h + y * scale in one pass is the reference's, torch's addcmul, a bfloat16 y
     promoted."""
-    from cesium.kernels import dit
+    from trio_engine.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(0)
     h = torch.randn(7, 1285, 2048, device="cuda", generator=g)
@@ -489,8 +636,8 @@ def test_native_vsa_s_slots_are_the_references_and_its_fine_pass_too():
     plus the gate times the compressed attention (torch's addcmul).  With the extension built, on a B200, the
     kernel over the slots against the reference: dense tiles over every tile, video tiles over the dense ones and
     their picks, an odd count of tiles (a CTA takes a pair) and partial ones."""
-    from cesium.kernels import dit, native
-    from cesium.models import vsa
+    from trio_engine.kernels import dit, native
+    from trio_engine.models import vsa
 
     g = torch.Generator(device="cuda").manual_seed(0)
     heads, d = 3, 128

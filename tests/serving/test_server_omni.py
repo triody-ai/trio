@@ -9,12 +9,6 @@ import pytest
 import torch
 from starlette.testclient import TestClient
 
-from cesium import pipeline
-from cesium.api import create_app
-from cesium.engine import Engine, chunk_for
-from cesium.models.qwen_omni import SYSTEM_PROMPT, Encoder, Talker, Thinker, Token2Wav
-from cesium.recipe import START
-from cesium.server import Server
 from support.qwen_omni import (
     AUDIO,
     AUDIO_BOS,
@@ -28,6 +22,12 @@ from support.qwen_omni import (
     make,
     make_tokenizer,
 )
+from trio_engine import pipeline
+from trio_engine.api import create_app
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models.qwen_omni import SYSTEM_PROMPT, Encoder, Talker, Thinker, Token2Wav
+from trio_engine.recipe import START
+from trio_engine.server import Server
 
 MB = 1 << 20
 
@@ -382,8 +382,8 @@ def test_a_picture_is_turned_upright(served):
 
     from PIL import Image
 
-    from cesium.api import _image
-    from cesium.models.qwen_omni import Encoder
+    from trio_engine.api import _image
+    from trio_engine.models.qwen_omni import Encoder
 
     # What _image reads of a server.
     bare = SimpleNamespace(served=SimpleNamespace(encoder=Encoder(str(served[4]))))

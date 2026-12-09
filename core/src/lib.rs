@@ -1,4 +1,4 @@
-//! cesium-core: the data structures of the cesium inference engine.
+//! trio-core: the data structures of the trio inference engine.
 //!
 //! Four things and nothing else:
 //! - `page`:   memory is pages in one arena per device

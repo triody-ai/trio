@@ -327,9 +327,9 @@
     },
     "cpu_seconds": {
      "MainThread": 5.29,
-     "cesium-cuda": 15.82,
-     "cesium-mimi_dec": 3.02,
-     "cesium-engine": 0.45
+     "trio-cuda": 15.82,
+     "trio-mimi_dec": 3.02,
+     "trio-engine": 0.45
     },
     "allocator": {
      "num_device_alloc": 0,
@@ -594,9 +594,9 @@
     },
     "cpu_seconds": {
      "MainThread": 6.23,
-     "cesium-cuda": 17.44,
-     "cesium-mimi_dec": 2.52,
-     "cesium-engine": 0.47
+     "trio-cuda": 17.44,
+     "trio-mimi_dec": 2.52,
+     "trio-engine": 0.47
     },
     "allocator": {
      "num_device_alloc": 0,
@@ -755,7 +755,7 @@
   "startup_s": 0.04
  },
  "engine": {
-  "serve": "cesium serve --pipeline personaplex --sessions 128",
+  "serve": "trio serve --pipeline personaplex --sessions 128",
   "request": {
    "listens": true
   }

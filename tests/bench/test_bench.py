@@ -1,4 +1,4 @@
-"""The ruler (plan/BENCH.md): its readings on records written by hand, and `cesium bench` whole on a tiny model."""
+"""The ruler (plan/BENCH.md): its readings on records written by hand, and `trio bench` whole on a tiny model."""
 
 import ast
 import json
@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from cesium.bench import ruler
-from cesium.bench.ruler import Clock, Record
-from cesium.bench.workload import Workload
-from cesium.recipe import START
+from trio_engine.bench import ruler
+from trio_engine.bench.ruler import Clock, Record
+from trio_engine.bench.workload import Workload
+from trio_engine.recipe import START
 
 BENCH = Path(ruler.__file__).parent
 MB = 1 << 20
@@ -69,7 +69,7 @@ def test_full_duplex_readings():
 
 
 def test_the_ruler_does_not_import_the_engine():
-    """Its three files name nothing of cesium but each other, wherever in a file an import is; and an interpreter
+    """Its three files name nothing of trio but each other, wherever in a file an import is; and an interpreter
     that imports the client has loaded those three and the packages they are in, and no torch: whatever a
     package above them comes to import, the ruler has not got the engine by it."""
     for name in ("ruler", "workload", "client"):
@@ -80,20 +80,20 @@ def test_the_ruler_does_not_import_the_engine():
                     node.module,
                 )
             if isinstance(node, ast.Import | ast.ImportFrom):
-                assert "cesium" not in (getattr(node, "module", None) or "") and all(
-                    "cesium" not in a.name for a in node.names
+                assert "trio_engine" not in (getattr(node, "module", None) or "") and all(
+                    "trio_engine" not in a.name for a in node.names
                 )
-    loaded = "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('cesium', 'torch')))"
+    loaded = "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('trio_engine', 'torch')))"
     fresh = subprocess.run(
-        [sys.executable, "-c", f"import sys, cesium.bench.client; {loaded}"], capture_output=True, text=True
+        [sys.executable, "-c", f"import sys, trio_engine.bench.client; {loaded}"], capture_output=True, text=True
     )
     assert fresh.returncode == 0, fresh.stderr
     assert set(fresh.stdout.split()) == {
-        "cesium",
-        "cesium.bench",
-        "cesium.bench.client",
-        "cesium.bench.ruler",
-        "cesium.bench.workload",
+        "trio_engine",
+        "trio_engine.bench",
+        "trio_engine.bench.client",
+        "trio_engine.bench.ruler",
+        "trio_engine.bench.workload",
     }
 
 
@@ -107,7 +107,7 @@ def test_workloads_load_and_no_two_sessions_share_a_first_input():
 
 
 def test_search_doubles_then_bisects():
-    from cesium.bench.local import search
+    from trio_engine.bench.local import search
 
     tried = []
     runs = search(lambda n: (tried.append(n), [min(n, 11)] * 3)[1], most=64)
@@ -118,9 +118,9 @@ def test_search_doubles_then_bisects():
 @pytest.fixture(scope="module")
 def benched(tmp_path_factory):
     pytest.importorskip("transformers")
-    from cesium.bench.local import bench
     from support.llama import make
     from support.serving import make_tokenizer
+    from trio_engine.bench.local import bench
 
     path = tmp_path_factory.mktemp("model")
     make("llama", path)
@@ -167,7 +167,7 @@ def test_bench_writes_one_result(benched):
 def test_attribution_sums_to_the_whole(benched):
     """The pieces are the engine's time to the position, no more and no less; the client saw it later."""
     result, journal, _ = benched
-    from cesium.bench.explain import attribute
+    from trio_engine.bench.explain import attribute
 
     for session in sorted({a[0] for _, name, a, _ in journal.inputs if name == "open"}):
         for pos in (0, 5):
@@ -182,9 +182,9 @@ def test_attribution_sums_to_the_whole(benched):
 
 def test_a_run_is_kept_with_what_its_replay_gives(benched, tmp_path):
     """Kept, read back from its two files and replayed, a run gives what was written down beside it."""
-    from cesium.bench.local import engine_clocks
-    from cesium.bench.replay import held, keep
-    from cesium.bench.workload import Workload
+    from trio_engine.bench.local import engine_clocks
+    from trio_engine.bench.replay import held, keep
+    from trio_engine.bench.workload import Workload
 
     _, journal, path = benched
     w = Workload.load(str(path / "tiny.json"))
@@ -200,7 +200,7 @@ KEPT = sorted((Path(__file__).resolve().parents[2] / "bench" / "journals").glob(
 def test_a_run_kept_in_the_repository_is_no_later_than_it_was(run):
     """Every run of bench/journals, replayed through the scheduler as it is now: no session that was on time is
     late.  One that is on time and was not is good news, and is written down by keeping the run again."""
-    from cesium.bench.replay import held
+    from trio_engine.bench.replay import held
 
     now, then = held(str(run.with_suffix("")))
     later = {level: (then[level], now[level]) for level in then if any(n < t for n, t in zip(now[level], then[level]))}
@@ -210,7 +210,7 @@ def test_a_run_kept_in_the_repository_is_no_later_than_it_was(run):
 def test_replay_is_the_run_again(benched):
     """Deterministic, and position for position what the engine made; more sessions and cheaper steps are other runs."""
     _, journal, _ = benched
-    from cesium.bench.replay import replay
+    from trio_engine.bench.replay import replay
 
     again = replay(journal)
     assert again == replay(journal)
@@ -229,12 +229,12 @@ def test_replay_is_the_run_again(benched):
 
 def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
     """Sampling at temperature 1, alone and then among others at a different batch size: the same tokens.  A draw
-    is named by its session and position (cesium.batch.uniform), not taken from a state the batch shares."""
+    is named by its session and position (trio_engine.batch.uniform), not taken from a state the batch shares."""
     pytest.importorskip("transformers")
-    from cesium import pipeline
-    from cesium.engine import Engine, chunk_for
-    from cesium.models import decoder
     from support.llama import make
+    from trio_engine import pipeline
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models import decoder
 
     make("llama", tmp_path)
 
@@ -264,8 +264,8 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
 
 def test_a_node_waits_for_input_as_long_as_those_upstream_took():
     """Two nodes on a journal written by hand: the codec's input is the lm's scheduling and computing."""
-    from cesium.bench.explain import attribute
-    from cesium.journal import Journal
+    from trio_engine.bench.explain import attribute
+    from trio_engine.journal import Journal
 
     j = Journal(None)
     j.setup = [("register", ("lm",), {}), ("register", ("codec",), {})]
@@ -289,11 +289,11 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
     """qwen-omni, tiny and random: text and audio each on its clock, the audio's time attributed through the
     talker to the thinker, and the replay (pages between nodes and all) making what the engine made."""
     pytest.importorskip("transformers")
-    from cesium.bench.explain import attribute
-    from cesium.bench.local import bench
-    from cesium.bench.replay import replay
-    from cesium.server import Server
     from support.qwen_omni import make, make_tokenizer
+    from trio_engine.bench.explain import attribute
+    from trio_engine.bench.local import bench
+    from trio_engine.bench.replay import replay
+    from trio_engine.server import Server
 
     make(tmp_path)
     make_tokenizer(tmp_path, 255)
@@ -352,9 +352,9 @@ def test_a_session_cut_off_stops(tmp_path):
     """barge-in on the tiny model: the client hangs up at the first word of an answer that would be long, nothing
     of the answer is in its records, and the journal says how long the engine ran on."""
     pytest.importorskip("transformers")
-    from cesium.bench.local import bench
     from support.llama import make
     from support.serving import make_tokenizer
+    from trio_engine.bench.local import bench
 
     make("llama", tmp_path)
     make_tokenizer(tmp_path)
@@ -408,7 +408,7 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
     from starlette.routing import WebSocketRoute
 
     pytest.importorskip("websockets")
-    from cesium.bench.client import drive
+    from trio_engine.bench.client import drive
 
     before = [0.0]  # the silence this server says it put before a call's audio, seconds
 

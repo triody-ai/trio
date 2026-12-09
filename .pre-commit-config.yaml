@@ -41,7 +41,7 @@ repos:
         name: every import goes to a component its own needs, and none is in a ring
         entry: python .github/scripts/components.py
         language: system
-        files: ^(python/cesium/|playground/|integrations/|\.github/scripts/components\.py)
+        files: ^(python/trio_engine/|playground/|integrations/|\.github/scripts/components\.py)
         pass_filenames: false
       - id: commit-message
         name: "subsystem: what changed, and not who wrote it"

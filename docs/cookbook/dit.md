@@ -1,7 +1,7 @@
 # DiT
 
 DiT-XL/2 is a class-conditional diffusion transformer: an ImageNet class
-in, a picture out, through the Stable Diffusion VAE. In cesium a denoising
+in, a picture out, through the Stable Diffusion VAE. In trio a denoising
 step is a step like any other, so the scheduler batches the steps of many
 pictures together, and the VAE decodes each when its last step is done.
 
@@ -15,17 +15,17 @@ prompt is a class number, not text.
 - **The `dit` extra.** The VAE is `diffusers`' class:
 
     ```bash
-    pip install 'cesium-engine[dit]'
+    pip install 'trio-engine[dit]'
     ```
 
 - **The checkpoint, converted.** `facebook/DiT-XL-2-256` ships pickled
-  weights, and is not served as it is: asked to, `cesium serve` says these
-  two commands. Write the weights once as the safetensors layout cesium
+  weights, and is not served as it is: asked to, `trio serve` says these
+  two commands. Write the weights once as the safetensors layout trio
   loads:
 
     ```bash
-    cesium convert-dit --out ./dit-xl-2-256
-    cesium convert-dit facebook/DiT-XL-2-512 --out ./dit-xl-2-512   # another repository
+    trio convert-dit --out ./dit-xl-2-256
+    trio convert-dit facebook/DiT-XL-2-512 --out ./dit-xl-2-512   # another repository
     ```
 
 ## Serve it
@@ -33,14 +33,14 @@ prompt is a class number, not text.
 Serve the directory `convert-dit` wrote:
 
 ```bash
-cesium serve ./dit-xl-2-256
+trio serve ./dit-xl-2-256
 ```
 
 `--steps` is the denoising steps of every picture (50 by default) and
 `--guidance` the classifier-free guidance scale (4.0):
 
 ```bash
-cesium serve ./dit-xl-2-256 --steps 25 --guidance 3.0
+trio serve ./dit-xl-2-256 --steps 25 --guidance 3.0
 ```
 
 ## Use it
@@ -89,11 +89,11 @@ No capacity was recorded for DiT. The `image` workload asks for each
 picture within five seconds of its request; measure your card with it:
 
 ```bash
-cesium bench dit --url http://localhost:8000   # against the server you started
-cesium bench dit ./dit-xl-2-256                # or one of its own: stop yours first
+trio bench dit --url http://localhost:8000   # against the server you started
+trio bench dit ./dit-xl-2-256                # or one of its own: stop yours first
 ```
 
-Name the directory: `cesium bench dit` alone starts a server of
+Name the directory: `trio bench dit` alone starts a server of
 `facebook/DiT-XL-2-256` as it is, which does not load.
 
 ## Limits

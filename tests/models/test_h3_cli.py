@@ -1,4 +1,4 @@
-"""`cesium generate` on MiniMax-H3: a prompt to an mp4, from the command line."""
+"""`trio generate` on MiniMax-H3: a prompt to an mp4, from the command line."""
 
 import io
 import re
@@ -14,8 +14,8 @@ av = pytest.importorskip("av")
 pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 
-def test_cesium_generate_makes_a_video_between_two_keyframes(h3_checkpoint, tmp_path, capsys):
-    from cesium import cli
+def test_trio_generate_makes_a_video_between_two_keyframes(h3_checkpoint, tmp_path, capsys):
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     first, last = keyframe_pair()
@@ -55,12 +55,12 @@ def test_cesium_generate_makes_a_video_between_two_keyframes(h3_checkpoint, tmp_
     assert "conditioner" in err and "vision" in err and "h3 2 steps" in err, err
 
 
-def test_cesium_generate_makes_a_video_of_its_references(h3_checkpoint, tmp_path, capsys):
+def test_trio_generate_makes_a_video_of_its_references(h3_checkpoint, tmp_path, capsys):
     """An image, a video with sound and a sound, from files, ref2va's own transformer split over two devices."""
     from PIL import Image
 
-    from cesium import cli
-    from cesium import video as mp4
+    from trio_engine import cli
+    from trio_engine import video as mp4
 
     root, _ = h3_checkpoint
     g = np.random.default_rng(2)
@@ -116,8 +116,8 @@ def test_cesium_generate_makes_a_video_of_its_references(h3_checkpoint, tmp_path
     assert "h3_ref" in err and "conditioner" in err, err
 
 
-def test_cesium_generate_writes_a_video_with_sound(h3_checkpoint, tmp_path, capsys):
-    from cesium import cli
+def test_trio_generate_writes_a_video_with_sound(h3_checkpoint, tmp_path, capsys):
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     out = tmp_path / "h3.mp4"
@@ -154,9 +154,9 @@ def test_cesium_generate_writes_a_video_with_sound(h3_checkpoint, tmp_path, caps
     assert "h3 2 steps" in err and "decoder" in err, err
 
 
-def test_cesium_generate_draws_fasth3_videos(h3_checkpoint, h3_fasth3, tmp_path, capsys):
+def test_trio_generate_draws_fasth3_videos(h3_checkpoint, h3_fasth3, tmp_path, capsys):
     """`--fasth3 --draws 2`: two videos of the prompt from four forwards each, an mp4 apiece."""
-    from cesium import cli
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     bundle, _ = h3_fasth3
@@ -195,8 +195,8 @@ def test_cesium_generate_draws_fasth3_videos(h3_checkpoint, h3_fasth3, tmp_path,
     assert (tmp_path / "draft-0.mp4").read_bytes() != (tmp_path / "draft-1.mp4").read_bytes()
 
 
-def test_cesium_generate_splits_the_transformer_over_two_devices(h3_checkpoint, tmp_path, capsys):
-    from cesium import cli
+def test_trio_generate_splits_the_transformer_over_two_devices(h3_checkpoint, tmp_path, capsys):
+    from trio_engine import cli
 
     root, _ = h3_checkpoint
     out = tmp_path / "h3.mp4"

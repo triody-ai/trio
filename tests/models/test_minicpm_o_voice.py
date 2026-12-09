@@ -1,6 +1,6 @@
 """MiniCPM-o's voice against the vendor's token2wav, on the checkpoint's own weights and a recorded run of the
 vendor's (`scripts/minicpm_o_voice.py` writes one, on a card), when both are at hand:
-CESIUM_MINICPM_O=/path/to/the/snapshot and CESIUM_MINICPM_O_VOICE=/path/to/voice.pt.
+TRIO_MINICPM_O=/path/to/the/snapshot and TRIO_MINICPM_O_VOICE=/path/to/voice.pt.
 
 The recording is of a voice and of a turn in it, a call of the vendor's `stream` a chunk: what the flow was given
 and made, what the vocoder was given and drew and made, and the waveform handed over.  It is made with the
@@ -17,14 +17,14 @@ import numpy as np
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import minicpm_o as mo
-from cesium.models.minicpm_o.hift import RATE, HiFT, Tail
-from cesium.recipe import START
+from trio_engine.engine import Engine
+from trio_engine.models import minicpm_o as mo
+from trio_engine.models.minicpm_o.hift import RATE, HiFT, Tail
+from trio_engine.recipe import START
 
-MODEL, VOICE = os.environ.get("CESIUM_MINICPM_O"), os.environ.get("CESIUM_MINICPM_O_VOICE")
+MODEL, VOICE = os.environ.get("TRIO_MINICPM_O"), os.environ.get("TRIO_MINICPM_O_VOICE")
 recorded = pytest.mark.skipif(
-    not (MODEL and VOICE), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no checkpoint and no recording"
+    not (MODEL and VOICE), reason="TRIO_MINICPM_O and TRIO_MINICPM_O_VOICE name no checkpoint and no recording"
 )
 GB = 1 << 30
 
@@ -138,6 +138,20 @@ def unit(stepper, codes: list[int], at: int, last: bool = False) -> torch.Tensor
     (((_, pcm), samples),) = stepper.step([row])[0]
     assert samples * 2 == len(pcm)
     return torch.from_numpy(np.frombuffer(pcm, dtype=np.int16).copy())
+
+
+@pytest.mark.model
+@pytest.mark.skipif(not MODEL, reason="TRIO_MINICPM_O names no checkpoint")
+def test_a_unit_of_no_codes_with_no_turn_being_spoken_is_handed_over_as_no_sound():
+    """A unit the speech decoder was given and said no code of, with no turn being spoken (Realtime-Venus's
+    task handed off just after a turn ended): its sound, none, is handed over as every unit's is.  A call's
+    reader counts the unit answered when its sound comes; when nothing came, it waited for the next turn's."""
+    stepper = mo.Wave(MODEL, steps=2, slots=1, longest=7.0)
+    Engine(START, "cpu", memory=2 * GB).add(stepper)
+    for last in (False, True):
+        row = SimpleNamespace(session=3, elements=[], to_pos=0, fresh=0, last=last, cond=("bytes", b"hers"))
+        assert stepper.step([row]) == [[(("bytes", b""), 0)]]
+    assert not stepper.turns
 
 
 @pytest.mark.model

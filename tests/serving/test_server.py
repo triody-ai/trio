@@ -1,6 +1,7 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import random
 import time
 from contextlib import contextmanager
 
@@ -9,16 +10,16 @@ import torch
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from cesium import api, pipeline
-from cesium.api import create_app
-from cesium.engine import Engine
-from cesium.events import Output
-from cesium.front import REFUSALS
-from cesium.models.llama import Llama
-from cesium.recipe import START
-from cesium.server import Server, Session
 from support.llama import make
 from support.serving import make_tokenizer, session_log
+from trio_engine import api, pipeline
+from trio_engine.api import create_app
+from trio_engine.engine import Engine
+from trio_engine.events import Output
+from trio_engine.front import REFUSALS
+from trio_engine.models.llama import Llama
+from trio_engine.recipe import START
+from trio_engine.server import Server, Session
 
 MB = 1 << 20
 
@@ -124,8 +125,8 @@ def test_what_a_row_makes_says_how_speech_and_a_picture_are_opened(server):
     """Orpheus is asked for speech with a prompt that names a voice, its own sampling under what the request
     names, and a clock on what is heard; a class-conditional DiT for a picture with a class's index, and a seed
     after it if there is one."""
-    from cesium import assembly
-    from cesium.models.snac import END_OF_PROMPT, END_OF_TEXT, ORPHEUS_SAMPLING, START
+    from trio_engine import assembly
+    from trio_engine.models.snac import END_OF_PROMPT, END_OF_TEXT, ORPHEUS_SAMPLING, START
 
     lm, tok = server.served.lm, server.served.tok
     made = assembly.Served(lm=lm, tok=tok, speech_pipeline=pipeline.orpheus(lm=lm.manifest.name), sample_rate=24000)
@@ -388,11 +389,33 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
     asyncio.run(asyncio.wait_for(main(), 10))
 
 
+def test_a_call_to_a_model_of_a_second_a_step_is_put_in_step_with_every_other():
+    """A model that takes ten frames a step (MiniCPM-o's second) batches the calls whose steps end on the same
+    beat: a call's first beat puts the frames of silence before its first that end its steps where every
+    call's do, on the beats one short of a multiple of ten.  A model of a frame a step puts none."""
+    from trio_engine.calls import Mic
+
+    frame, came = 3200, time.monotonic() - 1.0
+    for first, silence in ((13, 3), (20, 0), (29, 9)):
+        mic = Mic(frame, step=10)
+        mic.push(b"\1" * frame, at=came)
+        pcm, moved = mic.take(beat=first)
+        assert pcm == bytes(silence * frame) + b"\1" * frame and moved == silence * frame
+        assert (first + 10 - silence - 1) % 10 == 9  # its first step ends on the beat every call's does
+        mic.push(b"\2" * frame, at=came)
+        assert mic.take(beat=first + 1) == (b"\2" * frame, 0)  # and from then on, a frame a beat
+    # A model of a frame a step (Moshi, Hibiki, PersonaPlex) is in step at whatever beat its call picks up.
+    for first in random.Random(3).sample(range(1000), 20):
+        one = Mic(frame)
+        one.push(b"\3" * frame, at=came)
+        assert one.take(beat=first) == (b"\3" * frame, 0)
+
+
 def test_a_call_is_cut_to_the_servers_beat():
     """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
     which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame
     waits for the beat."""
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
@@ -426,7 +449,7 @@ def test_a_call_is_cut_to_the_servers_beat():
 def test_a_call_heard_as_it_comes_is_its_whole_frames():
     """Without the beat (`Server.ingress` "arrival", an ablation): each frame goes as soon as it is whole, none
     made up with silence, and what is short of a frame waits for the rest of it."""
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame = 3840
     mic = Mic(frame)
@@ -442,7 +465,7 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
     frame the beat went without is kept, a frame in hand.  Held and never needed for a window: let go then, down
     to the margin and no further.  Every move is counted, for the client to be told."""
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
@@ -477,7 +500,7 @@ def test_a_beat_the_server_is_late_to_is_no_miss_of_the_calls():
     call gives this beat the frame that was its own, nothing is let go, and the next beat, on time, finds its
     frame.  Read by when the server looked, the call had a frame too many, was let go of one, and went without
     at the next beat: a gap in what it hears, for the server's lateness."""
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame = 3840
     mic = Mic(frame)
@@ -503,7 +526,7 @@ def test_a_late_frame_is_kept_and_costs_the_call_one_beat_once():
     and the frame is the call's in hand from then on.  The call is told to start its frames later.  Whether it
     does, and the beat its turning leaves without a frame takes the one in hand, or does not, and its next frame
     is as late, no beat goes without it again."""
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame = 3840
     mic = Mic(frame)
@@ -527,9 +550,9 @@ def test_calls_out_of_step_are_given_on_one_beat():
     import time
     from types import SimpleNamespace
 
-    from cesium import pipeline
-    from cesium.calls import Mic
-    from cesium.models.moshi import FRAME
+    from trio_engine import pipeline
+    from trio_engine.calls import Mic
+    from trio_engine.models.moshi import FRAME
 
     frame = 2 * FRAME
     appends, said = [], []
@@ -538,6 +561,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     )
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -589,9 +613,9 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     import time
     from types import SimpleNamespace
 
-    from cesium import pipeline
-    from cesium.calls import Mic
-    from cesium.models.moshi import FRAME
+    from trio_engine import pipeline
+    from trio_engine.calls import Mic
+    from trio_engine.models.moshi import FRAME
 
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
@@ -601,6 +625,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     )
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -671,9 +696,9 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     import time
     from types import SimpleNamespace
 
-    from cesium import pipeline
-    from cesium.calls import Mic
-    from cesium.models.moshi import FRAME
+    from trio_engine import pipeline
+    from trio_engine.calls import Mic
+    from trio_engine.models.moshi import FRAME
 
     frame, period = 2 * FRAME, FRAME / 24000
     given, told = [], []
@@ -688,6 +713,7 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)), paced=[], clocks={})
     server = SimpleNamespace(
         mics={},
+        echoes={},
         held={7: call},
         epoch=time.monotonic(),
         served=SimpleNamespace(
@@ -727,10 +753,10 @@ def test_the_beat_is_the_first_calls():
     import time
     from types import SimpleNamespace
 
-    from cesium import pipeline
-    from cesium.calls import Mic
-    from cesium.engine import Clock
-    from cesium.models.moshi import FRAME
+    from trio_engine import pipeline
+    from trio_engine.calls import Mic
+    from trio_engine.engine import Clock
+    from trio_engine.models.moshi import FRAME
 
     frame, period = 2 * FRAME, FRAME / 24000
 
@@ -738,6 +764,7 @@ def test_the_beat_is_the_first_calls():
         given = []
         return SimpleNamespace(
             mics={},
+            echoes={},
             held=held,
             epoch=time.monotonic() - 0.037,  # a beat the server's start put 37 ms before now, and every period
             served=SimpleNamespace(
@@ -787,7 +814,7 @@ def test_a_beat_missed_is_made_good():
     nothing of its audio is let go: it is to have a frame in hand from here."""
     import time
 
-    from cesium.calls import Mic
+    from trio_engine.calls import Mic
 
     frame = 3840
     mic = Mic(frame)

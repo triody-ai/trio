@@ -14,10 +14,10 @@ import sys
 import time
 from collections import defaultdict
 
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.models import decoder
-from cesium.recipe import START
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models import decoder
+from trio_engine.recipe import START
 
 
 def main() -> None:

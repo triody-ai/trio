@@ -85,7 +85,7 @@ jobs:
       - name: No card is kept
         if: always()
         run: |
-          scripts/ci/runpod_gpu.sh sweep 0 "cesium-ci-$GITHUB_RUN_ID-"
+          scripts/ci/runpod_gpu.sh sweep 0 "trio-ci-$GITHUB_RUN_ID-"
           scripts/ci/runpod_gpu.sh sweep 60
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}

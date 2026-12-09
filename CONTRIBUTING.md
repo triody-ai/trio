@@ -1,6 +1,6 @@
 # Contributing
 
-[docs/DESIGN.md](docs/DESIGN.md) says what cesium holds to and why. This
+[docs/DESIGN.md](docs/DESIGN.md) says what trio holds to and why. This
 page is how a change is made and what it has to pass.
 
 ## Setting up
@@ -36,7 +36,7 @@ scripts/check --gpu                  # prints the change's tests that need a car
 
 ## The components
 
-cesium is these, in the order they depend on one another. A component
+trio is these, in the order they depend on one another. A component
 imports only rows above it, and only the ones its row names, so a change
 reaches only the rows below it.
 
@@ -50,19 +50,18 @@ reaches only the rows below it.
 | `catalog` | what is served: a row a pipeline, and what each row makes of a checkpoint | `catalog.py`, `assembly.py` | structures, models, engine | `tests/serving/test_catalog.py` |
 | `readings` | what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept | `bench/`, `bench/journals/` | core, structures, engine | `tests/bench/` |
 | `serving` | the servers: the front every one has, the API, calls and their wires.  It needs no model | `front.py`, `server.py`, `api.py`, `calls.py`, `rtc.py` | structures, engine, catalog, readings | `tests/serving/` |
-| `videos` | the MiniMax-H3 server, on the same front | `videos.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py` |
-| `bench` | `cesium bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
+| `videos` | the video servers, MiniMax-H3's and Self-Forcing's, on the same front | `videos.py`, `live.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py`, `tests/serving/test_live.py` |
+| `bench` | `trio bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
 | `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |
 | `playground` | the pages for a browser, a program of its own | `playground/` | serving | `tests/programs/test_playground.py` |
 | `livekit` | the LiveKit realtime model, a program of its own | `integrations/livekit/` | serving | `tests/programs/test_livekit.py` |
-| `island` | taco, in the Mac's notch: Claude Code's sessions, and a task handed to one.  A program of its own | `island/` | nothing | `tests/programs/test_island.py` |
 | `docs` | what the outside reads | `docs/`, `README.md`, `mkdocs.yml` | catalog | `mkdocs build --strict`, `tests/serving/test_catalog.py` |
 | `ci` | what CI and a release are decided by | `.github/scripts/`, `scripts/check`, `CONTRIBUTING.md` | nothing | `tests/ci/` |
 
 The table is `.github/scripts/components.py`, and it is what holds: a
 check reads every import of the package (the ones inside functions too)
 and refuses one that goes to a row its own row does not name, a ring of
-modules, and a program of its own that imports cesium. It says what to
+modules, and a program of its own that imports trio_engine. It says what to
 do about each. A new dependency between two rows is a line in the table,
 in the pull request, where it is seen.
 
@@ -73,11 +72,11 @@ one model runs those. A change under all the models (a kernel, the
 stepper's contract) runs a model of each way to advance, three files
 however many models there are; every model's tests run at night.
 
-A component is optimized alone. `cesium bench <pipeline>` says what a
+A component is optimized alone. `trio bench <pipeline>` says what a
 batch of each stepper costs (a batch, a row, a token): read it before and
 after. A change to how the scheduler packs or dates a step is held to the
 runs kept in `bench/journals/`, replayed on a CPU by `tests/bench`; keep a
-run of your own on a card with `cesium bench ... --keep`.
+run of your own on a card with `trio bench ... --keep`.
 
 ## What a commit is held to
 
@@ -151,14 +150,14 @@ is reverted, before anything else merges.
   | `engine/` | the engine, its workers, a captured graph | steppers whose outputs are known; the same computation run eagerly |
   | `serving/` | a server | what the engine gives for the same request, and the contract of its API: not transformers again |
   | `bench/` | the benchmark | its own definitions, on journals written by hand |
-  | `programs/` | the playground, the LiveKit plugin, the island | a server's API; the island's own tests |
+  | `programs/` | the playground, the LiveKit plugin | a server's API |
   | `ci/` | what CI and a release are decided by | their rules |
 
 - No test waits a while and looks. Not to catch a race, and not to say
   something is fast: on a busy machine both fail for no fault of the
   code, and then nobody believes a red run. A bound the code keeps
   whatever the machine does ("not before its timeout") is a test; "within
-  two seconds" is a benchmark, and benchmarks are `cesium bench`'s. An
+  two seconds" is a benchmark, and benchmarks are `trio bench`'s. An
   order of events is forced with an event, not hoped for with a sleep.
 - A test goes through the interface of what it tests. One that reads a
   private field, or stands a `SimpleNamespace` in for a class, turns red
@@ -200,10 +199,10 @@ What a check can hold, a check holds. These are the ones it cannot:
 ## What the outside holds a server by
 
 Four things, and a change to any of them is a change to someone's
-deployment: the HTTP API, the flags of `cesium serve`, the names of the
+deployment: the HTTP API, the flags of `trio serve`, the names of the
 metrics (`/metrics`), and the events of a call (`/v1/realtime`). Change
 one, and the old stays for a minor release, says so when it is used, and
-the change is in CHANGELOG.md. `python/cesium/front.py` is what every
+the change is in CHANGELOG.md. `python/trio_engine/front.py` is what every
 server has whatever it serves; a thing every server should do goes there,
 once.
 
@@ -221,8 +220,8 @@ workflow and by nothing else.
    changed. On the machine they were measured on:
 
    ```bash
-   cesium bench personaplex                                       # the calls a machine keeps on time: not 10% under the last release's
-   cesium bench personaplex --workload call-hour --levels 64      # an hour of calls: none late, and the arena flat (cesium:arena_used_bytes)
+   trio bench personaplex                                       # the calls a machine keeps on time: not 10% under the last release's
+   trio bench personaplex --workload call-hour --levels 64      # an hour of calls: none late, and the arena flat (trio:arena_used_bytes)
    ```
 
    and on the hardware CI does not rent, `pytest -m gpu` (two GPUs, and

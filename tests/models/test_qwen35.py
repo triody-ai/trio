@@ -3,11 +3,11 @@
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.models.qwen35 import Qwen35
-from cesium.recipe import START
 from support.llama import hf_generate
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.models.qwen35 import Qwen35
+from trio_engine.recipe import START
 
 transformers = pytest.importorskip("transformers")
 
@@ -45,7 +45,7 @@ def make(path):
     return model
 
 
-def cesium_generate(path, prompts, n, max_num_batched_tokens=64):
+def trio_generate(path, prompts, n, max_num_batched_tokens=64):
     engine = Engine(START, "cpu", memory=32 * MB)
     lm = Qwen35(str(path), dtype=torch.float32, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens)
     engine.add(lm)
@@ -69,6 +69,6 @@ def test_matches_transformers(tmp_path):
     model = make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95, 96]]
     expected = [hf_generate(model, p, 8) for p in prompts]
-    assert cesium_generate(tmp_path, prompts, 8) == expected
+    assert trio_generate(tmp_path, prompts, 8) == expected
     # Chunked prefill carries the recurrent state across chunks.
-    assert cesium_generate(tmp_path, prompts, 8, max_num_batched_tokens=4) == expected
+    assert trio_generate(tmp_path, prompts, 8, max_num_batched_tokens=4) == expected

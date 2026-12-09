@@ -370,7 +370,7 @@ fn a_refused_truncate_changes_nothing() {
     assert_eq!(s.sessions[&1].streams[2].head(), head);
     assert_eq!(
         s.truncate(1, 0, 0),
-        Err("cannot truncate a node that writes more than one stream".into())
+        Err("cannot truncate a node whose streams do not advance together".into())
     );
 }
 
@@ -1023,6 +1023,22 @@ fn paced_call(s: &mut Scheduler, p: Pipeline, period_ns: u64) -> (usize, usize) 
 }
 
 #[test]
+fn silence_given_before_a_calls_first_frame_dates_the_call_by_its_frame() {
+    let (mut s, _, p) = duplex_sched();
+    let period = 80_000_000;
+    let (mic, _) = paced_call(&mut s, p, period);
+    // A server puts two frames of silence before a call's first, that its frames make a step of the model
+    // on the server's beat.  Given together at one second, they date the call by its frame, the last: what
+    // is made of it is due a period later, and the silence was due before.
+    let frame = (Payload::Bytes(vec![0, 0]), 1);
+    let given = [frame.clone(), frame.clone(), frame];
+    s.append(1, mic, &given, 1_000_000_000).unwrap().unwrap();
+    let clock = s.sessions[&1].streams[mic].clock.unwrap();
+    assert_eq!(clock.time_ns(2), 1_000_000_000 + period);
+    assert_eq!(clock.time_ns(0), 1_000_000_000 - period);
+}
+
+#[test]
 fn a_call_is_dated_by_when_its_first_frame_is_given() {
     let (mut s, _, p) = duplex_sched();
     let period = 80_000_000;
@@ -1669,9 +1685,9 @@ fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
     assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4, 6, 6]);
     // And the door owes such a call its window, the prompt in it, and the page it is writing: three and one.
     let spec = s.steppers[1].spec.clone();
-    assert_eq!(kv_bound(&spec, 2, 1 << 30), Some(3 + 1));
+    assert_eq!(kv_bound(&spec, 2, 1 << 30, 0, 0), Some(3 + 1));
     // A prompt that fills the window keeps a page of the newest after it.
-    assert_eq!(kv_bound(&spec, 6, 1 << 30), Some(3 + 1 + 1));
+    assert_eq!(kv_bound(&spec, 6, 1 << 30, 0, 0), Some(3 + 1 + 1));
 }
 
 /// Calls: a microphone left open, an encoder a page a frame, a model that keeps a window of six
@@ -1854,7 +1870,7 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     let seen: Vec<(StepperId, u64, f64)> = late
         .steppers
         .iter()
-        .map(|&(st, r, t, _)| (st, r.rows, t))
+        .map(|b| (b.stepper, b.once.rows, b.seconds))
         .collect();
     assert_eq!(seen.len(), 2);
     assert!(seen.iter().all(|&(_, rows, _)| rows == 2));
@@ -1862,6 +1878,11 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
         (seen[0].2 - 0.030).abs() < 1e-6 && (seen[1].2 - 0.070).abs() < 1e-6,
         "{seen:?}"
     );
+    // Asked of the call that is open, the door foresees the round as it is: that call's rows, once.
+    let now = s.foreseen(1).unwrap();
+    assert_eq!(now.beat_ns, 90_000_000);
+    assert!(now.steppers.iter().all(|b| b.once.rows == 1 && b.then == 0));
+    assert!(s.foreseen(2).is_none());
     // Measured without the door's foresight, it is let in, and is let go of again for what follows.
     s.turn(|k| k.admit_late = true);
     call(&mut s, 2).unwrap();
@@ -2262,26 +2283,26 @@ fn a_window_of_kv_is_bounded_by_the_window_and_a_prompt_longer_than_it() {
     };
     let any = 1 << 30; // a call that may go on as long as it likes
     assert_eq!(
-        kv_bound(&spec(0, 4096), 300, any),
+        kv_bound(&spec(0, 4096), 300, any, 0, 0),
         None,
         "it keeps everything"
     );
-    assert_eq!(kv_bound(&spec(2048, 4096), 300, any), Some(129));
-    assert_eq!(kv_bound(&spec(2048, 4096), 2048, any), Some(129));
+    assert_eq!(kv_bound(&spec(2048, 4096), 300, any, 0, 0), Some(129));
+    assert_eq!(kv_bound(&spec(2048, 4096), 2048, any, 0, 0), Some(129));
     // A call that may say only 375 frames, half a minute, never fills its window: 675 positions.
-    assert_eq!(kv_bound(&spec(2048, 4096), 300, 375), Some(43 + 1));
-    assert_eq!(kv_bound(&spec(2048, 4096), 300, 5000), Some(129));
+    assert_eq!(kv_bound(&spec(2048, 4096), 300, 375, 0, 0), Some(43 + 1));
+    assert_eq!(kv_bound(&spec(2048, 4096), 300, 5000, 0, 0), Some(129));
     // And that is as far back as a step of it ever reads, which is what the door reckons its round with.
-    assert_eq!(kept(&spec(2048, 4096), 300, 375), Some(675));
-    assert_eq!(kept(&spec(2048, 4096), 300, any), Some(2048));
-    assert_eq!(kept(&spec(0, 4096), 300, 375), None);
+    assert_eq!(kept(&spec(2048, 4096), 300, 375, 0, 0), Some(675));
+    assert_eq!(kept(&spec(2048, 4096), 300, any, 0, 0), Some(2048));
+    assert_eq!(kept(&spec(0, 4096), 300, 375, 0, 0), None);
     // Longer than the window, a prompt runs a chunk at a time with the window before it.
     assert_eq!(
-        kv_bound(&spec(2048, 4096), 3000, any),
+        kv_bound(&spec(2048, 4096), 3000, any, 0, 0),
         Some(2048 / 16 + 3000_usize.div_ceil(16) + 1)
     );
     assert_eq!(
-        kv_bound(&spec(2048, 512), 3000, any),
+        kv_bound(&spec(2048, 512), 3000, any, 0, 0),
         Some(2048 / 16 + 512 / 16 + 1)
     );
 }
@@ -2643,4 +2664,103 @@ fn a_stall_is_no_part_of_the_jitter() {
         st.ran(Resource::default(), 0.050, Some(0.010));
     }
     assert_eq!(st.jitter(), spread);
+}
+
+#[test]
+fn a_prompt_rides_with_the_calls_in_the_time_they_leave_it_and_the_rest_goes_later() {
+    let (mut s, page_class, call) = calls();
+    // The model, which runs prompts and positions as one batch, takes 1 ms a batch and 1 ms a position.
+    for rows in 1..=4u64 {
+        for tokens in [rows, rows + 8, rows + 30] {
+            for ctx in [0, 600] {
+                let r = Resource {
+                    rows,
+                    tokens,
+                    tokens_ctx: ctx * tokens,
+                    state_bytes: 0,
+                };
+                s.steppers[1].cost.update(r, 0.001 + 0.001 * tokens as f64);
+            }
+        }
+    }
+    // Call 1 is talking, ten frames a second; a session comes with forty positions of prompt.
+    call(&mut s, 1).unwrap();
+    let clock = Clock {
+        start_ns: 1_000_000_000,
+        rate: 10.0,
+        lead_ns: 0,
+    };
+    s.clock(1, 0, clock).unwrap();
+    frame(&mut s, page_class, &[1]);
+    let mut whole = Pipeline::default();
+    whole.outputs = whole.add("lm", "lm", None, &["text"], 64);
+    let sampling = SamplingParams {
+        max_new: 0,
+        ..Default::default()
+    };
+    s.open(
+        2,
+        whole,
+        HashMap::from([(0, Payload::Tokens(vec![2; 40]))]),
+        HashMap::from([(0, sampling)]),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let guard = s.guard_ns(1);
+    // 12 ms before the next frame's step has to start: a batch of the prompt alone, over by then.
+    let (_, go) = s.ahead(1, 0).unwrap();
+    let l = s.schedule(go - 12_000_000 - guard);
+    let first = rows(&l);
+    assert_eq!(first.len(), 1);
+    assert!(
+        (1..=11).contains(&first[0].1),
+        "a chunk over by the frame's step: {first:?}"
+    );
+    let predicted = s.predict(1, l[0].resource).unwrap();
+    assert!(predicted <= 0.012 + 1e-9, "{predicted}");
+    s.complete(l[0].id, vec![StepOutput::nothing()], predicted)
+        .unwrap();
+    // The frame comes, the call's position due at 1.1 s, 10 ms ahead.  While the encoder reads it, a chunk
+    // of the prompt that is foreseen to be over by when the position has to start; then the position, and
+    // of the prompt what fits beside it before its deadline.
+    s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)], 0).unwrap();
+    let due = 1_100_000_000;
+    let mut now = due - 10_000_000 - guard;
+    let (_, go) = s.ahead(1, now).unwrap();
+    let l = s.schedule(now);
+    let ear = l.iter().find(|b| b.stepper == 0).unwrap();
+    s.complete(ear.id, vec![encode(page_class, &ear.steps[0].kind)], 0.0)
+        .unwrap();
+    let second = rows(&l);
+    assert!(second.len() == 1 && second[0].0 == 2, "{second:?}");
+    let model = l.iter().find(|b| b.stepper == 1).unwrap();
+    let predicted = s.predict(1, model.resource).unwrap();
+    assert!(now + (predicted * 1e9) as u64 <= go + 1, "{second:?}");
+    // It is over in a millisecond, sooner than foreseen, which leaves time beside the position.
+    s.complete(model.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
+    now += 1_000_000;
+    let l = s.schedule(now);
+    let both = rows(&l);
+    assert!(
+        both.len() == 2 && both[0] == (1, 1) && both[1].0 == 2,
+        "{both:?}"
+    );
+    let predicted = s.predict(1, l[0].resource).unwrap();
+    assert!(
+        now + (predicted * 1e9) as u64 <= due - guard + 1,
+        "{both:?}"
+    );
+    s.complete(
+        l[0].id,
+        vec![StepOutput::token(7), StepOutput::nothing()],
+        predicted,
+    )
+    .unwrap();
+    // With nothing coming that can still be on time, the rest goes as far as the stepper takes.
+    let read = first[0].1 + second[0].1 + both[1].1;
+    assert_eq!(rows(&s.schedule(due + 100_000_000)), [(2, 40 - read)]);
 }

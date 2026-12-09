@@ -722,6 +722,21 @@ fn a_stream_its_reader_closes_ends_its_stretch_as_far_as_who_began_it() {
     }
     assert_eq!(told.iter().filter(|&&cut| cut).count(), 1, "{told:?}");
     assert!(told[0]);
+    // The client is told where: the first token the lm said knowing it.
+    let cuts: Vec<u64> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Cut { stream, pos, .. } if stream == "lm.text" => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    let first = events.iter().find_map(|e| match e {
+        Event::Output {
+            stream, element, ..
+        } if stream == "lm.text" => Some(element.pos),
+        _ => None,
+    });
+    assert_eq!((cuts.len(), cuts.first().copied()), (1, first));
     assert_eq!(script.voice[2], (vec![-1], 0, vec![], true));
     assert_eq!(
         (positions(&events, "wav.pcm"), paused(&events, "wav.pcm")),
@@ -768,6 +783,63 @@ fn a_step_in_flight_when_its_stretch_is_cut_lands_on_nothing() {
         (0, 1)
     );
     assert!(!s.is_empty(), "the call goes on");
+}
+
+#[test]
+fn what_a_cut_node_made_while_its_step_was_out_is_dropped() {
+    let (mut s, pages, mic) = call();
+    let mut script = Script {
+        pages,
+        // A turn begun, and a page more of it said by a step that is out when the cut comes.
+        lm: VecDeque::from([
+            (7, Some(false)),
+            (8, Some(false)),
+            (0, None),
+            (0, None),
+            (0, None),
+        ]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
+        .unwrap();
+    let hidden = stream(&s, "lm.hidden");
+    let flying = loop {
+        let mut batches = s.schedule(0);
+        assert!(!batches.is_empty(), "the lm never said its second page");
+        let at = batches.iter().position(|l| {
+            l.stepper == LM
+                && l.steps
+                    .iter()
+                    .any(|step| matches!(step.kind, StepKind::Autoregressive { sample: true, .. }))
+        });
+        if let (Some(at), 1) = (at, s.sessions[&1].streams[hidden].head()) {
+            break batches.swap_remove(at);
+        }
+        for l in batches {
+            let answer = |step: &Step| script.answer(l.stepper, &step.kind);
+            let outs = l.steps.iter().map(answer).collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+    };
+    let free = s.arena.available(script.pages);
+    s.close(1, stream(&s, "wav.pcm")).unwrap();
+    let answer = |step: &Step| script.answer(LM, &step.kind);
+    let outs = flying.steps.iter().map(answer).collect();
+    s.complete(flying.id, outs, 0.001).unwrap();
+    // The page it said belongs to a turn that is over: the voice is not given it, and the arena has it back.
+    let head = s.sessions[&1].streams[hidden].head();
+    assert_eq!(head, 1);
+    assert!(s.sessions[&1].streams[hidden].closed().is_some());
+    assert!(s.arena.available(script.pages) > free);
+    // Its next step tells it, and the client hears where.
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)], 0)
+        .unwrap();
+    let events = script.run(&mut s);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::Cut { stream, .. } if stream == "lm.text")));
+    assert_eq!(s.sessions[&1].streams[hidden].head(), 1);
 }
 
 #[test]

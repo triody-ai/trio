@@ -1,7 +1,7 @@
 """An image from DiT, with OpenAI's client.  DiT is class-conditional: the prompt is an ImageNet class, 0 to 999.
 
-cesium convert-dit facebook/DiT-XL-2-256 --out dit-xl-2-256
-cesium serve dit-xl-2-256
+trio convert-dit facebook/DiT-XL-2-256 --out dit-xl-2-256
+trio serve dit-xl-2-256
 pip install openai
 python examples/image.py 207          # a golden retriever
 """

@@ -13,7 +13,7 @@
 All share the Volume `cesium-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
 and the text encoder's shards up to the layer H3 conditions on.
-`generate` runs `cesium generate --pipeline h3` against that cache,
+`generate` runs `trio generate --pipeline h3` against that cache,
 offline, and brings the mp4 back.
 """
 
@@ -24,15 +24,15 @@ from pathlib import Path
 
 import modal
 
-from cesium.recipe import START
+from trio_engine.recipe import START
 
 ROOT = Path(__file__).resolve().parent.parent
 HF = "/root/.cache/huggingface"
 REPO = "MiniMaxAI/MiniMax-H3"
-#: The text encoder's hidden state H3 reads is the one after this many layers (cesium.models.h3.ENCODER_LAYER).
+#: The text encoder's hidden state H3 reads is the one after this many layers (trio_engine.models.h3.ENCODER_LAYER).
 ENCODER_LAYER = 50
 
-app = modal.App("cesium-h3")
+app = modal.App("trio-h3")
 hf_cache = modal.Volume.from_name("cesium-hf-cache", create_if_missing=True)
 
 fetch = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub[hf_xet]>=1.0")
@@ -64,21 +64,21 @@ image = (
         "torchaudio==2.8.0",
     )
     .pip_install("flash-attn-4==4.0.0b38")  # FlashAttention-4 (CuTe DSL) on Blackwell; a layer of its own
-    .add_local_dir(ROOT / "core", "/root/cesium/core", copy=True)
-    .add_local_dir(ROOT / "python", "/root/cesium/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
-    .add_local_file(ROOT / "Cargo.toml", "/root/cesium/Cargo.toml", copy=True)
-    .add_local_file(ROOT / "pyproject.toml", "/root/cesium/pyproject.toml", copy=True)
-    .add_local_file(ROOT / "README.md", "/root/cesium/README.md", copy=True)
-    .add_local_file(ROOT / "LICENSE", "/root/cesium/LICENSE", copy=True)
-    .run_commands("cd /root/cesium && pip install --no-build-isolation -e .")
-    .env({"CESIUM_EXT": f"{HF}/cesium/ext"})  # `build_native_vsa`'s extension, where the Volume is mounted
-    .add_local_dir(ROOT / "tests", "/root/cesium/tests", ignore=["**/__pycache__"])
-    .add_local_dir(ROOT / "bench" / "h3", "/root/cesium/bench/h3", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "core", "/root/trio/core", copy=True)
+    .add_local_dir(ROOT / "python", "/root/trio/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
+    .add_local_file(ROOT / "Cargo.toml", "/root/trio/Cargo.toml", copy=True)
+    .add_local_file(ROOT / "pyproject.toml", "/root/trio/pyproject.toml", copy=True)
+    .add_local_file(ROOT / "README.md", "/root/trio/README.md", copy=True)
+    .add_local_file(ROOT / "LICENSE", "/root/trio/LICENSE", copy=True)
+    .run_commands("cd /root/trio && pip install --no-build-isolation -e .")
+    .env({"TRIO_EXT": f"{HF}/cesium/ext"})  # `build_native_vsa`'s extension, where the Volume is mounted
+    .add_local_dir(ROOT / "tests", "/root/trio/tests", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "bench" / "h3", "/root/trio/bench/h3", ignore=["**/__pycache__"])
 )
 
 
 #: FastVideo's native sm_100a VSA forward (fastvideo-kernel 0.3.5's csrc/attention/block_sparse_sm100a.cu, Apache-2.0)
-#: and the build of it against this image's torch: `cesium.kernels.native`.
+#: and the build of it against this image's torch: `trio_engine.kernels.native`.
 FASTVIDEO_KERNEL = (
     "https://files.pythonhosted.org/packages/db/5b/b4882ba5273402c1c51d87be79a19838978a7f587bf4a459"
     "d655ce4b5147/fastvideo_kernel-0.3.5.tar.gz"
@@ -226,7 +226,7 @@ def check_fasth3() -> dict:
     float32 and rounded once (ours), and the low-rank product taken in bfloat16 first, to see which they did."""
     from safetensors import safe_open
 
-    from cesium.models import h3, loader
+    from trio_engine.models import h3, loader
 
     adapter = h3.Student.load(_fasth3()).adapter
     todo = loader.edits(adapter)
@@ -283,7 +283,7 @@ def _whole(vsa: bool = False) -> str:
 @app.function(image=fetch, volumes={HF: hf_cache}, cpu=8, memory=8192, timeout=3600)
 def download_fasth3_whole(vsa: bool = False) -> None:
     """FastH3 itself, the dense student's whole transformer (66 GB): its adapter's low-rank pairs only approximate
-    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so cesium loads these where they are.  With
+    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so trio loads these where they are.  With
     `vsa`, the student trained with sparse attention (70 GB: its 50 compression gates more)."""
     import os
     import time
@@ -303,7 +303,7 @@ def download_fasth3_whole(vsa: bool = False) -> None:
 @app.function(image=native_build, volumes={HF: hf_cache}, cpu=4, memory=8192, timeout=1800)
 def build_native_vsa() -> str:
     """The native VSA extension, built in the image against torch 2.8 and CUDA 12.8, into the Volume
-    (`{HF}/cesium/ext`, the GPU images' CESIUM_EXT).  Not imported here: it links the driver, which a CPU lacks."""
+    (`{HF}/cesium/ext`, the GPU images' TRIO_EXT).  Not imported here: it links the driver, which a CPU lacks."""
     import glob
     import shutil
     import site
@@ -325,7 +325,7 @@ def _fasth3() -> str:
 def _pytest(*args: str) -> None:
     import subprocess
 
-    code = subprocess.call(["pytest", "-q", "-p", "no:cacheprovider", *args], cwd="/root/cesium")
+    code = subprocess.call(["pytest", "-q", "-p", "no:cacheprovider", *args], cwd="/root/trio")
     if code:
         raise SystemExit(code)
 
@@ -391,7 +391,7 @@ def probe() -> None:
                     return F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
 
             runs[b.name] = timed(sdpa)
-        from cesium.kernels.flash import full_attention
+        from trio_engine.kernels.flash import full_attention
 
         runs["FA3"] = timed(lambda: full_attention(q[0], k[0], v[0]))
         ref = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
@@ -437,7 +437,7 @@ def probe() -> None:
         )
         a = torch.randn(2, 32, 207, device="cuda")
         print(f"audio VAE: {timed(lambda: audio.decode(a, return_dict=False), 2):.2f} s")
-    from cesium import video
+    from trio_engine import video
 
     pixels = ((frames[0].float().clamp(-1, 1) + 1) * 127.5).to(torch.uint8).permute(1, 2, 3, 0).cpu().numpy()
     sound = np.zeros((2, 165_600), dtype=np.float32)
@@ -461,8 +461,8 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
     import time
 
     if profile:
-        os.environ["CESIUM_PROFILE"] = profile  # the workers inherit it
-    from cesium import cli
+        os.environ["TRIO_PROFILE"] = profile  # the workers inherit it
+    from trio_engine import cli
 
     # This process schedules: on several devices it never touches one, so it asks nvidia-smi what there is.
     gpus = (
@@ -534,8 +534,8 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
     import sys
 
     if profile:
-        os.environ["CESIUM_PROFILE"] = profile
-    sys.path.insert(0, "/root/cesium/bench/h3")
+        os.environ["TRIO_PROFILE"] = profile
+    sys.path.insert(0, "/root/trio/bench/h3")
     import urgent
 
     out = Path("/tmp/urgent")
@@ -642,8 +642,8 @@ def tasks4(
     from diffusers.modular_pipelines.minimax_h3.references import MiniMaxH3AudioReference, MiniMaxH3ImageReference
     from PIL import Image
 
-    from cesium import assembly
-    from cesium.models import h3
+    from trio_engine import assembly
+    from trio_engine.models import h3
 
     gpus = (
         subprocess.run(
@@ -820,8 +820,8 @@ def fasth3_b200(prompt: str, draws: int = 4) -> dict:
     import json
     import time
 
-    from cesium import assembly
-    from cesium.models import h3
+    from trio_engine import assembly
+    from trio_engine.models import h3
 
     model, out = _snapshot(), Path(HF) / "cesium" / "fasth3"
     out.mkdir(parents=True, exist_ok=True)
@@ -879,9 +879,9 @@ def probe_decoder() -> dict:
     import torch
     from diffusers import AutoencoderKLMiniMaxH3
 
-    from cesium import video
-    from cesium.group import Group
-    from cesium.models import h3
+    from trio_engine import video
+    from trio_engine.group import Group
+    from trio_engine.models import h3
 
     vae = AutoencoderKLMiniMaxH3.from_pretrained(Path(_snapshot()) / "vae", torch_dtype=torch.bfloat16).cuda().eval()
     n = vae.tokens_chunk_size + vae.token_overlap
@@ -948,9 +948,9 @@ def _step_profile(t, cv) -> dict:
     import torch.nn.functional as F
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
-    from cesium.group import Group
-    from cesium.models import h3
-    from cesium.worker import KINDS
+    from trio_engine.group import Group
+    from trio_engine.models import h3
+    from trio_engine.worker import KINDS
 
     out: dict = {"attention_kernel": f"{t.full_attention.__module__}.{t.full_attention.__name__}"}
     layout = t.ready(h3.Layout.t2va(207, cv, Group()))
@@ -1006,8 +1006,8 @@ def probe_step() -> dict:
     """Where one FastH3 step goes on one B200: the transformer alone (the student's weights), `_step_profile`."""
     import time
 
-    from cesium.engine import Engine, chunk_for
-    from cesium.models import h3
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models import h3
 
     model = _snapshot()
     cv = h3.Geometry.load(model).canvas()
@@ -1047,8 +1047,8 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
     import json
     import time
 
-    from cesium import assembly
-    from cesium.models import h3
+    from trio_engine import assembly
+    from trio_engine.models import h3
 
     model, out = _snapshot(), Path(HF) / "cesium" / ("fasth3-single-vsa" if vsa else "fasth3-single")
     out.mkdir(parents=True, exist_ok=True)
@@ -1081,7 +1081,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
         )
         import torch
 
-        from cesium.kernels import dit, reference
+        from trio_engine.kernels import dit, reference
 
         x = torch.randn(4096, 14336, device="cuda", dtype=torch.bfloat16) * 3
         (q, scale), (q_ref, scale_ref) = dit.quantize_rows(x), reference.quantize_rows(x)
@@ -1153,7 +1153,7 @@ def _pair_union(engine, request, t) -> dict:
 
 
 def top_keep(t) -> int:
-    from cesium.models import h3
+    from trio_engine.models import h3
 
     return t.ready(h3.Layout.t2va(207, t.canvas, t.seq)).tiled.keep
 
@@ -1198,9 +1198,9 @@ def fp4_b200(prompt: str) -> dict:
 
     import torch
 
-    from cesium import assembly
-    from cesium.group import Group
-    from cesium.models import h3
+    from trio_engine import assembly
+    from trio_engine.group import Group
+    from trio_engine.models import h3
 
     model = _snapshot()
     a = argparse.Namespace(
@@ -1296,8 +1296,8 @@ def probe_vsa() -> dict:
 
     import torch
 
-    from cesium.kernels import select, sparse
-    from cesium.models import vsa
+    from trio_engine.kernels import select, sparse
+    from trio_engine.models import vsa
 
     _pytest("tests/kernels/test_kernels.py", "-k", "tile")
     dev, H, D, out = torch.device("cuda:0"), 56, 128, {}
@@ -1371,8 +1371,8 @@ def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
     import subprocess
     import time
 
-    from cesium import assembly
-    from cesium.models import h3
+    from trio_engine import assembly
+    from trio_engine.models import h3
 
     gpus = (
         subprocess.run(
@@ -1458,11 +1458,11 @@ def mixed4(prompt: str, steps: int) -> dict:
     import time
     import traceback
 
-    sys.path.insert(0, "/root/cesium/bench/h3")
+    sys.path.insert(0, "/root/trio/bench/h3")
     import mixed
 
-    from cesium import assembly
-    from cesium.models import h3
+    from trio_engine import assembly
+    from trio_engine.models import h3
 
     gpus = (
         subprocess.run(
@@ -1601,7 +1601,7 @@ def main(
     out: str = "h3.mp4",
     profile: str = "",
 ):
-    """`profile`: "h3:3" times the fourth step kernel by kernel on each device (CESIUM_PROFILE)."""
+    """`profile`: "h3:3" times the fourth step kernel by kernel on each device (TRIO_PROFILE)."""
     run = {1: generate, 4: generate4}[gpus]
     mp4 = run.remote(prompt, frames, height, width, steps, seed, profile)
     Path(out).write_bytes(mp4)

@@ -1,4 +1,4 @@
-"""MiniCPM-o 4.5 calls against SGLang-Omni's /v1/realtime, with SGLang-Omni's own client, read as cesium's are.
+"""MiniCPM-o 4.5 calls against SGLang-Omni's /v1/realtime, with SGLang-Omni's own client, read as trio's are.
 
 Run by scripts/hpc_sglang_omni_minicpm.sh in SGLang-Omni's environment, from its repository root (the client is
 its `benchmarks.duplex.client.run_session`, unchanged: 16 kHz PCM16 in packets of 80 ms, each sent when its

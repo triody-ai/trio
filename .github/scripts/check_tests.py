@@ -8,11 +8,11 @@ A directory of tests/ is a layer, with the oracle its tests are held to (CONTRIB
     engine/     the engine and its workers, with steppers whose outputs are known; a captured graph, against eager
     serving/    a server, against what the engine gives for the same request, and the contract of its API
     bench/      the benchmark, against its own definitions
-    programs/   the programs beside cesium (the playground, the LiveKit plugin), through a server's API
+    programs/   the programs beside trio (the playground, the LiveKit plugin), through a server's API
     ci/         what CI and a release are decided by
 
 What several tests share (the builders of tiny checkpoints, the oracles, a tiny server) is tests/support/, which
-is not collected.  A test file imports from there and from cesium, and never from another test file: a test that
+is not collected.  A test file imports from there and from trio_engine, and never from another test file: a test that
 imports a test takes its oracle, and its skips, with it.
 
 Run by pre-commit; says everything that is wrong and exits 1.

@@ -57,14 +57,19 @@ impl Scheduler {
             .ok_or("cannot truncate a stream the client gives")?;
         // Everything downstream is rewound too: refuse before touching anything.
         Self::rewindable(session, n)?;
+        let spec = &self.steppers[session.steppers[n]].spec;
+        session.nodes[n].keeps(spec, pos.min(session.streams[s].head()))?;
         self.rewind(id, n, pos);
         Ok(())
     }
 
-    /// Whether node `n` and everything downstream of it can be rewound.
+    /// Whether node `n` and everything downstream of it can be rewound.  A node that writes more than one stream
+    /// is, where its streams advance together, a position on each a step: they are cut at the same position.
     fn rewindable(session: &Session, n: usize) -> Result<(), String> {
-        if session.pipeline.nodes[n].outputs.len() > 1 {
-            return Err("cannot truncate a node that writes more than one stream".into());
+        let outputs = &session.pipeline.nodes[n].outputs;
+        let head = session.streams[outputs[0]].head();
+        if outputs.iter().any(|&s| session.streams[s].head() != head) {
+            return Err("cannot truncate a node whose streams do not advance together".into());
         }
         session.nodes[n].rewindable()?;
         session
@@ -80,7 +85,10 @@ impl Scheduler {
         let main = session.pipeline.nodes[n].outputs[0];
         // What a window read to make the positions it keeps, by what it has made so far: asked before they go.
         let made_of = session.nodes[n].made_of(&spec, &session.streams[main], pos);
-        let dropped = session.streams[main].truncate(pos);
+        let mut dropped = Vec::new();
+        for &s in &session.pipeline.nodes[n].outputs {
+            dropped.extend(session.streams[s].truncate(pos));
+        }
         let head = session.streams[main].head();
         session.lives[n] += 1;
         self.release_elements(dropped);

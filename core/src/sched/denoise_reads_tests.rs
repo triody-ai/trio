@@ -213,10 +213,10 @@ fn a_denoiser_behind_its_encoder_is_not_waited_for() {
     let steppers: Vec<StepperId> = batches.iter().map(|l| l.stepper).collect();
     assert_eq!(
         steppers,
-        vec![0, 1],
-        "the second's encoder, and the first's denoiser, now"
+        vec![1, 0],
+        "the first's denoiser, due first, and the second's encoder, now"
     );
-    assert_eq!(batches[1].steps[0].session, 1);
+    assert_eq!(batches[0].steps[0].session, 1);
     assert_eq!(s.wake(), None);
 }
 
@@ -314,10 +314,7 @@ fn only_a_denoiser_reads_more_than_one_stream() {
         )
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("only a denoising node reads more than one"),
-        "{err}"
-    );
+    assert!(err.contains("advances by a token reads one"), "{err}");
 }
 
 #[test]

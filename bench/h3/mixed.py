@@ -23,19 +23,19 @@ import sys
 import time
 from pathlib import Path
 
-from cesium import cli
-from cesium.models import h3
+from trio_engine import cli
+from trio_engine.models import h3
 
 sys.path.insert(0, str(Path(__file__).parent))
 from urgent import Batches, videos
 
-from cesium.bench import ruler
-from cesium.bench.ruler import Record
+from trio_engine.bench import ruler
+from trio_engine.bench.ruler import Record
 
 
 def on_time(v: dict) -> bool:
     """Whether every clip of a video was out by its clock: the first `wanted_within` after it came in, each next one
-    a second later (`Clock(came + within, 1.0)`, what a deadline makes of it).  The ruler's reading (plan/BENCH.md):
+    a second later (`Clock(came + within, 1.0)`, what a deadline makes of it).  The ruler's reading (bench ruler):
     a clip is a position, and late means here what it means everywhere."""
     records = [Record(0, "decoder.av", k, t - v["came"]) for k, t in enumerate(v["clips"])]
     return ruler.on_time(records, {"decoder.av": ruler.Clock(v["wanted_within"], 1.0, (0.0, 0.0, 0.0))}, 1)[0] == 1
