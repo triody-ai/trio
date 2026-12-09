@@ -132,11 +132,10 @@ Qwen3.8.
 
 ## taco
 
-taco is a voice in the Mac's notch. Say what you want done; what it
-cannot do itself, it hands to your local coding agent (Codex by default),
-and it tells you what came of it when the work is done. Its voice runs on
-MOSS-Live today and moves to a model served by trio next. It lives on the
-[`island` branch](https://github.com/triody-ai/trio/tree/island/island).
+[taco](island/README.md) is a voice in the Mac’s notch. Its voice can run
+through Trio, MOSS-Live, or OpenAI Realtime. It hands tasks to a local
+coding agent (Codex by default, with Claude Code and dsh available) and
+reads back the result.
 
 ## Contributing
 
