@@ -151,6 +151,19 @@ All fragments share one context and output budget. Limit the rate of new
 observations upstream. This endpoint does not provide rollover, voice
 activity detection or acoustic output.
 
+### Set an image budget
+
+Send `"image_patch_budgets": true` on start to discover the encoder's
+supported sizes. The first `input.accepted` on this model includes
+`"image_patch_budgets": [64, 128, 256]`. A client can then request a
+smaller grid for a subsequent image, for example
+`{"type":"image_url","image_url":{"url":"data:image/png;base64,...","max_patches":64}}`.
+Omitting the field keeps the 256-position ceiling. Each image has its
+own limit. The actual number of merged patches depends on aspect ratio.
+A 640 by 400 image takes 60 positions at 64 and 247 by default, plus
+the two image delimiters. The caller chooses image content and must
+preserve the coordinate frame when interpreting output.
+
 ### Continue after a sampled stop
 
 Set `pause_on_eos: true` on start to retain the sequence while a peer

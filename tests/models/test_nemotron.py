@@ -956,3 +956,64 @@ def test_live_eos_boundary(tmp_path, monkeypatch, mode):
         assert not server.held
     finally:
         server.close()
+
+
+def test_live_image_budget(tmp_path, monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import _image, create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(tmp_path, "t1t2t3")
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    server.served.eos = list(range(32))
+    got = []
+    step = server.served.lm.step
+
+    def record(rows):
+        got.extend((len(r.embeds), list(r.tokens)) for r in rows)
+        return step(rows)
+
+    server.served.lm.step = record
+    stream = io.BytesIO()
+    Image.new("RGB", (640, 400), "white").save(stream, "PNG")
+    url = "data:image/png;base64," + base64.b64encode(stream.getvalue()).decode()
+    server.start()
+    try:
+        encoder = server.served.encoder
+        assert encoder.fit(400, 640) == (416, 608)
+        for budget in (64, 128, 256):
+            for h, w in ((400, 640), (200, 200), (20, 80), (80, 20), (99, 81)):
+                x, y = encoder.fit(h, w, max_patches=budget)
+                assert x % 32 == y % 32 == 0
+                assert 0 < x * y <= budget * 1024
+        for invalid in (None, -1, 0, 32, 257, True, 64.0, "64", {}):
+            with pytest.raises(ValueError, match="budget"):
+                _image(server, {"url": url, "max_patches": invalid})
+        with TestClient(create_app(server)) as client, client.websocket_connect("/v1/duplex") as ws:
+            ws.send_json(
+                {
+                    "type": "start",
+                    "messages": [],
+                    "pause_on_eos": True,
+                    "image_patch_budgets": True,
+                    "temperature": 0,
+                    "max_tokens": 2,
+                }
+            )
+            assert ws.receive_json()["image_patch_budgets"] == [64, 128, 256]
+            assert ws.receive_json()["type"] == "paused"
+            image = {"type": "image_url", "image_url": {"url": url, "max_patches": 64}}
+            ws.send_json({"type": "append", "input_id": 1, "content": [image]})
+            assert ws.receive_json()["type"] == "input.accepted"
+            assert ws.receive_json()["type"] == "done"
+            assert len(got) == 2
+            assert got[1][0] == 60 and got[1][1][1:] == [19] + [-1] * 60 + [20]
+    finally:
+        server.close()

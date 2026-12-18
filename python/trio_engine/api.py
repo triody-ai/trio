@@ -129,8 +129,15 @@ def _image(server: Server, image):
         raise ValueError("image_url holds an image too large to decode") from None
     except (UnidentifiedImageError, OSError, IndexError):
         raise ValueError("image_url does not hold an image") from None
-    h, w = server.served.encoder.fit(img.height, img.width)
-    return server.served.encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
+    encoder = server.served.encoder
+    if isinstance(image, dict) and "max_patches" in image:
+        budget = image["max_patches"]
+        if type(budget) is not int or budget not in getattr(encoder, "image_patch_budgets", ()):
+            raise ValueError("unsupported image patch budget")
+        h, w = encoder.fit(img.height, img.width, max_patches=budget)
+    else:
+        h, w = encoder.fit(img.height, img.width)
+    return encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
 
 
 def _media(server: Server, messages: list) -> tuple[list, list]:
@@ -460,6 +467,8 @@ async def duplex(server: Server, ws: WebSocket):
         admitted = {"type": "input.accepted", "input_id": 0, "first_position": 0}
         if pause_on_eos:
             admitted["pause_on_eos"] = True
+        if body.get("image_patch_budgets") is True and (budgets := getattr(served.encoder, "image_patch_budgets", ())):
+            admitted["image_patch_budgets"] = budgets
         if replaced:
             admitted["image_replaced"] = True
         if body.get("cache_system") is True:

@@ -170,11 +170,15 @@ class Encoder(Stepper):
             name="encoder", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=self.hidden * 4
         )
 
-    def fit(self, height, width):
+    image_patch_budgets = (64, 128, 256)
+
+    def fit(self, height, width, *, max_patches=256):
+        if type(max_patches) is not int or max_patches not in self.image_patch_budgets:
+            raise ValueError("unsupported image patch budget")
         if not min(height, width) or max(height, width) > 4 * min(height, width):
             raise ValueError("expected an image aspect ratio between 1:4 and 4:1")
-        rows = round(math.sqrt(256 * height / width))
-        cols = min(256 // rows, round(math.sqrt(256 * width / height)))
+        rows = round(math.sqrt(max_patches * height / width))
+        cols = min(max_patches // rows, round(math.sqrt(max_patches * width / height)))
         return rows * 32, cols * 32
 
     def image(self, rgb):
