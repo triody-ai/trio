@@ -290,9 +290,18 @@ async def models(server: Server, _: Request):
 
 def _fragment(server, pipeline, body, start):
     served = server.served
+    tail = None
     if start:
         messages, media = _media(server, body.get("messages"))
         tokens = served.tok.encode(served.tok.chat(messages, add_generation_prompt=True))
+        if body.get("stream_audio") is True:
+            # Split the *rendered* prompt, not its source messages. This keeps
+            # template whitespace, media order and BPE boundaries identical.
+            marker = served.encoder.audio_token
+            if tokens.count(marker) != 1 or any(m.token == marker for m in media):
+                raise ValueError("stream_audio requires one open audio part")
+            cut = tokens.index(marker)
+            tokens, tail = tokens[:cut], tokens[cut:]
     else:
         parts = body.get("content")
         if (
@@ -312,7 +321,31 @@ def _fragment(server, pipeline, body, start):
             else:
                 tokens.append(next(slots).token)
     prompt, inputs, _ = served.open(pipeline, tokens, media)
-    return prompt, inputs["media"]
+    return (prompt, inputs["media"]), tail
+
+
+async def _receive_audio(ws, served, pipeline, tail):
+    """Receive one bounded PCM16LE stream. Normalize exactly once, over the complete clip."""
+    enc = served.encoder
+    pcm = bytearray()
+    while True:
+        packet = await ws.receive()
+        if packet["type"] == "websocket.disconnect":
+            return None
+        block = packet.get("bytes")
+        if block is not None:
+            if not block or len(block) % 2 or len(pcm) + len(block) > 2 * enc.rate * enc.seconds:
+                raise ValueError("invalid or oversized PCM16 block")
+            pcm.extend(block)
+            continue
+        message = json.loads(packet["text"])
+        if message == {"type": "cancel"}:
+            return None
+        if message != {"type": "audio.commit"} or not pcm:
+            raise ValueError("expected PCM16 blocks then audio.commit")
+        clip = enc.clip(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768)
+        prompt, inputs, _ = served.open(pipeline, tail, [clip])
+        return prompt, inputs["media"]
 
 
 async def duplex(server: Server, ws: WebSocket):
@@ -338,11 +371,17 @@ async def duplex(server: Server, ws: WebSocket):
         initial = await asyncio.wait_for(read(True), 30)
         if initial is None:
             return
-        body, fragment = initial
+        body, (fragment, tail) = initial
         sampling = _sampling(body, served.eos)
         if not 0 < sampling["max_new"] < limit:
             raise ValueError("invalid output budget")
         session = Session(server, pipeline, {"lm": ("tokens", [])}, {"lm": sampling}, lag=256)
+        if tail is not None:
+            server.engine.inject(session.id, *fragment, limit=limit, prefill_only=True)
+            await ws.send_json({"type": "audio.open", "rate": served.encoder.rate, "prefix_tokens": len(fragment[0])})
+            fragment = await asyncio.wait_for(_receive_audio(ws, served, pipeline, tail), served.encoder.seconds + 5)
+            if fragment is None:
+                return
         server.engine.inject(session.id, *fragment, limit=limit)
         completion = Completion(server, _stops(body))
         revision = seen = 0
@@ -358,7 +397,7 @@ async def duplex(server: Server, ws: WebSocket):
                 update = reader.result()
                 if update is None:
                     return
-                body, fragment = update
+                body, (fragment, _) = update
                 if body.get("input_id") != revision + 1:
                     raise ValueError("input_id must increase by one")
                 first = server.engine.inject(session.id, *fragment, limit=limit)

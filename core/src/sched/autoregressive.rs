@@ -553,8 +553,10 @@ impl Autoregressive {
         let sample = end == tokens.len()
             && sampling.max_new > 0
             && reading.as_ref().is_none_or(|r| {
-                r.live.is_some()
-                    || (r.consumed + embeds.len() as u64 > 0 && !(r.stopped && embeds.is_empty()))
+                !r.prefill_only
+                    && (r.live.is_some()
+                        || (r.consumed + embeds.len() as u64 > 0
+                            && !(r.stopped && embeds.is_empty())))
             });
         let chunk = tokens[*num_computed_tokens..end].to_vec();
         let positions = n_tok + steps as usize - 1;
@@ -648,6 +650,7 @@ impl Autoregressive {
                 t.clone(),
                 Some(Box::new(Reading {
                     live: None,
+                    prefill_only: false,
                     prompt: t.len(),
                     warmup: t.iter().filter(|&&x| x < 0).count() as u32,
                     consumed: 0,

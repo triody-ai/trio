@@ -416,12 +416,7 @@ def test_live_media_and_resume(tmp_path):
         engine.abort(sid)
 
 
-def test_live_socket(tmp_path, monkeypatch):
-    from starlette.testclient import TestClient
-
-    from trio_engine.api import create_app
-    from trio_engine.server import Server
-
+def live_checkpoint(tmp_path, template):
     checkpoint(tmp_path)
     names = [f"t{i}" for i in range(32)]
     names[18:21] = ["<image>", "<img>", "</img>"]
@@ -430,7 +425,16 @@ def test_live_socket(tmp_path, monkeypatch):
     tok.add_special_tokens(names)
     tok.save(str(tmp_path / "tokenizer.json"))
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": "t1"}))
-    (tmp_path / "chat_template.jinja").write_text("t1t2t3")
+    (tmp_path / "chat_template.jinja").write_text(template)
+
+
+def test_live_socket(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(tmp_path, "t1t2t3")
     monkeypatch.setattr(Encoder, "bind", lambda self, b: None)
     server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
     server.start()
@@ -450,6 +454,120 @@ def test_live_socket(tmp_path, monkeypatch):
                 else:
                     assert event["type"] == "delta", event
                     assert event["input_id"] == int(first is not None and event["position"] >= first)
+        assert not server.held
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_live_prefill_without_decode(tmp_path, in_flight):
+    checkpoint(tmp_path)
+    events = []
+    prefix = list(range(1, 17))
+    with Engine(START, "cpu", memory=32 << 20) as engine:
+        engine.add(LiveFeed())
+        lm = Nemotron(tmp_path, 4)
+        engine.add(lm)
+        sid = engine.open(
+            pipeline.llm("lm", "encoder", buffer=128),
+            {"lm": ("tokens", [])},
+            {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}},
+            on_event=events.append,
+        )
+        step = lm.step
+        computed = []
+
+        def count(steps):
+            for row in steps:
+                computed.extend(row.tokens)
+            if in_flight and len(computed) == len(prefix):
+                assert engine.inject(sid, [8, 9], [], limit=128) == 0
+            return step(steps)
+
+        lm.step = count
+        assert engine.inject(sid, prefix, [], limit=128, prefill_only=True) == 0
+        if not in_flight:
+            while engine.step():
+                pass
+            assert computed == prefix
+            assert not [e for e in events if e[0] == "output"]
+            assert engine.inject(sid, [8, 9], [], limit=128) == 0
+        while engine.step():
+            pass
+        got = [e[5][1][0] for e in events if e[0] == "output"]
+        assert computed == prefix + [8, 9] + got[:-1]
+    assert got == generate(tmp_path, [prefix + [8, 9]], 64)[0]
+
+
+def test_socket_streamed_audio(tmp_path, monkeypatch):
+    import threading
+
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(tmp_path, "t1t2t3<so_embedding>t4")
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    prefix = threading.Event()
+    computed = []
+    inputs = []
+    step = server.served.lm.step
+    inject = server.engine.inject
+
+    def count(steps):
+        for row in steps:
+            computed.extend(row.tokens)
+        result = step(steps)
+        prefix.set()
+        return result
+
+    def record(sid, tokens, media, **kw):
+        inputs.extend(media)
+        return inject(sid, tokens, media, **kw)
+
+    monkeypatch.setattr(server.served.lm, "step", count)
+    monkeypatch.setattr(server.engine, "inject", record)
+    start = dict(
+        type="start",
+        messages=[{"role": "user", "content": [{"type": "audio"}]}],
+        stream_audio=True,
+        temperature=0,
+        ignore_eos=True,
+        max_tokens=4,
+    )
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+            with client.websocket_connect("/v1/duplex") as ws:
+                ws.send_json(start)
+                assert ws.receive_json() == {"type": "audio.open", "prefix_tokens": 3, "rate": 16000}
+                pcm = np.arange(-800, 800, dtype="<i2").tobytes()
+                ws.send_bytes(pcm[:1024])
+                assert prefix.wait(5)
+                assert computed == [1, 2, 3]
+                assert not inputs
+                ws.send_bytes(pcm[1024:])
+                ws.send_json({"type": "audio.commit"})
+                assert ws.receive_json()["first_position"] == 0
+                while (event := ws.receive_json())["type"] == "delta":
+                    assert event["input_id"] == 0
+                assert event["type"] == "done", event
+                assert computed[:8] == [1, 2, 3, 28, -1, -1, 29, 4]
+                assert inputs == [(("bytes", bytes(8) + pcm), 2)]
+            for bad in (b"x", bytes(960002), {"type": "audio.commit"}, {"type": "cancel"}):
+                with client.websocket_connect("/v1/duplex") as ws:
+                    ws.send_json(start)
+                    assert ws.receive_json()["type"] == "audio.open"
+                    if isinstance(bad, bytes):
+                        ws.send_bytes(bad)
+                    else:
+                        ws.send_json(bad)
+                    if bad != {"type": "cancel"}:
+                        assert ws.receive_json()["type"] == "error"
+                    assert ws.receive()["type"] == "websocket.close"
         assert not server.held
     finally:
         server.close()

@@ -405,16 +405,18 @@ class Engine:
         with self.lock:
             return 0 if self.broken else self.core.room()
 
-    def inject(self, session: int, tokens: list[int], media: list, *, limit: int) -> int:
+    def inject(self, session: int, tokens: list[int], media: list, *, limit: int, prefill_only: bool = False) -> int:
         """Extend an open encoder-decoder session at the next sample boundary.
 
         Start with an empty prompt and an open media stream. Each -1 consumes
         one encoded media position. The result is the first output position
         that can use the new input. A step in flight finishes on the old input.
-        The context limit reserves the remaining output budget.
+        The context limit reserves the remaining output budget. Before
+        generation, prefill_only consumes a prefix without sampling. A later
+        nonempty fragment resumes on its saved KV and recurrent state.
         """
         with self.wake:
-            first = self.core.inject(session, "media", tokens, media, limit)
+            first = self.core.inject(session, "media", tokens, media, limit, prefill_only)
             self.wake.notify()
             return first
 

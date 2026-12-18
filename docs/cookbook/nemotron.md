@@ -144,3 +144,22 @@ The live admission window holds up to 8192 media positions at a time.
 All fragments share one context and output budget. Limit the rate of new
 observations upstream. This endpoint does not provide rollover, voice
 activity detection or acoustic output.
+
+### Prefill before speech ends
+
+To overlap the stable part of the prompt with microphone input, use one
+open audio part as the final media element. The server renders the same
+template as for a WAV. It schedules text and images preceding the audio
+without sampling, retaining KV pages and recurrent state.
+
+```json
+{"type":"start","stream_audio":true,"messages":[{"role":"user","content":[{"type":"audio"},{"type":"text","text":"Answer briefly."}]}],"max_tokens":128,"temperature":0}
+```
+
+After `audio.open` (rate 16000, prefix_tokens counts admitted positions),
+send nonempty binary frames of signed little-endian mono PCM16 at that rate.
+End with `{"type":"audio.commit"}` or cancel. The clip is limited to 30 s
+and the upload to 35 s. Commit encodes one complete clip because features
+use utterance-wide statistics. Generation continues from the retained prefix
+at sample zero, starting with `input.accepted`. Only then can append messages
+follow. Admission of a prefix does not guarantee computation has finished.

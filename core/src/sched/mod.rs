@@ -533,6 +533,9 @@ struct Reading {
     /// A live prompt can grow between decoder steps. If a sample is in flight,
     /// these positions belong after it, never before it.
     live: Option<Vec<i32>>,
+    /// Compute this prefix without sampling. A later fragment supplies the
+    /// remaining input on the same KV and recurrent pages.
+    prefill_only: bool,
     /// Tokens of the prompt, placeholders included.
     prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).

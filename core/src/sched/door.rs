@@ -364,6 +364,7 @@ impl Scheduler {
         tokens: Vec<i32>,
         elements: &[(Payload, u64)],
         limit: usize,
+        prefill_only: bool,
     ) -> Result<u32, String> {
         let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
         let graph = &session.pipeline.nodes;
@@ -431,6 +432,9 @@ impl Scheduler {
             })
         });
         let next = lm.generated + u32::from(sampling);
+        if prefill_only && next > 0 {
+            return Err("cannot defer a generation that already started".into());
+        }
         if next >= lm.sampling.max_new
             || lm.tokens.len() - lm.generated as usize
                 + r.live.as_ref().map_or(0, Vec::len)
@@ -444,6 +448,7 @@ impl Scheduler {
             input.push(payload.clone(), *len).expect("credit checked");
         }
         encoder.live = true;
+        r.prefill_only = prefill_only;
         let pending = r.live.get_or_insert_with(Vec::new);
         if sampling {
             pending.extend(tokens);

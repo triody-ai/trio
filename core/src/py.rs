@@ -846,10 +846,18 @@ impl PyScheduler {
         tokens: Vec<i32>,
         elements: &Bound<'_, PyAny>,
         limit: usize,
+        prefill_only: bool,
     ) -> PyResult<u32> {
         let s = self.stream(id, stream)?;
         self.inner
-            .inject(id, s, tokens, &elements_from_py(elements)?, limit)
+            .inject(
+                id,
+                s,
+                tokens,
+                &elements_from_py(elements)?,
+                limit,
+                prefill_only,
+            )
             .map_err(PyValueError::new_err)
     }
 
