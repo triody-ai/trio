@@ -9,7 +9,7 @@ embedding to the next reply vector, then to the text-eos vector, then to
 pads.  token2wav turns the codec sequence into 24 kHz audio with a
 flow-matching DiT and BigVGAN.
 
-Text in only: the audio and vision encoders are not loaded yet.
+The thinker can consume audio, images and text without constructing the speech decoder.
 """
 
 from __future__ import annotations
@@ -161,8 +161,9 @@ class Thinker(Llama):
         for r in steps:
             n = len(r.tokens)
             grids = self._cond(r)[1]
-            if r.generated == 0 and grids:
-                # A prompt chunk with images: lay out the prompt so far (a chunk that reads pages carries what came before it).
+            # Live sessions append media even after sampling. Prompt chunks
+            # carry the full preceding token history, including earlier grids.
+            if grids and len(r.context) == r.start:
                 cols.append(positions(r.context + r.tokens, grids, self.vision_start)[:, r.start :])
                 apart = True
             else:
@@ -210,14 +211,16 @@ class Thinker(Llama):
             logits, hidden = self.forward(batch, hidden=True, embeds=x)
             s = batch.sampling
             cu = batch.cu_seqlens_q.tolist()
-        # What the talker sees of a position: its hidden state plus its token's embedding; a given position's is zero.
-        tokens = self.w["embed"][ids.clamp(min=0)]
-        tokens[ids < 0] = 0
-        feeds = hidden + tokens
         sampled = {}
         if s.rows:
             penalize(logits, s)
             sampled = dict(zip(s.rows, sample(logits, s).tolist()))
+        if not any(r.emit for r in steps):
+            return [sampled.get(i) for i in range(len(steps))]
+        # What the talker sees of a position: its hidden state plus its token's embedding; a given position's is zero.
+        tokens = self.w["embed"][ids.clamp(min=0)]
+        tokens[ids < 0] = 0
+        feeds = hidden + tokens
         outs = []
         for i, r in enumerate(steps):
             t = sampled.get(i)
@@ -271,9 +274,15 @@ class Encoder(Stepper):
         if self.audio["output_dim"] != self.vision["out_hidden_size"]:
             raise ValueError("the towers do not share the thinker's width")
         self.audio_token, self.image_token = thinker["audio_token_index"], thinker["image_token_index"]
+        self.boundaries = {
+            self.audio_token: (thinker["audio_start_token_id"], thinker["audio_end_token_id"]),
+            self.image_token: (thinker["vision_start_token_id"], thinker["vision_end_token_id"]),
+        }
         self.dtype = dtype
         fe = WhisperFeatureExtractor.from_pretrained(self.path)
         self.rate, self.hop, self.n_fft = fe.sampling_rate, fe.hop_length, fe.n_fft
+        # Three mel frames survive the convolution and pooling as one token.
+        self.min_live_samples = 3 * self.hop
         self.seconds = fe.chunk_length  # the longest clip the processor takes
         self.filters = torch.from_numpy(fe.mel_filters).float()  # [bins, mels]
         with open(self.path / "preprocessor_config.json") as f:
@@ -300,10 +309,32 @@ class Encoder(Stepper):
         tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
         return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
 
-    def fit(self, height: int, width: int) -> tuple[int, int]:
+    image_patch_budgets = (64,)
+
+    def live_markers(self, tokens: list[int]) -> list[int]:
+        """Collapse template triples before splitting an open audio marker.
+        Every fragment, including later images, gets exactly one pair on injection.
+        """
+        result = []
+        i = 0
+        while i < len(tokens):
+            if i + 2 < len(tokens) and self.boundaries.get(tokens[i + 1]) == (tokens[i], tokens[i + 2]):
+                result.append(tokens[i + 1])
+                i += 3
+            else:
+                result.append(tokens[i])
+                i += 1
+        return result
+
+    def fit(self, height: int, width: int, *, max_patches: int | None = None) -> tuple[int, int]:
         """The size an image is resized to: multiples of the merged patch, the aspect kept, within the pixel budget."""
         f = self.patch * self.merge
         lo, hi = self.pixels
+        if max_patches is not None:
+            if max_patches not in self.image_patch_budgets:
+                raise ValueError("unsupported image patch budget")
+            hi = min(hi, max_patches * f * f)
+            lo = min(hi, lo)
         if max(height, width) / min(height, width) > 200:
             raise ValueError("an image's aspect ratio must be under 200")
         h, w = round(height / f) * f, round(width / f) * f
@@ -313,6 +344,13 @@ class Encoder(Stepper):
         elif h * w < lo:
             beta = math.sqrt(lo / (height * width))
             h, w = math.ceil(height * beta / f) * f, math.ceil(width * beta / f) * f
+        if max_patches is not None:
+            h, w = max(h, f), max(w, f)
+            if h * w > hi:
+                if h >= w:
+                    h = max(f, hi // (w * f) * f)
+                else:
+                    w = max(f, hi // (h * f) * f)
         return h, w
 
     def image(self, rgb: np.ndarray) -> Element:
@@ -330,7 +368,10 @@ class Encoder(Stepper):
         )
 
     def bind(self, b: Binding) -> None:
-        from transformers import Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig
+        from transformers.models.qwen2_5_omni.configuration_qwen2_5_omni import (
+            Qwen2_5OmniAudioEncoderConfig,
+            Qwen2_5OmniVisionEncoderConfig,
+        )
         from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
             Qwen2_5OmniAudioEncoder,
             Qwen2_5OmniVisionEncoder,
@@ -405,7 +446,10 @@ class Encoder(Stepper):
                 if kind == 0:
                     mel = self.mel(torch.frombuffer(body, dtype=torch.float32)).to(self.dtype)
                     lens = torch.tensor([mel.shape[1]], device=self.device)
-                    out = self.ears(input_features=mel, feature_lens=lens).last_hidden_state
+                    # Older transformers encoders require the post-convolution length.
+                    out = self.ears(
+                        input_features=mel, feature_lens=lens, aftercnn_lens=(lens + 1) // 2
+                    ).last_hidden_state
                 else:
                     rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
                     grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
@@ -639,7 +683,7 @@ class Token2Wav(Stepper):
         self.names = list(self.speakers)
 
     def bind(self, b: Binding) -> None:
-        from transformers import Qwen2_5OmniToken2WavConfig
+        from transformers.models.qwen2_5_omni.configuration_qwen2_5_omni import Qwen2_5OmniToken2WavConfig
         from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniToken2WavModel
 
         _, talker, t2w = configs(self.path)
@@ -813,7 +857,7 @@ class Token2Wav(Stepper):
         return guided + (guided - null) * self.guidance
 
     def _attention(self, layer, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import apply_rotary_pos_emb, deinterleave_head_dim
+        from transformers.models.qwen2_5_omni import modeling_qwen2_5_omni as omni
 
         attn, bs = layer.attn, self.model.code2wav_dit_model.block_size
         back, ahead = layer.look_backward_block, layer.look_ahead_block
@@ -828,9 +872,11 @@ class Token2Wav(Stepper):
         k = attn.to_k(x).view(B, nb, bs, H, D).transpose(1, 3)
         v = attn.to_v(x).view(B, nb, bs, H, D).transpose(1, 3)
         q, k, v = (z.transpose(2, 3) for z in (q, k, v))  # [B, H, nb, bs, D]
-        # As transformers has it: rotary on the first head only, in the half-split layout.
+        # Older transformers rotates interleaved channels directly. Newer versions split them first.
         q0, k0 = (z[:, :1].reshape(B, 1, nb * bs, D) for z in (q, k))
-        q0, k0 = apply_rotary_pos_emb(deinterleave_head_dim(q0), deinterleave_head_dim(k0), cos, sin)
+        if hasattr(omni, "deinterleave_head_dim"):
+            q0, k0 = omni.deinterleave_head_dim(q0), omni.deinterleave_head_dim(k0)
+        q0, k0 = omni.apply_rotary_pos_emb(q0, k0, cos, sin)
         q = torch.cat([q0.view(B, 1, nb, bs, D), q[:, 1:]], dim=1)
         k = torch.cat([k0.view(B, 1, nb, bs, D), k[:, 1:]], dim=1)
         # Keys of block i: blocks i - back .. i + ahead, missing ones masked.

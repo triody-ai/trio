@@ -305,6 +305,11 @@ class _AudioTail:
     deferred: list
 
 
+def _live_input(served, pipeline, tokens, media):
+    prompt, inputs, condition = served.open(pipeline, tokens, media)
+    return (prompt, inputs["media"], condition) if condition else (prompt, inputs["media"])
+
+
 def _fragment(server, pipeline, body, start, retain=False):
     served = server.served
     tail = None
@@ -347,6 +352,8 @@ def _fragment(server, pipeline, body, start, retain=False):
                 tokens.append(served.encoder.audio_token)
             else:
                 tokens.append(next(slots).token)
+    if start and hasattr(served.encoder, "live_markers"):
+        tokens = served.encoder.live_markers(tokens)
     if body.get("stream_audio") is True:
         # Split the *rendered* prompt, not its source messages. This keeps
         # template whitespace, media order and BPE boundaries identical.
@@ -374,8 +381,7 @@ def _fragment(server, pipeline, body, start, retain=False):
         tokens = tokens[:cut]
     if silent and not tokens:
         raise ValueError("expected a nonempty observation")
-    prompt, inputs, _ = served.open(pipeline, tokens, media)
-    return (prompt, inputs["media"]), tail, prefix
+    return _live_input(served, pipeline, tokens, media), tail, prefix
 
 
 async def _receive_audio(ws, server, pipeline, tail, prefill=None):
@@ -386,7 +392,13 @@ async def _receive_audio(ws, server, pipeline, tail, prefill=None):
     received = images = 0
 
     def clip():
-        return enc.clip(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768)
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        # A final partial packet just after audio.flush may be shorter than
+        # one acoustic token. Keep every actual sample and pad only the tail.
+        minimum = getattr(enc, "min_live_samples", 0)
+        if samples.size < minimum:
+            samples = np.pad(samples, (0, minimum - samples.size))
+        return enc.clip(samples)
 
     while True:
         packet = await ws.receive()
@@ -422,16 +434,13 @@ async def _receive_audio(ws, server, pipeline, tail, prefill=None):
             # A flush exactly at the end already inserted the last audio marker.
             if message.keys() != {"type"} or len(tail.suffix) == 1:
                 raise ValueError("missing assistant suffix after audio.flush")
-            prompt, inputs, _ = served.open(pipeline, tail.suffix[1:], [])
-            return (prompt, inputs["media"]), False
+            return _live_input(served, pipeline, tail.suffix[1:], []), False
         if message.keys() == {"type", "image_url"} and tail.replacement is not None:
             image = await asyncio.to_thread(_image, server, message["image_url"])
-            prompt, inputs, _ = served.open(pipeline, tail.replacement, [image, clip()])
-            return (prompt, inputs["media"]), True
+            return _live_input(served, pipeline, tail.replacement, [image, clip()]), True
         if message.keys() != {"type"}:
             raise ValueError("image replacement requires a single initial image")
-        prompt, inputs, _ = served.open(pipeline, tail.suffix, [*tail.deferred, clip()])
-        return (prompt, inputs["media"]), False
+        return _live_input(served, pipeline, tail.suffix, [*tail.deferred, clip()]), False
 
 
 async def duplex(server: Server, ws: WebSocket):
@@ -467,8 +476,7 @@ async def duplex(server: Server, ws: WebSocket):
         return first
 
     def prefill(element):
-        tokens, inputs, _ = served.open(pipeline, [element.token], [element])
-        extend((tokens, inputs["media"]), True)
+        extend(_live_input(served, pipeline, [element.token], [element]), True)
 
     async def upload(tail, input_id, prefix_tokens):
         opened = {"type": "audio.open", "rate": served.encoder.rate, "prefix_tokens": prefix_tokens}
@@ -513,7 +521,8 @@ async def duplex(server: Server, ws: WebSocket):
 
         def start(fragment, prefill):
             nonlocal session, positions
-            session = Session(server, pipeline, {"lm": ("tokens", [])}, {"lm": sampling}, lag=256)
+            lm = pipeline.writer(pipeline.outputs[0]).name
+            session = Session(server, pipeline, {lm: ("tokens", [])}, {lm: sampling}, lag=256)
             positions = len(fragment[0])
             if prefix:
                 return server.engine.start_live(session.id, *fragment, limit=limit, prefix=prefix, prefill_only=prefill)

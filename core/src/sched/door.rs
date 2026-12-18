@@ -415,6 +415,23 @@ impl Scheduler {
         limit: usize,
         prefill_only: bool,
     ) -> Result<u32, String> {
+        self.inject_conditioned(id, s, tokens, elements, limit, prefill_only, Vec::new())
+    }
+
+    /// A live fragment can add decoder-side metadata (for example, image grids).
+    /// An already launched step owns its old condition. Reject the entire fragment
+    /// before updating either the condition or the media queue on error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inject_conditioned(
+        &mut self,
+        id: SessionId,
+        s: usize,
+        tokens: Vec<i32>,
+        elements: &[(Payload, u64)],
+        limit: usize,
+        prefill_only: bool,
+        condition: Vec<i32>,
+    ) -> Result<u32, String> {
         let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
         let graph = &session.pipeline.nodes;
         if graph.len() != 2
@@ -492,6 +509,16 @@ impl Scheduler {
                 > limit
         {
             return Err("live context exhausted".into());
+        }
+        if !condition.is_empty() {
+            if condition.len() > tokens.len() {
+                return Err("live condition exceeds fragment length".into());
+            }
+            match &mut lm.cond {
+                None => lm.cond = Some(Payload::Tokens(condition)),
+                Some(Payload::Tokens(values)) => values.extend(condition),
+                _ => return Err("expected token conditions for live decoder".into()),
+            }
         }
         for (payload, len) in elements {
             input.push(payload.clone(), *len).expect("credit checked");

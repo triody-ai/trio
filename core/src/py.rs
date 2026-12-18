@@ -851,6 +851,8 @@ impl PyScheduler {
         self.inner.cache_prefix(id, positions)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (id, stream, tokens, elements, limit, prefill_only, condition=None))]
     fn inject(
         &mut self,
         id: u64,
@@ -859,16 +861,18 @@ impl PyScheduler {
         elements: &Bound<'_, PyAny>,
         limit: usize,
         prefill_only: bool,
+        condition: Option<Vec<i32>>,
     ) -> PyResult<u32> {
         let s = self.stream(id, stream)?;
         self.inner
-            .inject(
+            .inject_conditioned(
                 id,
                 s,
                 tokens,
                 &elements_from_py(elements)?,
                 limit,
                 prefill_only,
+                condition.unwrap_or_default(),
             )
             .map_err(PyValueError::new_err)
     }

@@ -406,7 +406,15 @@ class Engine:
             return 0 if self.broken else self.core.room()
 
     def start_live(
-        self, session: int, tokens: list[int], media: list, *, limit: int, prefix: int, prefill_only: bool = False
+        self,
+        session: int,
+        tokens: list[int],
+        media: list,
+        condition: list[int] | None = None,
+        *,
+        limit: int,
+        prefix: int,
+        prefill_only: bool = False,
     ) -> int:
         """First injection on a decoder supporting step.restore. Return reused positions.
 
@@ -414,16 +422,26 @@ class Engine:
         rounds down to whole KV pages and keeps logits on the private suffix.
         """
         with self.wake:
-            self.core.inject(session, "media", tokens, media, limit, prefill_only)
+            self.core.inject(session, "media", tokens, media, limit, prefill_only, condition)
             reused = self.core.cache_prefix(session, prefix)
             self.wake.notify()
             return reused
 
-    def inject(self, session: int, tokens: list[int], media: list, *, limit: int, prefill_only: bool = False) -> int:
+    def inject(
+        self,
+        session: int,
+        tokens: list[int],
+        media: list,
+        condition: list[int] | None = None,
+        *,
+        limit: int,
+        prefill_only: bool = False,
+    ) -> int:
         """Extend an open encoder-decoder session at the next sample boundary.
 
         Start with an empty prompt and an open media stream. Each -1 consumes
-        one encoded media position. The result is the first output position
+        one encoded media position. Optional condition tokens are appended atomically
+        to a decoder row. The result is the first output position
         that can use the new input. A step in flight finishes on the old input.
         The context limit reserves the remaining output budget. With
         prefill_only, read without sampling, even after decoding began. An
@@ -431,7 +449,7 @@ class Engine:
         A later nonempty fragment resumes on the saved KV and recurrent state.
         """
         with self.wake:
-            first = self.core.inject(session, "media", tokens, media, limit, prefill_only)
+            first = self.core.inject(session, "media", tokens, media, limit, prefill_only, condition)
             self.wake.notify()
             return first
 

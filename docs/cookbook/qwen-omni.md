@@ -32,6 +32,43 @@ trio serve Qwen/Qwen2.5-Omni-3B
 
 It takes one GPU.
 
+## Live input with text output
+
+For a single-device service that takes native audio and images and only
+returns text, rebuild the extension from this checkout and start with
+
+```bash
+TRIO_QWEN_THINKER_ONLY=1 trio serve Qwen/Qwen2.5-Omni-7B --pipeline qwen-omni --device cuda
+```
+
+This loads the thinker and both encoders and skips the speech decoder.
+Connect to `/v1/duplex` over WebSocket. A minimal start message is
+
+```json
+{"type":"start","retain":true,"pause_on_eos":true,"stream_audio":true,"max_tokens":512,"messages":[{"role":"user","content":[{"type":"audio"}]}]}
+```
+
+After `audio.open`, send binary mono PCM16LE at 16 kHz. Each
+`{"type":"audio.flush"}` encodes at least 640 ms of fresh audio without
+starting generation. Up to twelve `audio.image` events can add a frame
+during that upload, each with an `image_url` object holding a data URL
+and an optional `max_patches` of 64. Send `{"type":"audio.commit"}` to
+start generation and read `delta` events until `paused`.
+
+An `append` uses raw content parts, with the first `input_id` set to 1.
+After an end-of-turn pause, the sampled end token is already in the KV
+cache. Give the next turn its template delimiters explicitly.
+
+```json
+{"type":"append","input_id":1,"stream_audio":true,"content":[{"type":"text","text":"\n<|im_start|>user\n"},{"type":"audio"},{"type":"text","text":"<|im_end|>\n<|im_start|>assistant\n"}]}
+```
+
+Each flushed audio segment goes through the native encoder independently.
+The thinker keeps the resulting embeddings in context along with all
+earlier frames and sampled tokens. Its image positions use each retained
+frame's own merged grid. The context and output budgets span the entire
+session. Send `{"type":"finish","input_id":1}` after the second pause.
+
 ## Use it
 
 **In the browser.** In the [playground](../get_started/playground.md), pick a
