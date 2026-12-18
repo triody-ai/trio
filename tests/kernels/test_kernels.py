@@ -55,6 +55,14 @@ def test_attention_matches_reference(rows):
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
+def test_long_fp32_prefill_fits_the_device():
+    """Full-width FP32 tiles exceed the per-block shared memory on SM120."""
+    args = paged_case(11, [(512, 512), (7, 133)], G=8, D=128, chunks=16, dtype=torch.float32)
+    got = paged.attention(*args, 16, 128**-0.5, 512)
+    want = reference.attention(*args, 16, 128**-0.5, 512)
+    torch.testing.assert_close(got, want, atol=2e-3, rtol=2e-3)
+
+
 def test_attention_head_dim_128_and_fp16():
     q, kc, vc, cu, lens, tables = paged_case(1, [(3, 40), (1, 9)], kvh=4, G=2, D=128, dtype=torch.float16)
     got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, 3)

@@ -1216,6 +1216,7 @@ fn deadline_propagates_upstream() {
                 done: false,
             }),
             NodeState::from(Window {
+                live: false,
                 consumed: 0,
                 stretch: 0,
                 start: 0,

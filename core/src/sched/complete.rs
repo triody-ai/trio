@@ -274,12 +274,17 @@ impl Scheduler {
             return;
         };
         for step in &batch.steps {
-            if let StepKind::Window { state, .. } = &step.kind {
-                for &p in state {
-                    match hold {
-                        true => self.arena.share(class, p),
-                        false => self.arena.free(class, p),
-                    }
+            let (pages, source): (&[_], &[_]) = match &step.kind {
+                StepKind::Window { state, .. } => (state, &[]),
+                StepKind::Autoregressive { state, restore, .. } if !restore.is_empty() => {
+                    (state, restore)
+                }
+                _ => continue,
+            };
+            for &p in pages.iter().chain(source) {
+                match hold {
+                    true => self.arena.share(class, p),
+                    false => self.arena.free(class, p),
                 }
             }
         }

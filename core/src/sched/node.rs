@@ -23,6 +23,19 @@ enum Way {
 }
 
 impl NodeState {
+    pub(super) fn live_pair(
+        nodes: &mut [Self],
+    ) -> Result<(&mut Window, &mut Autoregressive), String> {
+        match nodes {
+            [NodeState(Way::Window(encoder)), NodeState(Way::Autoregressive(lm))]
+                if !encoder.done && !lm.done =>
+            {
+                Ok((encoder, lm))
+            }
+            _ => Err("expected an open encoder and decoder".into()),
+        }
+    }
+
     /// A node as it stands before its first step, by the way its stepper advances it: the one place a way to
     /// advance is turned into the node that advances that way.
     pub(super) fn open(

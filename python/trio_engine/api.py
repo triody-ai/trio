@@ -17,7 +17,8 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
@@ -25,6 +26,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from . import catalog, front
 from .audio import decode_wav, resample
@@ -127,8 +129,15 @@ def _image(server: Server, image):
         raise ValueError("image_url holds an image too large to decode") from None
     except (UnidentifiedImageError, OSError, IndexError):
         raise ValueError("image_url does not hold an image") from None
-    h, w = server.served.encoder.fit(img.height, img.width)
-    return server.served.encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
+    encoder = server.served.encoder
+    if isinstance(image, dict) and "max_patches" in image:
+        budget = image["max_patches"]
+        if type(budget) is not int or budget not in getattr(encoder, "image_patch_budgets", ()):
+            raise ValueError("unsupported image patch budget")
+        h, w = encoder.fit(img.height, img.width, max_patches=budget)
+    else:
+        h, w = encoder.fit(img.height, img.width)
+    return encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
 
 
 def _media(server: Server, messages: list) -> tuple[list, list]:
@@ -285,6 +294,408 @@ async def models(server: Server, _: Request):
             ],
         }
     )
+
+
+@dataclass
+class _AudioTail:
+    # Both token slices begin at a valid template boundary. Replacing
+    # a prefetched image needs the entire prompt on a fresh branch.
+    suffix: list[int]
+    replacement: list[int] | None
+    deferred: list
+
+
+def _live_input(served, pipeline, tokens, media):
+    prompt, inputs, condition = served.open(pipeline, tokens, media)
+    return (prompt, inputs["media"], condition) if condition else (prompt, inputs["media"])
+
+
+def _fragment(server, pipeline, body, start, retain=False):
+    served = server.served
+    tail = None
+    prefix = 0
+    silent = body.get("prefill_only", False)
+    if type(silent) is not bool or (silent and (not retain or body.get("stream_audio") is True)):
+        raise ValueError("prefill_only requires a retained sequence and a complete fragment")
+    if start:
+        messages, media = _media(server, body.get("messages"))
+        tokens = served.tok.encode(served.tok.chat(messages, add_generation_prompt=not silent))
+        if (
+            body.get("cache_system") is True
+            and len(messages) > 1
+            and messages[0]["role"] == "system"
+            and isinstance(messages[0].get("content"), str)
+        ):
+            # A template can change its prelude based on later instructions.
+            # Never let the caller select a length or any part of a user turn.
+            candidate = served.tok.encode(served.tok.chat(messages[:1], add_generation_prompt=False))
+            if tokens[: len(candidate)] == candidate:
+                prefix = min(len(candidate), 4096)
+    else:
+        parts = body.get("content")
+        kinds = {"text", "image_url", "audio" if body.get("stream_audio") is True else "input_audio"}
+        if (
+            not isinstance(parts, list)
+            or not parts
+            or not all(isinstance(p, dict) and p.get("type") in kinds for p in parts)
+        ):
+            raise ValueError("expected text, image_url or input_audio parts")
+        messages, media = _media(server, [{"role": "user", "content": parts}])
+        slots = iter(media)
+        tokens = []
+        for part in messages[0]["content"]:
+            if part["type"] == "text":
+                if not isinstance(part.get("text"), str):
+                    raise ValueError("expected a text string")
+                tokens.extend(served.tok.encode(part["text"]))
+            elif part["type"] == "audio":
+                tokens.append(served.encoder.audio_token)
+            else:
+                tokens.append(next(slots).token)
+    if start and hasattr(served.encoder, "live_markers"):
+        tokens = served.encoder.live_markers(tokens)
+    if body.get("stream_audio") is True:
+        # Split the *rendered* prompt, not its source messages. This keeps
+        # template whitespace, media order and BPE boundaries identical.
+        marker = served.encoder.audio_token
+        if tokens.count(marker) != 1 or any(m.token == marker for m in media):
+            raise ValueError("stream_audio requires one open audio part")
+        cut = tokens.index(marker)
+        if not cut or served.encoder.image_token in tokens[cut:]:
+            raise ValueError("expected a nonempty prefix and audio as last media")
+        # A retained sequence includes earlier turns. Superseding a prefetched
+        # image by starting a fresh branch would discard that entire prefix.
+        if retain and body.get("defer_image") is True:
+            raise ValueError("defer_image cannot replace a retained sequence")
+        editable = not retain and len(media) == 1 and media[0].token == served.encoder.image_token
+        if editable and body.get("defer_image") is True:
+            image = served.encoder.image_token
+            if tokens.count(image) != 1 or not 0 < tokens.index(image) < cut:
+                raise ValueError("expected one image following a nonempty prefix and preceding audio")
+            cut = tokens.index(image)
+            suffix = tokens[cut:]
+            tail = _AudioTail(suffix, suffix, media)
+            media = []
+        else:
+            tail = _AudioTail(tokens[cut:], tokens if editable else None, [])
+        tokens = tokens[:cut]
+    if silent and not tokens:
+        raise ValueError("expected a nonempty observation")
+    return _live_input(served, pipeline, tokens, media), tail, prefix
+
+
+async def _receive_audio(ws, server, pipeline, tail, prefill=None):
+    """Receive bounded PCM16LE. Each committed clip is normalized exactly once."""
+    served = server.served
+    enc = served.encoder
+    pcm = bytearray()
+    received = images = 0
+
+    def clip():
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        # A final partial packet just after audio.flush may be shorter than
+        # one acoustic token. Keep every actual sample and pad only the tail.
+        minimum = getattr(enc, "min_live_samples", 0)
+        if samples.size < minimum:
+            samples = np.pad(samples, (0, minimum - samples.size))
+        return enc.clip(samples)
+
+    while True:
+        packet = await ws.receive()
+        if packet["type"] == "websocket.disconnect":
+            return None
+        block = packet.get("bytes")
+        if block is not None:
+            received += len(block)
+            if not block or len(block) % 2 or received > 2 * enc.rate * enc.seconds:
+                raise ValueError("invalid or oversized PCM16 block")
+            pcm.extend(block)
+            continue
+        message = json.loads(packet["text"])
+        if message == {"type": "cancel"}:
+            return None
+        if prefill and message == {"type": "audio.flush"}:
+            # A caller can commit a complete acoustic segment but continue
+            # listening without asking the decoder to say anything yet.
+            if len(pcm) < 2 * enc.rate * 64 // 100:
+                raise ValueError("audio.flush requires at least 640 ms of fresh audio")
+            prefill(clip())
+            pcm.clear()
+            continue
+        if prefill and isinstance(message, dict) and message.get("type") == "audio.image":
+            images += 1
+            if images > 12 or message.keys() != {"type", "image_url"}:
+                raise ValueError("expected at most 12 audio.image updates")
+            prefill(await asyncio.to_thread(_image, server, message["image_url"]))
+            continue
+        if not isinstance(message, dict) or message.get("type") != "audio.commit" or not received:
+            raise ValueError("expected PCM16 blocks then audio.commit")
+        if not pcm:
+            # A flush exactly at the end already inserted the last audio marker.
+            if message.keys() != {"type"} or len(tail.suffix) == 1:
+                raise ValueError("missing assistant suffix after audio.flush")
+            return _live_input(served, pipeline, tail.suffix[1:], []), False
+        if message.keys() == {"type", "image_url"} and tail.replacement is not None:
+            image = await asyncio.to_thread(_image, server, message["image_url"])
+            return _live_input(served, pipeline, tail.replacement, [image, clip()]), True
+        if message.keys() != {"type"}:
+            raise ValueError("image replacement requires a single initial image")
+        return _live_input(served, pipeline, tail.suffix, [*tail.deferred, clip()]), False
+
+
+async def duplex(server: Server, ws: WebSocket):
+    """One live generation. Only the loop below may admit an update or publish a token."""
+    await ws.accept()
+    session = None
+    reader = output = None
+    served = server.served
+    pipeline = served.live_pipeline
+    limit = served.lm.cfg.max_position
+
+    retain = False
+    positions = 0
+
+    async def read(start=False):
+        body = await ws.receive_json()
+        if not isinstance(body, dict):
+            raise ValueError("expected a JSON object")
+        if body.get("type") == "cancel":
+            return None
+        if not start and body.get("type") in ("finish", "interrupt"):
+            return body, None
+        if body.get("type") != ("start" if start else "append"):
+            raise ValueError("expected start followed by append messages")
+        return body, await asyncio.to_thread(
+            _fragment, server, pipeline, body, start, body.get("retain") is True if start else retain
+        )
+
+    def extend(fragment, prefill=False):
+        nonlocal positions
+        first = server.engine.inject(session.id, *fragment, limit=limit, prefill_only=prefill)
+        positions += len(fragment[0])
+        return first
+
+    def prefill(element):
+        extend(_live_input(served, pipeline, [element.token], [element]), True)
+
+    async def upload(tail, input_id, prefix_tokens):
+        opened = {"type": "audio.open", "rate": served.encoder.rate, "prefix_tokens": prefix_tokens}
+        if retain:
+            opened.update(retain=True, input_id=input_id, audio_images=12, audio_flush=True)
+        if tail.replacement is not None:
+            opened["replace_image"] = True
+        if tail.deferred:
+            opened["image_deferred"] = True
+        await ws.send_json(opened)
+        return await asyncio.wait_for(
+            _receive_audio(ws, server, pipeline, tail, prefill if retain else None), served.encoder.seconds + 5
+        )
+
+    def accepted(input_id, first):
+        event = {"type": "input.accepted", "input_id": input_id, "first_position": first}
+        if silent:
+            event["prefill_only"] = True
+        if retain:
+            budget = sampling["max_new"]
+            event.update(
+                retain=True,
+                context_limit=limit,
+                context_used=positions + first,
+                context_remaining=limit - budget - positions,
+                output_remaining=budget - first,
+            )
+        return event
+
+    try:
+        initial = await asyncio.wait_for(read(True), 30)
+        if initial is None:
+            return
+        body, (fragment, tail, prefix) = initial
+        sampling = _sampling(body, served.eos)
+        pause_on_eos = body.get("pause_on_eos") is True and bool(sampling["eos"])
+        retain = body.get("retain") is True
+        if retain and not pause_on_eos:
+            raise ValueError("retention requires pause_on_eos and a stop token")
+        if not 0 < sampling["max_new"] < limit:
+            raise ValueError("invalid output budget")
+
+        def start(fragment, prefill):
+            nonlocal session, positions
+            lm = pipeline.writer(pipeline.outputs[0]).name
+            session = Session(server, pipeline, {lm: ("tokens", [])}, {lm: sampling}, lag=256)
+            positions = len(fragment[0])
+            if prefix:
+                return server.engine.start_live(session.id, *fragment, limit=limit, prefix=prefix, prefill_only=prefill)
+            server.engine.inject(session.id, *fragment, limit=limit, prefill_only=prefill)
+            return 0
+
+        silent = body.get("prefill_only", False)
+        reused = start(fragment, silent or tail is not None)
+        replaced = False
+        if tail is not None:
+            commit = await upload(tail, 0, len(fragment[0]))
+            if commit is None:
+                return
+            fragment, replaced = commit
+            del commit
+            if replaced and not tail.deferred:
+                # The prefetched branch never sampled. Its visual context,
+                # including recurrent state, must not reach the first sample.
+                session.close()
+                reused = start(fragment, False)
+            else:
+                extend(fragment)
+        del initial, fragment, tail
+        stops = _stops(body)
+        completion = Completion(server, stops)
+        revision = seen = produced = first = 0
+        paused = silent
+        eos = False
+        boundaries = {}
+        admitted = accepted(0, 0)
+        if pause_on_eos:
+            admitted["pause_on_eos"] = True
+        if body.get("image_patch_budgets") is True and (budgets := getattr(served.encoder, "image_patch_budgets", ())):
+            admitted["image_patch_budgets"] = budgets
+        if replaced:
+            admitted["image_replaced"] = True
+        if body.get("cache_system") is True:
+            admitted["reused_tokens"] = reused
+        del body
+        await ws.send_json(admitted)
+        reader = asyncio.create_task(read())
+        if not paused:
+            output = asyncio.create_task(anext(session))
+        idle = 60 if retain else 4
+        while True:
+            ready, _ = await asyncio.wait(
+                [reader] if paused else [reader, output],
+                return_when=asyncio.FIRST_COMPLETED,
+                timeout=idle if paused else 120,
+            )
+            if not ready:
+                raise TimeoutError
+            if reader in ready:
+                update = reader.result()
+                if update is None:
+                    return
+                body, data = update
+                if type(body.get("input_id")) is not int:
+                    raise ValueError("expected integer input_id")
+                if data is None:
+                    if body["input_id"] != revision:
+                        raise ValueError("expected current input_id")
+                    if body["type"] == "finish" and paused:
+                        session.close("finished")
+                        await ws.send_json({"type": "done", "finish_reason": "stop", "input_id": revision})
+                        return
+                    if body["type"] != "interrupt" or not retain:
+                        raise ValueError("expected finish for the paused input or interrupt with retention")
+                    # One sample may already be launched. Drain through the
+                    # scheduler's fence before acknowledging the cut. None of
+                    # that trailing text may escape into the next answer.
+                    fence = extend(([], []), True)
+                    while produced < fence:
+                        event = await asyncio.wait_for(output, 120)
+                        output = None
+                        if event.kind == "output":
+                            produced = event.pos + 1
+                            eos = event.data[0] in sampling["eos"]
+                        elif session.over:
+                            raise ValueError("generation terminated during interruption")
+                        if produced < fence:
+                            output = asyncio.create_task(anext(session))
+                    paused = True
+                    boundaries.clear()
+                    await ws.send_json(
+                        {
+                            "type": "interrupted",
+                            "input_id": revision,
+                            "first_position": fence,
+                            "needs_eos": not silent and not (fence > first and eos),
+                        }
+                    )
+                    reader = asyncio.create_task(read())
+                    continue
+                fragment, tail, _ = data
+                if body["input_id"] != revision + 1:
+                    raise ValueError("input_id must increase by one")
+                silent = body.get("prefill_only", False)
+                if silent and not paused:
+                    raise ValueError("prefill_only requires a paused or interrupted session")
+                if tail is not None:
+                    if not retain or not paused:
+                        raise ValueError("audio append requires a paused or interrupted retained session")
+                    extend(fragment, True)
+                    commit = await upload(tail, revision + 1, len(fragment[0]))
+                    if commit is None:
+                        return
+                    fragment, _ = commit
+                    del commit
+                first = extend(fragment, silent)
+                del fragment, tail, body, data, update
+                revision += 1
+                await ws.send_json(accepted(revision, first))
+                reader = asyncio.create_task(read())
+                if silent:
+                    # No sample can belong to this observation. The next
+                    # decode request will own the same first_position.
+                    continue
+                boundaries[first] = revision
+                if paused:
+                    paused = False
+                    completion = Completion(server, stops)
+                    if output is None:
+                        output = asyncio.create_task(anext(session))
+            if output not in ready:
+                continue
+            event = output.result()
+            output = None
+            if event.kind == "output":
+                pos = event.pos
+                produced = pos + 1
+                seen = boundaries.pop(pos, seen)
+                token = event.data[0]
+                eos = token in sampling["eos"]
+                delta = "" if eos else completion.push(token)
+                reason = (
+                    "stop"
+                    if completion.finish or (eos and seen == revision)
+                    else "length"
+                    if pos + 1 >= sampling["max_new"]
+                    else None
+                )
+                if reason:
+                    delta += completion.flush()
+                if delta:
+                    await ws.send_json({"type": "delta", "position": pos, "input_id": seen, "text": delta})
+                if pause_on_eos and eos and seen == revision and pos + 1 < sampling["max_new"]:
+                    paused = True
+                    await ws.send_json({"type": "paused", "position": pos, "input_id": seen})
+                    continue
+                if reason:
+                    session.close("finished")
+                    await ws.send_json({"type": "done", "finish_reason": reason, "input_id": seen})
+                    return
+            elif session.over:
+                raise ValueError("generation terminated")
+            output = asyncio.create_task(anext(session))
+    except asyncio.TimeoutError:
+        with suppress(WebSocketDisconnect, OSError, RuntimeError):
+            await ws.send_json({"type": "error", "message": "duplex operation timed out"})
+    except (WebSocketDisconnect, OSError):
+        return
+    except (ValueError, TypeError, OverflowError, front.Refused) as exc:
+        await ws.send_json({"type": "error", "message": str(exc)})
+    finally:
+        if session:
+            session.close()
+        tasks = [t for t in (reader, output) if t]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        with suppress(WebSocketDisconnect, OSError, RuntimeError):
+            await ws.close()
 
 
 async def chat(server: Server, request: Request):
@@ -605,6 +1016,11 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             Route("/v1/completions", partial(completions, server), methods=["POST"]),
             Route("/v1/audio/speech", partial(speech, server), methods=["POST"]),
             Route("/v1/images/generations", partial(images, server), methods=["POST"]),
+            *(
+                [WebSocketRoute("/v1/duplex", partial(duplex, server))]
+                if getattr(getattr(server, "served", None), "live_pipeline", None)
+                else []
+            ),
             WebSocketRoute("/v1/realtime", partial(realtime, server)),
             Route("/v1/realtime/calls", partial(webrtc, server), methods=["POST"]),
         ],

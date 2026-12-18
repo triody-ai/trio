@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+The Nemotron duplex socket can retain one sequence through pauses and
+interruptions. New speech segments and screen images can be prefetched
+while the decoder is quiet. See the [wire and limits](docs/cookbook/nemotron.md#keep-the-sequence-between-utterances).
+
 ## 0.10.0: cesium is now trio
 
 Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):

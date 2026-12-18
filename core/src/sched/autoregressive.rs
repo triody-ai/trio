@@ -132,6 +132,15 @@ impl Autoregressive {
             _ => (true, true),
         };
         let through = (self.say(sampled, spec, &mut streams[main])? || silent) && drained;
+        if let Some(r) = &mut self.reading {
+            if let Some(pending) = &mut r.live {
+                if !pending.is_empty() {
+                    self.tokens.append(pending);
+                    r.prompt = self.tokens.len();
+                    r.stopped = false;
+                }
+            }
+        }
         // What it did with an element, if it takes one whole and says a piece of it: before a rest forgets it.
         let pieces = self.reading.as_ref().filter(|_| spec.per_element != 1);
         let read = pieces.and(match embeds.is_empty() {
@@ -156,6 +165,7 @@ impl Autoregressive {
                 (false, false) => {}
             }
         }
+        self.checkpoint(spec, arena);
         self.publish(spec, arena);
         self.release(spec, arena);
         Ok(Applied {
@@ -276,6 +286,36 @@ impl Autoregressive {
         self.rest(spec, arena).map(|()| true)
     }
 
+    /// Release the previous row's source, then freeze a completed prefix
+    /// only if there is room for private continuation state.
+    fn checkpoint(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (Some(r), Some((class, count))) = (&mut self.reading, spec.state_pages) else {
+            return;
+        };
+        arena.free_all(class, &r.restore);
+        r.restore.clear();
+        let Some((owner, end)) = r.checkpoint else {
+            return;
+        };
+        if self.num_computed_tokens != end {
+            return;
+        }
+        r.checkpoint = None;
+        if !arena.fits(&[(class, count as usize), (spec.kv().0, 1)]) {
+            return;
+        }
+        let Ok(next) = arena.alloc(class, count as usize) else {
+            return;
+        };
+        arena.remember_prefix(
+            owner,
+            &self.tokens[..end],
+            (spec.kv().0, &self.pages),
+            (class, &self.state),
+        );
+        r.restore = std::mem::replace(&mut self.state, next);
+    }
+
     /// The blocks the node has now computed whole are published to the content index, where a node with the same
     /// prompt finds them.  Only blocks that have a name (a node that reads a stream has them for its prompt
     /// only), and only while the node still holds its first page: once its window has moved, its pages are no
@@ -360,12 +400,18 @@ impl Autoregressive {
         if let Some(reading) = reading {
             let (_, input) = input_of(session, n);
             let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
-                // Placeholders run as far as their positions have come, a chunk at a time.
-                arrived(
-                    &tokens[..scope],
-                    *num_computed_tokens,
-                    input.head() - reading.consumed,
-                ) > *num_computed_tokens
+                let start = *num_computed_tokens;
+                let pending = input.head() - reading.consumed;
+                let end = arrived(&tokens[..scope], start, pending);
+                // An injection supplies the bytes and their placeholders together. On one worker,
+                // a short leading run cannot overlap the encoder. Let the next step take both.
+                // Keep independent work, full chunks and explicit cache boundaries runnable.
+                let join = reading.serial_media
+                    && pending == 0
+                    && end < scope
+                    && end - start < spec.max_num_batched_tokens as usize
+                    && reading.checkpoint.is_none();
+                end > start && !join
             } else if !reading.quiet(spec.per_element) {
                 // It has more to say of what it read.
                 true
@@ -449,6 +495,10 @@ impl Autoregressive {
         room: u32,
     ) -> Option<(StepKind, Resource)> {
         let outputs = &pipeline.nodes[n].outputs;
+        let room = match self.reading.as_ref().and_then(|r| r.checkpoint) {
+            Some((_, end)) => room.min((end - self.num_computed_tokens) as u32),
+            None => room,
+        };
         let (embeds, chunk_end) = match pipeline.nodes[n].inputs.first() {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
@@ -544,7 +594,10 @@ impl Autoregressive {
         let sample = end == tokens.len()
             && sampling.max_new > 0
             && reading.as_ref().is_none_or(|r| {
-                r.consumed + embeds.len() as u64 > 0 && !(r.stopped && embeds.is_empty())
+                !r.prefill_only
+                    && (r.live.is_some()
+                        || (r.consumed + embeds.len() as u64 > 0
+                            && !(r.stopped && embeds.is_empty())))
             });
         let chunk = tokens[*num_computed_tokens..end].to_vec();
         let positions = n_tok + steps as usize - 1;
@@ -577,6 +630,10 @@ impl Autoregressive {
             pages: pages.clone(),
             base: *base as u64,
             state: state.clone(),
+            restore: reading
+                .as_ref()
+                .map(|r| r.restore.clone())
+                .unwrap_or_default(),
             embeds,
             sample,
             sampling: sampling.clone(),
@@ -637,6 +694,11 @@ impl Autoregressive {
             (true, Some(Payload::Tokens(t))) => (
                 t.clone(),
                 Some(Box::new(Reading {
+                    live: None,
+                    serial_media: false,
+                    prefill_only: false,
+                    checkpoint: None,
+                    restore: Vec::new(),
                     prompt: t.len(),
                     warmup: t.iter().filter(|&&x| x < 0).count() as u32,
                     consumed: 0,
@@ -727,6 +789,10 @@ impl Autoregressive {
         if let Some((state_class, _)) = spec.state_pages {
             for p in self.state.drain(..) {
                 arena.free(state_class, p);
+            }
+            if let Some(r) = &mut self.reading {
+                arena.free_all(state_class, &r.restore);
+                r.restore.clear();
             }
         }
     }

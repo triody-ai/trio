@@ -410,3 +410,111 @@ def test_a_decompression_bomb_is_refused(served, monkeypatch):
         json={"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]},
     )
     assert r.status_code == 400 and "too large" in r.json()["error"]["message"]
+
+
+def test_retained_thinker_video_and_audio(tmp_path, monkeypatch):
+    """Real CPU forward passes with a changing image grid after an actual sample."""
+    import numpy as np
+    from PIL import Image
+
+    from trio_engine.models.qwen_omni import positions
+
+    make(tmp_path)
+    make_tokenizer(tmp_path, 255)
+    monkeypatch.setenv("TRIO_QWEN_THINKER_ONLY", "1")
+    server = Server(str(tmp_path), device="cpu", memory=64 * MB, dtype=torch.float32, max_num_batched_tokens=11)
+    served = server.served
+    assert served.omni_pipeline is None and served.talker is None and served.wav is None
+    # Every greedy token is a stop, for deterministic one-sample pauses.
+    served.eos = list(range(256))
+    emitted, observed, axes = [], [], []
+    run = served.lm.step
+
+    def collect(steps):
+        result = run(steps)
+        for row, token in zip(steps, result):
+            assert row.start == len(observed)
+            observed.extend(row.tokens)
+            p = served.lm._rope([row])
+            if p is None:
+                p = np.broadcast_to(np.arange(row.start, len(observed)), (3, len(row.tokens)))
+            axes.append(p)
+            if token is not None:
+                emitted.append(token)
+        return result
+
+    served.lm.step = collect
+
+    def image(h, w):
+        f = io.BytesIO()
+        Image.new("RGB", (w * 28, h * 28), "red").save(f, "PNG")
+        return {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64," + base64.b64encode(f.getvalue()).decode(), "max_patches": 64},
+        }
+
+    def text(t):
+        return {"type": "text", "text": f"t{t}"}
+
+    media, snapshots = [], []
+    waveform = (12000 * np.sin(np.arange(12000) * 0.125)).astype("<i2")
+
+    def picture(h, w):
+        media.append(served.encoder.image(np.full((h * 28, w * 28, 3), [255, 0, 0], dtype=np.uint8)))
+        return [VISION_BOS] + [-1] * (h * w) + [VISION_EOS]
+
+    def clip(n):
+        samples = waveform[:n].astype(np.float32) / 32768
+        media.append(served.encoder.clip(np.pad(samples, (0, max(0, served.encoder.min_live_samples - n)))))
+        return [AUDIO_BOS] + [-1] * media[-1].tokens + [AUDIO_EOS]
+
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client, client.websocket_connect("/v1/duplex") as ws:
+            ws.send_json(
+                dict(
+                    type="start",
+                    messages=[{"role": "user", "content": [text(1), image(2, 4), text(2)]}],
+                    prefill_only=True,
+                    pause_on_eos=True,
+                    retain=True,
+                    max_tokens=5,
+                    temperature=0,
+                )
+            )
+            assert ws.receive_json()["prefill_only"]
+            expected = [1, *picture(2, 4), 2]
+            for i, (h, w) in enumerate([(3, 5), (4, 3)], 1):
+                ws.send_json(
+                    dict(type="append", input_id=i, stream_audio=True, content=[text(3), {"type": "audio"}, text(4)])
+                )
+                opening = ws.receive_json()
+                assert opening["type"] == "audio.open" and opening["audio_flush"]
+                ws.send_bytes(waveform.tobytes())
+                ws.send_json({"type": "audio.flush"})
+                ws.send_json({"type": "audio.image", "image_url": image(h, w)["image_url"]})
+                tail = 3200 if i == 1 else 80
+                ws.send_bytes(waveform[:tail].tobytes())
+                ws.send_json({"type": "audio.commit"})
+                ack = ws.receive_json()
+                assert ack["type"] == "input.accepted" and ack["retain"], ack
+                assert ack["first_position"] == i - 1
+                assert ws.receive_json() == {"type": "paused", "position": i - 1, "input_id": i}
+                expected.extend([3, *clip(12000), *picture(h, w), *clip(tail), 4])
+                assert observed == expected
+                snapshots.append((expected.copy(), media.copy()))
+                expected.append(emitted[-1])
+            ws.send_json({"type": "finish", "input_id": 2})
+            assert ws.receive_json()["type"] == "done"
+    finally:
+        server.close()
+    assert len(emitted) == 2
+    assert np.array_equal(np.concatenate(axes, axis=1), positions(observed, [(2, 4), (3, 5), (4, 3)], VISION_BOS))
+    # Check both actual greedy decisions against an independent full replay
+    # using the original non-live pipeline and the exact same tiny weights.
+    steppers = [Thinker(str(tmp_path), dtype=torch.float32), Encoder(str(tmp_path), dtype=torch.float32)]
+    replay = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for stepper in steppers:
+        replay.add(stepper)
+    for (prompt, elements), token in zip(snapshots, emitted, strict=True):
+        assert engine_says(replay, prompt, [], speak=False, media=elements)[0][0] == token

@@ -278,6 +278,7 @@ pub(crate) struct Step {
     pub pages: Vec<u32>,
     pub base: u64,
     pub state: Vec<u32>,
+    pub restore: Vec<u32>,
     /// A node that reads pages: one per position of this step.
     pub embeds: Vec<u32>,
     pub sample: bool,
@@ -339,6 +340,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         pages: Vec::new(),
         base: 0,
         state: Vec::new(),
+        restore: Vec::new(),
         embeds: Vec::new(),
         sample: false,
         sampling: None,
@@ -366,6 +368,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             pages,
             base,
             state,
+            restore,
             embeds,
             sample,
             sampling,
@@ -397,6 +400,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             step.pages = pages.clone();
             step.base = *base;
             step.state = state.clone();
+            step.restore = restore.clone();
             step.embeds = embeds.clone();
             step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
             step.sample = *sample;
@@ -627,6 +631,10 @@ impl PyScheduler {
                 tokens_per_page,
                 state_bytes_per_token,
                 state_pages,
+                restores_prefix: manifest
+                    .getattr("restores_prefix")
+                    .and_then(|v| v.extract())
+                    .unwrap_or(false),
                 max_num_batched_tokens,
                 max_batch_size,
                 period,
@@ -837,6 +845,36 @@ impl PyScheduler {
     /// Sessions the door would still let in by their number, where that is bounded: 0 once it has shut.
     fn room(&self) -> Option<usize> {
         self.inner.room()
+    }
+
+    fn cache_prefix(&mut self, id: u64, positions: usize) -> usize {
+        self.inner.cache_prefix(id, positions)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (id, stream, tokens, elements, limit, prefill_only, condition=None))]
+    fn inject(
+        &mut self,
+        id: u64,
+        stream: &str,
+        tokens: Vec<i32>,
+        elements: &Bound<'_, PyAny>,
+        limit: usize,
+        prefill_only: bool,
+        condition: Option<Vec<i32>>,
+    ) -> PyResult<u32> {
+        let s = self.stream(id, stream)?;
+        self.inner
+            .inject_conditioned(
+                id,
+                s,
+                tokens,
+                &elements_from_py(elements)?,
+                limit,
+                prefill_only,
+                condition.unwrap_or_default(),
+            )
+            .map_err(PyValueError::new_err)
     }
 
     /// More of a stream the client gives: its elements, [(payload, positions), ...], given at `now_ns`.  On a

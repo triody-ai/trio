@@ -60,7 +60,17 @@ struct Entry {
     last_use: u64,
 }
 
+// A single hot, exactly matched instruction prefix. Its attention pages
+// and the recurrent state at their boundary are evicted together.
+struct Prefix {
+    owner: usize,
+    tokens: Vec<i32>,
+    kv: (ClassId, Vec<PageId>),
+    state: (ClassId, Vec<PageId>),
+}
+
 pub struct Arena {
+    prefix: Option<Prefix>,
     chunk_bytes: usize,
     chunks: Vec<Chunk>,
     pools: Vec<Pool>,
@@ -81,6 +91,7 @@ impl Arena {
             chunks: Vec::new(),
             pools: Vec::new(),
             classes: Vec::new(),
+            prefix: None,
             index: HashMap::new(),
             lru: BTreeSet::new(),
             tick: 0,
@@ -331,6 +342,61 @@ impl Arena {
         }
     }
 
+    pub(crate) fn drop_prefix(&mut self) -> bool {
+        let Some(p) = self.prefix.take() else {
+            return false;
+        };
+        self.free_all(p.kv.0, &p.kv.1);
+        self.free_all(p.state.0, &p.state.1);
+        true
+    }
+
+    /// Save a reference to fully computed pages only. The writer must
+    /// continue on private state and must not append into a shared KV page.
+    pub(crate) fn remember_prefix(
+        &mut self,
+        owner: usize,
+        tokens: &[i32],
+        kv: (ClassId, &[PageId]),
+        state: (ClassId, &[PageId]),
+    ) {
+        self.drop_prefix();
+        for (class, pages) in [kv, state] {
+            for &page in pages {
+                self.share(class, page);
+            }
+        }
+        self.prefix = Some(Prefix {
+            owner,
+            tokens: tokens.to_vec(),
+            kv: (kv.0, kv.1.to_vec()),
+            state: (state.0, state.1.to_vec()),
+        });
+    }
+
+    /// The reader owns references until it releases its pages. Reserve
+    /// enough room for its own writable state and the first KV page.
+    pub(crate) fn read_prefix(
+        &mut self,
+        owner: usize,
+        tokens: &[i32],
+    ) -> Option<(Vec<PageId>, Vec<PageId>)> {
+        let p = self.prefix.as_ref()?;
+        if p.owner != owner
+            || p.tokens != tokens
+            || !self.fits(&[(p.state.0, p.state.1.len()), (p.kv.0, 1)])
+        {
+            return None;
+        }
+        let (kv, state) = (p.kv.clone(), p.state.clone());
+        for (class, pages) in [&kv, &state] {
+            for &page in pages {
+                self.share(*class, page);
+            }
+        }
+        Some((kv.1, state.1))
+    }
+
     /// Remember `pages` under `hash`.  The index takes its own reference.
     pub fn insert(&mut self, hash: u64, class: ClassId, pages: &[PageId]) {
         if self.index.contains_key(&hash) {
@@ -366,8 +432,11 @@ impl Arena {
         self.index.len()
     }
 
-    /// Drop the least recently used entry whose pages nobody else holds.
+    /// Drop the optional hybrid checkpoint first, then the oldest idle KV entry.
     pub fn evict_one(&mut self) -> bool {
+        if self.drop_prefix() {
+            return true;
+        }
         let victim = self.lru.iter().copied().find(|&(_, h)| {
             let e = &self.index[&h];
             e.pages
@@ -568,6 +637,37 @@ mod tests {
         assert_eq!(a.index_len(), 0);
         a.free_all(kv, &q);
         assert_eq!(a.available(kv), 8);
+    }
+
+    #[test]
+    fn prefix_replacement_and_eviction_respect_active_readers() {
+        let mut a = Arena::new(8 * MB, MB);
+        let kv = a.class("kv", MB);
+        let state = a.class("state", MB);
+        let k = a.alloc(kv, 2).unwrap();
+        let r = a.alloc(state, 2).unwrap();
+        a.remember_prefix(1, &[7, 8], (kv, &k), (state, &r));
+        a.free_all(kv, &k);
+        a.free_all(state, &r);
+        assert!(a.read_prefix(2, &[7, 8]).is_none());
+        assert!(a.read_prefix(1, &[7, 9]).is_none());
+        let (pages, source) = a.read_prefix(1, &[7, 8]).unwrap();
+        assert_eq!(pages, k);
+        assert_eq!(source, r);
+        let next = a.alloc(kv, 1).unwrap();
+        a.remember_prefix(1, &[9], (kv, &next), (state, &r));
+        a.free_all(kv, &next);
+        assert!(a.evict_one());
+        assert!(!a.evict_one());
+        for p in &pages {
+            assert_eq!(a.refcount(kv, *p), 1);
+        }
+        for p in &source {
+            assert_eq!(a.refcount(state, *p), 1);
+        }
+        a.free_all(kv, &pages);
+        a.free_all(state, &source);
+        assert!(a.alloc(kv, 8).is_ok());
     }
 
     #[test]

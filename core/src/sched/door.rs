@@ -237,7 +237,11 @@ impl Scheduler {
             return Err(format!("session {id} already exists").into());
         }
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
-        if let Err(why) = self.admit(&session) {
+        let mut admitted = self.admit(&session);
+        if admitted == Err(Refusal::Memory) && self.arena.drop_prefix() {
+            admitted = self.admit(&session);
+        }
+        if let Err(why) = admitted {
             self.counts.refused(why.as_str());
             if why == Refusal::Late {
                 let beat = self
@@ -352,6 +356,188 @@ impl Scheduler {
     /// The pipeline session `id` runs on.
     pub fn pipeline(&self, id: SessionId) -> Option<&Pipeline> {
         self.sessions.get(&id).map(|r| &r.pipeline)
+    }
+
+    /// The first injection has been admitted but not scheduled. Only text
+    /// before the marked boundary is public. Leave the final position for logits.
+    pub fn cache_prefix(&mut self, id: SessionId, positions: usize) -> usize {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return 0;
+        };
+        let Ok((_, lm)) = NodeState::live_pair(&mut session.nodes) else {
+            return 0;
+        };
+        let owner = session.steppers[1];
+        let spec = &self.steppers[owner].spec;
+        let Some(r) = lm.reading.as_mut() else {
+            return 0;
+        };
+        if r.live.is_none()
+            || !spec.restores_prefix
+            || spec.tokens_per_page == 0
+            || r.checkpoint.is_some()
+            || !lm.pages.is_empty()
+            || lm.cond.is_some()
+            || lm.newest
+            || spec.sliding_window != 0
+            || spec.state_pages.is_none()
+            || spec.emit.is_some()
+            || lm.num_computed_tokens != 0
+            || lm.generated != 0
+        {
+            return 0;
+        }
+        let n = positions.min(lm.tokens.len().saturating_sub(1));
+        let end = n - n % spec.tokens_per_page as usize;
+        if end == 0 || lm.tokens[..end].iter().any(|&t| t < 0) {
+            return 0;
+        }
+        if let Some((kv, state)) = self.arena.read_prefix(owner, &lm.tokens[..end]) {
+            lm.pages = kv;
+            lm.num_computed_tokens = end;
+            r.restore = state;
+            end
+        } else {
+            r.checkpoint = Some((owner, end));
+            0
+        }
+    }
+
+    /// Append a live prompt fragment and its media atomically. Each media
+    /// position fills one -1. The returned output position is the first that
+    /// can see the fragment: an already launched sample keeps its old context.
+    pub fn inject(
+        &mut self,
+        id: SessionId,
+        s: usize,
+        tokens: Vec<i32>,
+        elements: &[(Payload, u64)],
+        limit: usize,
+        prefill_only: bool,
+    ) -> Result<u32, String> {
+        self.inject_conditioned(id, s, tokens, elements, limit, prefill_only, Vec::new())
+    }
+
+    /// A live fragment can add decoder-side metadata (for example, image grids).
+    /// An already launched step owns its old condition. Reject the entire fragment
+    /// before updating either the condition or the media queue on error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inject_conditioned(
+        &mut self,
+        id: SessionId,
+        s: usize,
+        tokens: Vec<i32>,
+        elements: &[(Payload, u64)],
+        limit: usize,
+        prefill_only: bool,
+        condition: Vec<i32>,
+    ) -> Result<u32, String> {
+        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
+        let graph = &session.pipeline.nodes;
+        if graph.len() != 2
+            || graph[0].inputs != [s]
+            || graph[0].outputs.len() != 1
+            || graph[1].inputs != graph[0].outputs
+            || graph[1].outputs.len() != 1
+            || session.pipeline.writer(s).is_some()
+            || session.failed
+        {
+            return Err("expected a single media input feeding a decoder".into());
+        }
+        let enc = &self.steppers[session.steppers[0]].spec;
+        let spec = &self.steppers[session.steppers[1]].spec;
+        let Advance::Window {
+            stride,
+            first: 0,
+            lookback: 0,
+        } = enc.advance
+        else {
+            return Err("expected a stateless media encoder".into());
+        };
+        if enc.emit.is_none()
+            || spec.decode_steps != 1
+            || spec.per_element != 1
+            || spec.sliding_elements > 0
+            || spec.keep_prompt
+        {
+            return Err("unsupported live pipeline".into());
+        }
+        if session.pipeline.streams[graph[0].outputs[0]].buffer < session.pipeline.streams[s].buffer
+        {
+            return Err("encoder output buffer too small".into());
+        }
+        let (encoder, lm) = NodeState::live_pair(&mut session.nodes)?;
+        let r = lm
+            .reading
+            .as_mut()
+            .ok_or("decoder does not read embeddings")?;
+        let input = &mut session.streams[s];
+        if input.ended() || (r.live.is_none() && (!lm.tokens.is_empty() || input.head() != 0)) {
+            return Err("start with an empty prompt and open media stream".into());
+        }
+        let holes = tokens.iter().filter(|&&t| t == -1).count() as u64;
+        // An empty prefill interrupts at the first not-yet-launched sample.
+        // It holds the existing sequence without inventing an input token.
+        let pause = tokens.is_empty() && prefill_only && r.live.is_some();
+        if (tokens.is_empty() && !pause)
+            || tokens.iter().any(|&t| t < -1)
+            || elements
+                .iter()
+                .any(|(p, n)| !matches!(p, Payload::Bytes(_)) || *n == 0)
+            || elements
+                .iter()
+                .try_fold(0u64, |n, (_, len)| n.checked_add(*len))
+                != Some(holes)
+            || holes > input.credit()
+            || input.head().saturating_add(holes) > stride
+        {
+            return Err("invalid or oversized live media fragment".into());
+        }
+        let sampling = self.batches.values().any(|b| {
+            b.steps.iter().any(|step| {
+                step.session == id
+                    && step.node == 1
+                    && matches!(step.kind, StepKind::Autoregressive { sample: true, .. })
+            })
+        });
+        let next = lm.generated + u32::from(sampling);
+        if next >= lm.sampling.max_new
+            || lm.tokens.len() - lm.generated as usize
+                + r.live.as_ref().map_or(0, Vec::len)
+                + tokens.len()
+                + lm.sampling.max_new as usize
+                > limit
+        {
+            return Err("live context exhausted".into());
+        }
+        if !condition.is_empty() {
+            if condition.len() > tokens.len() {
+                return Err("live condition exceeds fragment length".into());
+            }
+            match &mut lm.cond {
+                None => lm.cond = Some(Payload::Tokens(condition)),
+                Some(Payload::Tokens(values)) => values.extend(condition),
+                _ => return Err("expected token conditions for live decoder".into()),
+            }
+        }
+        for (payload, len) in elements {
+            input.push(payload.clone(), *len).expect("credit checked");
+        }
+        encoder.live = true;
+        r.serial_media = enc.worker == spec.worker;
+        r.prefill_only = prefill_only;
+        if pause {
+            return Ok(next);
+        }
+        let pending = r.live.get_or_insert_with(Vec::new);
+        if sampling {
+            pending.extend(tokens);
+        } else {
+            lm.tokens.extend(tokens);
+            r.prompt = lm.tokens.len();
+            r.stopped = false;
+        }
+        Ok(next)
     }
 
     /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind

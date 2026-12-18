@@ -13,6 +13,7 @@ of is here too: `h3_engine`, its steppers bound on an engine over the machine's 
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -85,6 +86,8 @@ class Served:
     heard_rate: int = 0
     #: What is made ready once the steppers hold their memory, before the first session.
     bound: Callable[[], None] = lambda: None
+
+    live_pipeline: pipelines.Pipeline | None = None
 
     def place(self, devices: int, placement: list[int] | None = None) -> list[tuple[int, int | None]]:
         """Where each stepper goes on a machine of `devices`: (its device, where the pages it emits live when that
@@ -181,6 +184,7 @@ def nemotron(model: str, *, max_num_batched_tokens=1024, **_) -> Served:
         encoder=enc,
         media_pipelines={False: pipelines.llm("lm", "encoder")},
     )
+    served.live_pipeline = pipelines.llm("lm", "encoder", buffer=min(lm.cfg.max_position, 8192))
     served.open = partial(_nemotron_media, served)
     return served
 
@@ -211,9 +215,16 @@ def qwen_omni(model: str, **told) -> Served:
     from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT, Encoder, Talker, Token2Wav
 
     served = text(model, **told)
+    served.encoder = Encoder(model, dtype=told["dtype"])
+    if os.getenv("TRIO_QWEN_THINKER_ONLY") == "1":
+        lm, encoder = served.lm.manifest.name, served.encoder.manifest.name
+        served.media_pipelines = {False: pipelines.llm(lm, encoder)}
+        served.live_pipeline = pipelines.llm(lm, encoder, buffer=min(served.lm.cfg.max_position, 8192))
+        served.open = partial(_qwen_live_media, served)
+        served.steppers.append(served.encoder)
+        return served
     served.talker = Talker(model, dtype=told["dtype"], max_num_batched_tokens=told["max_num_batched_tokens"])
     served.wav = Token2Wav(model)
-    served.encoder = Encoder(model, dtype=told["dtype"])
     served.omni_pipeline = pipelines.qwen_omni()
     served.voices, served.sample_rate, served.system_prompt = served.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
     encoder = served.encoder.manifest.name
@@ -225,6 +236,20 @@ def qwen_omni(model: str, **told) -> Served:
     served.omni_request = partial(_qwen_omni_request, served)
     served.steppers += [served.talker, served.wav, served.encoder]
     return served
+
+
+def _qwen_live_media(served, pipeline_, prompt, media):
+    if pipeline_ is served.live_pipeline:
+        markers = served.encoder.boundaries
+        wrapped = []
+        for token in prompt:
+            if token in markers:
+                left, right = markers[token]
+                wrapped.extend((left, token, right))
+            else:
+                wrapped.append(token)
+        prompt = wrapped
+    return _media(served, pipeline_, prompt, media)
 
 
 def qwen3_omni(model: str, **told) -> Served:

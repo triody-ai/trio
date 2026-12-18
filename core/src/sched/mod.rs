@@ -169,6 +169,8 @@ pub struct Manifest {
     pub state_bytes_per_token: u64,
     /// Pages of resident state per session (what a denoiser or recurrent layers keep).
     pub state_pages: Option<(ClassId, u32)>,
+    /// Accepts a frozen source for the first continuation step.
+    pub restores_prefix: bool,
     pub max_num_batched_tokens: u32,
     pub max_batch_size: u32,
     /// Seconds between the steps it is promised: a real-time reservation.
@@ -277,6 +279,8 @@ pub enum StepKind {
         base: u64,
         /// Resident per-session state (recurrent layers), if the stepper has any.
         state: Vec<PageId>,
+        /// Immutable recurrent pages to copy into state before a continuation.
+        restore: Vec<PageId>,
         /// A node that reads pages: one per position of this step; a decode
         /// step with none means the input is exhausted.
         embeds: Vec<PageId>,
@@ -530,6 +534,17 @@ pub struct ElementOut {
 /// An autoregressive node's reading of the stream it reads.
 #[derive(Debug)]
 struct Reading {
+    /// A live prompt can grow between decoder steps. If a sample is in flight,
+    /// these positions belong after it, never before it.
+    live: Option<Vec<i32>>,
+    /// The live encoder and this decoder take turns on one worker.
+    serial_media: bool,
+    /// Compute this prefix without sampling. A later fragment supplies the
+    /// remaining input on the same KV and recurrent pages.
+    prefill_only: bool,
+    /// Save once at this full-page boundary, before reading private input.
+    checkpoint: Option<(StepperId, usize)>,
+    restore: Vec<PageId>,
     /// Tokens of the prompt, placeholders included.
     prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).
@@ -560,6 +575,9 @@ impl Reading {
     /// Whether the node has nothing to say until it reads more: it has read nothing, stopped, or said
     /// its `per_element` tokens.
     fn quiet(&self, per_element: u32) -> bool {
+        if self.live.is_some() {
+            return self.stopped;
+        }
         self.consumed == 0 || self.stopped || (per_element > 0 && self.said >= per_element)
     }
 }
@@ -611,6 +629,8 @@ struct Autoregressive {
 /// A node that advances over a window of its input: how far it has read.
 #[derive(Debug)]
 struct Window {
+    /// Live media arrives in complete elements, without closing the input.
+    live: bool,
     consumed: u64,
     /// Stretches of its input it has read to the end, and where the one it is in began: a window looks
     /// back no further, and its first steps are short again.

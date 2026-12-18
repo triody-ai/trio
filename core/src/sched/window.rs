@@ -120,7 +120,10 @@ impl Window {
             .inputs
             .get(1)
             .is_some_and(|&s| session.streams[s].head() > self.beside);
-        (pending >= step || end.is_some() || (pending > 0 && writer_stopped) || beside)
+        (pending >= step
+            || end.is_some()
+            || (pending > 0 && (writer_stopped || self.live))
+            || beside)
             && main.credit() >= room
     }
 
@@ -215,6 +218,7 @@ impl Window {
             return Err(format!("node {} has no stream to step over", node.name));
         }
         Ok(Window {
+            live: false,
             consumed: 0,
             stretch: 0,
             start: 0,
