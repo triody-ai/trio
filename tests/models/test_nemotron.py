@@ -186,3 +186,150 @@ def test_chunk_scan_matches_token_recurrence():
         expected.append((memory * c[..., i, None, :]).sum(-1) + skip.squeeze(-1) * token)
     torch.testing.assert_close(y, torch.stack(expected, -2))
     torch.testing.assert_close(final, memory)
+
+
+def test_pack_experts_reverse_order():
+    from trio_engine.models.nemotron import pack
+
+    class Run:
+        def tensor(self, shape, dtype):
+            return torch.empty(shape, dtype=dtype)
+
+    dtype = torch.float8_e4m3fn
+    names = [f"backbone.layers.7.mixer.experts.{i}.up_proj.weight" for i in (1, 0)]
+    entries = [(name, torch.full((3, 4), i + 1).to(dtype)) for i, name in enumerate(names)]
+    weights, banks = pack(Run(), entries, [((3, 4), dtype)] * 2, 2)
+    bank = banks[7, "up_proj.weight"]
+    assert bank.is_contiguous()
+    for i, name in enumerate(names):
+        assert bank[1 - i].data_ptr() == weights[name].data_ptr()
+        torch.testing.assert_close(bank[1 - i].float(), entries[i][1].float())
+
+
+def test_state_offsets_account_for_chunk_padding():
+    from types import SimpleNamespace
+
+    from trio_engine.models.nemotron import state_offsets
+
+    states = torch.empty_strided((4, 3, 7), (25, 7, 1))
+    steps = [SimpleNamespace(state=[7, 0]), SimpleNamespace(state=[3, 5])]
+    assert state_offsets(states, steps, 4).tolist() == [[57, 25, -1, -1], [0, 39, -1, -1]]
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0), reason="Hopper")
+def test_decode_preserves_unselected_pages():
+    from types import SimpleNamespace
+
+    from trio_engine.models.nemotron import mixed_scan, mixer_groups
+    from trio_engine.models.nemotron.mamba import Mamba2
+
+    rng = torch.Generator("cuda").manual_seed(29)
+
+    def rand(*shape):
+        return torch.randn(*shape, device="cuda", generator=rng) * 0.25
+
+    c = dict(
+        mamba_num_heads=64,
+        mamba_head_dim=64,
+        n_groups=8,
+        ssm_state_size=128,
+        conv_kernel=4,
+        layer_norm_epsilon=1e-5,
+        time_step_limit=[0.0, 1e30],
+        chunk_size=128,
+        mamba_hidden_act="silu",
+        use_bias=False,
+    )
+    w = {
+        "mixer.A_log": rand(64),
+        "mixer.D": rand(64),
+        "mixer.conv1d.weight": rand(6144, 1, 4),
+        "mixer.conv1d.bias": rand(6144),
+        "mixer.norm.weight": rand(4096),
+        "mixer.dt_bias": rand(64) - 3,
+    }
+    m = Mamba2(c, w)
+    assert m.supports_decode()
+    pages = rand(5, 542720)
+    reference = pages.clone()
+    for ids in ((3, 0, 2), (2, 3, 0)):
+        projected = rand(4, 10304)
+        offsets = torch.tensor([pages.stride(0) * p for p in ids] + [-1], device="cuda")
+        out = m.decode(projected, pages, offsets)
+        expected = torch.cat([m(projected[i : i + 1], reference[p]) for i, p in enumerate(ids)])
+        torch.testing.assert_close(out[:3], expected, atol=1e-5, rtol=1e-4)
+        torch.testing.assert_close(out[3], torch.zeros_like(out[3]))
+        torch.testing.assert_close(pages, reference, atol=1e-5, rtol=1e-4)
+        assert torch.equal(pages[[1, 4]], reference[[1, 4]])
+
+    # Interleave two decodes, a split continuation and two fresh prompts.
+    states = pages.unsqueeze(1)
+    steps = [
+        SimpleNamespace(start=start, tokens=list(range(length)), state=[page])
+        for start, length, page in [(4, 1, 3), (0, 4, 2), (7, 3, 1), (3, 1, 0), (0, 4, 4)]
+    ]
+    projected = rand(13, 10304)
+    actual = mixed_scan(m, projected, states, list(mixer_groups(states, steps)), 0)
+    expected = []
+    for row, r in zip(projected.split([len(r.tokens) for r in steps]), steps, strict=True):
+        state = reference[r.state[0]]
+        if not r.start:
+            state.zero_()
+        expected.append(m(row, state))
+    torch.testing.assert_close(actual, torch.cat(expected), atol=2e-5, rtol=1e-4)
+    torch.testing.assert_close(pages, reference, atol=2e-5, rtol=1e-4)
+
+
+def test_screen_batches_restore_page_order(tmp_path):
+    from types import SimpleNamespace
+
+    from trio_engine.models.nemotron.media import merge
+
+    checkpoint(tmp_path)
+    encoder = Encoder(tmp_path)
+    encoder.emit_class = 1
+    encoder.feeds = torch.zeros(3, 2, 8)
+    batches = []
+
+    class Vision:
+        def encode_many(self, frames):
+            batches.append(len(frames))
+            return [torch.full((f.numel() // 3072, 8), float(f[0, 0, 0])) for f in frames]
+
+    encoder.vision = Vision()
+
+    def frame(color, width):
+        e = encoder.image(np.full((32, width, 3), color, dtype=np.uint8))
+        return 0, e.tokens, ("bytes", e.payload)
+
+    requests = [
+        SimpleNamespace(emit=[4, 2, 3], elements=[frame(1, 32), frame(2, 64)]),
+        SimpleNamespace(emit=[0], elements=[frame(3, 32)]),
+    ]
+    result = encoder.step(requests)
+    assert batches == [2, 1]
+    assert result == [[(("pages", 1, [4]), 1), (("pages", 1, [2, 3]), 2)], [(("pages", 1, [0]), 1)]]
+    assert encoder.feeds[:, :, 0].tolist() == [[3, 0], [2, 2], [1, 0]]
+    cells = torch.arange(32).view(2, 8, 2)
+    merged = merge(cells, 2, 4)
+    assert merged.shape == (2, 2, 8)
+    assert merged[1, 0].tolist() == [16, 17, 18, 19, 24, 25, 26, 27]
+
+
+@pytest.mark.parametrize("length", [1, 3, 4, 9])
+def test_fresh_states_match_individual_split_scan(tmp_path, length):
+    from trio_engine.models import loader
+    from trio_engine.models.nemotron.mamba import Mamba2
+
+    checkpoint(tmp_path)
+    prefix = "language_model.backbone.layers.0."
+    names = {n for n in loader.names(tmp_path) if n.startswith(prefix)}
+    weights = {n.removeprefix(prefix): v for n, v in loader.tensors(tmp_path, names)}
+    layer = Mamba2(loader.config(tmp_path)["llm_config"], weights)
+    inputs = torch.randn(3, length, 24, generator=torch.Generator().manual_seed(211))
+    actual, pages = layer.prefill(inputs.flatten(0, 1), 3)
+    reference = torch.zeros(3, 52)
+    expected = torch.cat([layer(x, p) for x, p in zip(inputs, reference, strict=True)])
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(pages, reference)

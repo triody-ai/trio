@@ -16,7 +16,7 @@ from .. import loader
 
 def merge(x, h, w):
     """Merge adjacent cells in row-major TL, TR, BL, BR order."""
-    return x.reshape(1, h // 2, 2, w // 2, 2, -1).transpose(2, 3).reshape(1, h * w // 4, -1)
+    return x.reshape(len(x), h // 2, 2, w // 2, 2, -1).transpose(2, 3).reshape(len(x), h * w // 4, -1)
 
 
 def encode_block(x, w):
@@ -27,7 +27,7 @@ def encode_block(x, w):
         return F.layer_norm(t, (1280,), w[name + ".weight"].float(), w[name + ".bias"].float(), 1e-6)
 
     qkv = linear(norm(x, "norm1"), "attn.qkv")
-    q, k, v = qkv.view(1, x.size(1), 3, 16, 80).permute(2, 0, 3, 1, 4).unbind()
+    q, k, v = qkv.view(len(x), x.size(1), 3, 16, 80).permute(2, 0, 3, 1, 4).unbind()
     a = F.scaled_dot_product_attention(q, k, v)
     x = x + linear(a.transpose(1, 2).reshape_as(x), "attn.proj")
     return x + linear(F.gelu(linear(norm(x, "norm2"), "mlp.fc1")), "mlp.fc2")
@@ -41,25 +41,33 @@ class ScreenEncoder:
         self.device = device
         prefix = "vision_model.radio_model.model."
         wanted = {n for n in loader.names(root) if n.startswith((prefix, "mlp1.")) and "video_embedder" not in n}
-        self.w = {n.removeprefix(prefix): t.to(device) for n, t in loader.tensors(root, wanted)}
+        # Reuse the FP32 projections across frames on Hopper. Other devices
+        # retain the smaller checkpoint tensors and cast one layer at a time.
+        dtype = torch.float32 if device.type == "cuda" and torch.cuda.get_device_capability(device) == (9, 0) else None
+        self.w = {n.removeprefix(prefix): t.to(device=device, dtype=dtype) for n, t in loader.tensors(root, wanted)}
+        self.mean, self.std = (
+            torch.tensor(self.config[k], device=device, dtype=torch.float32).view(3, 1, 1)
+            for k in ("norm_mean", "norm_std")
+        )
         self.blocks = [
             {k.removeprefix(f"blocks.{i}."): v for k, v in self.w.items() if k.startswith(f"blocks.{i}.")}
             for i in range(32)
         ]
 
     @torch.inference_mode()
-    def encode(self, rgb):
-        h, w = rgb.shape[0] // 16, rgb.shape[1] // 16
-        x = rgb.to(self.device, torch.float32).permute(2, 0, 1)
-        mean, std = (x.new_tensor(self.config[k]).view(3, 1, 1) for k in ("norm_mean", "norm_std"))
-        grid = F.unfold(((x / 255 - mean) / std)[None], kernel_size=16, stride=16).transpose(1, 2)
+    def encode_many(self, frames):
+        rgb = torch.stack(frames)
+        h, w = rgb.shape[1] // 16, rgb.shape[2] // 16
+        x = rgb.to(self.device, torch.float32).permute(0, 3, 1, 2)
+        x = (x / 255 - self.mean) / self.std
+        grid = x.reshape(len(x), 3, h, 16, w, 16).permute(0, 2, 4, 1, 3, 5).reshape(len(x), h * w, -1)
         params = self.w
         pos = params["patch_generator.pos_embed"].float().reshape(1, 128, 128, 1280).permute(0, 3, 1, 2)
         pos = F.interpolate(pos, size=(max(h, w),) * 2, mode="bilinear", align_corners=False)
         x = F.linear(grid, params["patch_generator.embedder.weight"].float())
         x = x + pos[:, :, :h, :w].flatten(2).transpose(1, 2)
         cls = params["patch_generator.cls_token.token"].float()
-        x = torch.cat((cls[None], x), 1)
+        x = torch.cat((cls.expand(len(x), -1, -1), x), 1)
         for block in self.blocks:
             x = encode_block(x, block)
         x = merge(x[:, len(cls) :], h, w)
@@ -192,6 +200,7 @@ class Encoder(Stepper):
     @torch.inference_mode()
     def step(self, steps):
         results = []
+        screens = defaultdict(list)
         speech = defaultdict(list)
 
         def put(mine, y):
@@ -210,11 +219,19 @@ class Encoder(Stepper):
                 mine, pages = pages[:n], pages[n:]
                 if h:
                     rgb = torch.frombuffer(raw, dtype=torch.uint8).view(h, w, 3)
-                    put(mine, self.vision.encode(rgb)[0])
+                    screens[h, w].append((mine, rgb))
                 else:
                     speech[len(raw)].append((mine, torch.frombuffer(raw, dtype=torch.int16)))
                 out.append((("pages", self.emit_class, mine), n))
             results.append(out)
+        for group in screens.values():
+            # A single request can contain multiple frames. Bound workspace
+            # independently of how they were distributed across requests.
+            for start in range(0, len(group), 8):
+                batch = group[start : start + 8]
+                rows = self.vision.encode_many([rgb for _, rgb in batch])
+                for (mine, _), y in zip(batch, rows, strict=True):
+                    put(mine, y)
         for group in speech.values():
             rows = self.sound.encode_many([clip for _, clip in group])
             for (mine, _), y in zip(group, rows, strict=True):

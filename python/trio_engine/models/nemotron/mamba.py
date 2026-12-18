@@ -13,7 +13,10 @@ def scan(x, b, c, dt, log_decay, skip, memory):
     dx = x * dt.unsqueeze(-1)
     if x.size(-2) == 1:
         # Rank-one update. Never mutate memory borrowed from a live prefix.
-        updated = torch.addcmul(memory * log_decay.exp().unsqueeze(-1), dx.transpose(-1, -2), b)
+        if memory is None:
+            updated = dx.transpose(-1, -2) * b
+        else:
+            updated = torch.addcmul(memory * log_decay.exp().unsqueeze(-1), dx.transpose(-1, -2), b)
         return c @ updated.transpose(-1, -2) + skip * x, updated
 
     # Sum log decays strictly after the source up to and including the
@@ -23,10 +26,12 @@ def scan(x, b, c, dt, log_decay, skip, memory):
     increments = log_decay.unsqueeze(-1).expand(*log_decay.shape, length)
     factors = increments.masked_fill(~triangle.tril(-1), 0).cumsum(-2)
     weights = factors.masked_fill(~triangle, -torch.inf).exp()
-    carry = log_decay.cumsum(-1).exp().unsqueeze(-1)
     local = ((c @ b.transpose(-1, -2)) * weights) @ dx
-    previous = (c @ memory.transpose(-1, -2)) * carry
     end = (dx * weights[..., -1, :, None]).transpose(-1, -2) @ b
+    if memory is None:
+        return local + skip * x, end
+    carry = log_decay.cumsum(-1).exp().unsqueeze(-1)
+    previous = (c @ memory.transpose(-1, -2)) * carry
     return previous + local + skip * x, memory * carry[..., -1:, :] + end
 
 
@@ -84,14 +89,53 @@ class Mamba2:
         y = F.rms_norm(gated, (group,), eps=self.eps).flatten(-2) * w["mixer.norm.weight"]
         return y, tail, memory
 
-    def __call__(self, projected, pages):
-        n = (self.kernel - 1) * self.channels
-        history = pages[:n].view(1, self.kernel - 1, self.channels)
-        memory = pages[n:].view(1, self.groups, self.heads // self.groups, self.width, self.n)
+    def prefill(self, projected, batch, pages=None):
+        """Scan equal-length chunks. Fresh prompts need no state read or clear."""
+        rows = projected.view(batch, -1, projected.shape[-1])
+        if pages is None:
+            history = projected.new_zeros(batch, self.kernel - 1, self.channels)
+            memory = None
+        else:
+            n = (self.kernel - 1) * self.channels
+            history = pages[:, :n].view(batch, self.kernel - 1, self.channels)
+            memory = pages[:, n:].view(batch, self.groups, self.heads // self.groups, self.width, self.n)
         parts = []
-        for piece in projected.unsqueeze(0).split(self.chunk, 1):
+        for piece in rows.split(self.chunk, 1):
             y, history, memory = self.scan_chunk(piece, history, memory)
             parts.append(y)
-        pages[:n].copy_(history.flatten())
-        pages[n:].copy_(memory.flatten())
-        return torch.cat(parts, 1).squeeze(0)
+        return torch.cat(parts, 1).flatten(0, 1), torch.cat((history.flatten(1), memory.flatten(1)), 1)
+
+    def __call__(self, projected, pages):
+        y, updated = self.prefill(projected, 1, pages.unsqueeze(0))
+        pages.copy_(updated[0])
+        return y
+
+    def supports_decode(self):
+        return (
+            (self.kernel, self.groups, self.heads, self.width, self.n) == (4, 8, 64, 64, 128)
+            and list(self.limit) == [0.0, 1e30]
+            and self.filters.shape == (4, 6144)
+            and "mixer.conv1d.bias" in self.w
+            and self.w["mixer.conv1d.bias"].numel() == 6144
+            and self.w["mixer.dt_bias"].numel() == 64
+            and self.w["mixer.norm.weight"].numel() == 4096
+        )
+
+    def decode(self, projected, states, offsets):
+        from ...kernels.nemotron_state import decode
+
+        if projected.shape[1] != 10304 or not projected.is_contiguous():
+            raise ValueError("Expected contiguous Nano Omni mixer inputs")
+        w = self.w
+        return decode(
+            projected,
+            states,
+            offsets,
+            self.filters,
+            w["mixer.conv1d.bias"],
+            self.a,
+            self.skip,
+            w["mixer.dt_bias"],
+            w["mixer.norm.weight"],
+            self.eps,
+        )

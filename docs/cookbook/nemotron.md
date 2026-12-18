@@ -62,6 +62,53 @@ paged attention, one resident state page per Mamba-2 layer per session, and
 a shared expert alongside the selected routed experts. The FP8 path uses
 tensor-wise scales from the checkpoint.
 
-This first implementation prioritizes correctness. It dispatches experts
-individually, keeps recurrent state in FP32 and processes audio clips as a
-whole. Video, speech output and continuous microphone calls are unsupported.
+On Hopper with Triton and PyTorch's tensor-wise FP8 matmul, the decoder
+loads expert matrices directly into contiguous banks. It uses a matrix-vector
+kernel through 16 tokens and grouped FP8 products for larger steps. Mamba-2
+keeps its state in FP32. New prompts of equal length share a scan. In mixed
+steps, ongoing decodes update their own pages and then return to token order.
+Pure decode steps of up to 64 rows and 512 KV pages per row can replay CUDA
+graphs. Larger steps still use the device kernels. Padded rows skip state
+writes. RADIO-H groups up to eight equal-size frames.
+
+Other devices use the eager decoder. Pass `fast=False` to `Nemotron` to
+disable the decoder optimizations in Python, or use `TRIO_REFERENCE_KERNELS=1`
+to request reference kernels across Trio. Audio clips are processed whole.
+Video, speech output and continuous microphone calls are unsupported.
+
+## Measuring a local server
+
+Run these commands on the server host. Each row count gets one warm-up
+burst before measurement. The second command takes a PNG board and WAV
+questions that ask for a gate number.
+
+```bash
+python scripts/nemotron_bench.py --rows 1 4 8 16 32 64 --trials 3
+python scripts/nemotron_bench.py --rows 1 2 --trials 5 --board board.png --questions paris.wav london.wav
+```
+
+The JSON lines include seconds to first nonempty content (which can be a
+newline), elapsed time, text, finish reason and wall time for the entire
+burst. Only the counting task reports throughput. It requires each response
+to reach the 24-token limit. Check the answers as well as the timings.
+
+One H200, same checkpoint and launch flags as above, temperature zero.
+Median burst times over loopback, compared with commit `aa89769` on the same
+card. Five measured bursts at one and two requests, three at four and eight.
+
+| Input | Requests | Previous | Optimized |
+| --- | ---: | ---: | ---: |
+| Image and spoken gate question | 1 | 1064 ms | 211 ms |
+| Image and spoken gate question | 2 | 1784 ms | 400 ms |
+| Count, 24 tokens per request | 1 | 1557 ms | 159 ms |
+| Count, 24 tokens per request | 4 | 3396 ms | 235 ms |
+| Count, 24 tokens per request | 8 | 4851 ms | 299 ms |
+
+The eight-request burst rose from 39.6 to 642.7 generated tokens/s.
+All 15 gate answers matched. Of 41 counting replies, 39 matched exactly.
+Two used different comma spacing, changing how many numbers fit in the limit.
+The baseline also produced both formats across repeats. FP8 reductions can
+change rounding. On synthetic activations through the first and last MoE
+layers with checkpoint weights, the largest observed relative L2 difference
+was 0.141%. These short bursts do not measure steady-state capacity or
+accuracy on a representative workload.
