@@ -140,6 +140,12 @@ does not teach a model to change course.
 * `done` carries finish_reason and input_id. Cancel with
   `{"type":"cancel"}` or disconnect. An error terminates this generation.
 
+When the encoder and decoder share a worker, leading text too short to
+fill a decoder batch can run with the first encoded media positions.
+The media bytes arrive with the fragment. No timer waits for another
+upload. Separate workers can still run the leading text alongside the
+encoder. A boundary for saving a reusable prefix still gets its own step.
+
 The live admission window holds up to 8192 media positions at a time.
 All fragments share one context and output budget. Limit the rate of new
 observations upstream. This endpoint does not provide rollover, voice

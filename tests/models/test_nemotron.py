@@ -400,6 +400,92 @@ def test_live_injection(tmp_path, flight):
     assert got[1:] == generate(tmp_path, [[1, 2, 3, got[0], 4, 5]], 64)[0][:3]
 
 
+def test_live_media_placement(tmp_path):
+    """A shared worker can fold leading text into the image step. Separate workers can overlap."""
+    checkpoint(tmp_path)
+
+    def run(split, budget=64):
+        seen, events = [], []
+
+        class Traced(Nemotron):
+            def step(self, steps):
+                seen.extend((r.start, list(r.tokens), len(r.embeds), r.sample) for r in steps)
+                return super().step(steps)
+
+        with Engine(START, ["cpu", "cpu:1"] if split else "cpu", memory=32 << 20, overlap=split) as engine:
+            engine.add(LiveFeed(), device=int(split), emit_device=0)
+            engine.add(Traced(tmp_path, budget))
+            sid = engine.open(
+                pipeline.llm("lm", "encoder", buffer=128),
+                {"lm": ("tokens", [])},
+                {"lm": {"max_new": 4, "eos": list(range(32)), "temperature": 0.0}},
+                on_event=events.append,
+            )
+            for i in range(2):
+                assert engine.inject(sid, [1, 2, -1, -1, 3], [(("bytes", b"a"), 2)], limit=128) == i
+                while engine.step():
+                    pass
+            engine.abort(sid)
+        return [event[5][1][0] for event in events if event[0] == "output"], seen
+
+    sampled, joined = run(False)
+    other, split = run(True)
+    assert len(sampled) == 2 and other == sampled
+    assert joined == [
+        (0, [1, 2, -1, -1, 3], 2, True),
+        (5, [sampled[0], 1, 2, -1, -1, 3], 2, True),
+    ]
+    assert split == [
+        (0, [1, 2], 0, False),
+        (2, [-1, -1, 3], 2, True),
+        (5, [sampled[0], 1, 2], 0, False),
+        (8, [-1, -1, 3], 2, True),
+    ]
+    # The second leading run includes the stop token, enough to fill a chunk.
+    chunked, steps = run(False, 3)
+    assert chunked == sampled
+    assert steps == [
+        (0, [1, 2, -1], 1, False),
+        (3, [-1, 3], 1, True),
+        (5, [sampled[0], 1, 2], 0, False),
+        (8, [-1, -1, 3], 2, True),
+    ]
+
+
+def test_live_image_after_cached_prefix(tmp_path):
+    checkpoint(tmp_path)
+    with Engine(START, "cpu", memory=32 << 20) as engine:
+        engine.add(LiveFeed())
+        lm = Nemotron(tmp_path, 64)
+        engine.add(lm)
+        seen = []
+        step = lm.step
+
+        def record(rows):
+            seen.extend((r.start, len(r.tokens), len(r.embeds), bool(r.restore)) for r in rows)
+            return step(rows)
+
+        lm.step = record
+        outputs = []
+        for cached in (0, 32):
+            events = []
+            sid = engine.open(
+                pipeline.llm("lm", "encoder", buffer=128),
+                {"lm": ("tokens", [])},
+                {"lm": {"max_new": 1, "temperature": 0.0}},
+                on_event=events.append,
+            )
+            prompt = [1, 2] * 16 + [3, -1, -1, 4]
+            media = [(("bytes", b"a"), 2)]
+            assert engine.start_live(sid, prompt, media, limit=128, prefix=32) == cached
+            while engine.step():
+                pass
+            outputs.append([e[5][1][0] for e in events if e[0] == "output"])
+            engine.abort(sid)
+        assert len(outputs[0]) == 1 and outputs[0] == outputs[1]
+        assert seen == [(0, 32, 0, False), (32, 4, 2, True), (32, 4, 2, True)]
+
+
 def test_live_media_and_resume(tmp_path):
     checkpoint(tmp_path)
     with Engine(START, "cpu", memory=32 << 20) as engine:

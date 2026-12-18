@@ -400,12 +400,18 @@ impl Autoregressive {
         if let Some(reading) = reading {
             let (_, input) = input_of(session, n);
             let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
-                // Placeholders run as far as their positions have come, a chunk at a time.
-                arrived(
-                    &tokens[..scope],
-                    *num_computed_tokens,
-                    input.head() - reading.consumed,
-                ) > *num_computed_tokens
+                let start = *num_computed_tokens;
+                let pending = input.head() - reading.consumed;
+                let end = arrived(&tokens[..scope], start, pending);
+                // An injection supplies the bytes and their placeholders together. On one worker,
+                // a short leading run cannot overlap the encoder. Let the next step take both.
+                // Keep independent work, full chunks and explicit cache boundaries runnable.
+                let join = reading.serial_media
+                    && pending == 0
+                    && end < scope
+                    && end - start < spec.max_num_batched_tokens as usize
+                    && reading.checkpoint.is_none();
+                end > start && !join
             } else if !reading.quiet(spec.per_element) {
                 // It has more to say of what it read.
                 true
@@ -689,6 +695,7 @@ impl Autoregressive {
                 t.clone(),
                 Some(Box::new(Reading {
                     live: None,
+                    serial_media: false,
                     prefill_only: false,
                     checkpoint: None,
                     restore: Vec::new(),

@@ -537,6 +537,8 @@ struct Reading {
     /// A live prompt can grow between decoder steps. If a sample is in flight,
     /// these positions belong after it, never before it.
     live: Option<Vec<i32>>,
+    /// The live encoder and this decoder take turns on one worker.
+    serial_media: bool,
     /// Compute this prefix without sampling. A later fragment supplies the
     /// remaining input on the same KV and recurrent pages.
     prefill_only: bool,

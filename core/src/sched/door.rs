@@ -497,6 +497,7 @@ impl Scheduler {
             input.push(payload.clone(), *len).expect("credit checked");
         }
         encoder.live = true;
+        r.serial_media = enc.worker == spec.worker;
         r.prefill_only = prefill_only;
         let pending = r.live.get_or_insert_with(Vec::new);
         if sampling {
