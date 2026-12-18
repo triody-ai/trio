@@ -24,7 +24,7 @@ import torch
 from . import pipeline as pipelines
 from . import recipe
 from .engine import Clock, Engine, chunk_for
-from .models import decoder
+from .models import decoder, loader
 from .tokenizer import Tokenizer
 
 #: Tokens of a task's result a call of a model that hands tasks off (Realtime-Venus) may tell it at once, its
@@ -155,6 +155,56 @@ def orpheus(model: str, **told) -> Served:
     served.sample_rate = SAMPLE_RATE
     served.speak = partial(_orpheus_request, served)
     return served
+
+
+def nemotron(model: str, *, max_num_batched_tokens=1024, **_) -> Served:
+    from .models.nemotron import Nemotron
+    from .models.nemotron.media import Encoder
+
+    path = loader.resolve(model)
+    lm = Nemotron(path, max_num_batched_tokens)
+    enc = Encoder(path)
+    tok = Tokenizer(path)
+    # The inline tokenizer_config template serializes a list of parts as Python text.
+    # The standalone template in this repository knows the two media markers.
+    template = path / "chat_template.jinja"
+    if tok.template is None or not template.is_file():
+        raise ValueError("expected Nano Omni's chat_template.jinja")
+    tok.template = tok.template.environment.from_string(template.read_text())
+    tok.template.globals["enable_thinking"] = False
+    served = Served(
+        steppers=[enc, lm],
+        lm=lm,
+        tok=tok,
+        eos=sorted(tok.eos | {lm.cfg.eos}),
+        text_pipeline=pipelines.llm("lm"),
+        encoder=enc,
+        media_pipelines={False: pipelines.llm("lm", "encoder")},
+    )
+    served.open = partial(_nemotron_media, served)
+    return served
+
+
+def _nemotron_media(served, pipeline_, prompt, media):
+    # The template groups images before clips in each message. Preserve order within each modality.
+    enc = served.encoder
+    markers = {enc.image_token: ("<img>", "</img>"), enc.audio_token: ("<so_start>", "<so_end>")}
+    pending = {t: iter([m for m in media if m.token == t]) for t in markers}
+    marked = []
+    ordered = []
+    for t in prompt:
+        if t in markers:
+            part = next(pending[t], None)
+            if part is None:
+                raise ValueError("media placeholder without matching input")
+            ordered.append(part)
+            start, end = markers[t]
+            marked.extend([*served.tok.encode(start), t, *served.tok.encode(end)])
+        else:
+            marked.append(t)
+    if len(ordered) != len(media):
+        raise ValueError("input without a matching media placeholder")
+    return _media(served, pipeline_, marked, ordered)
 
 
 def qwen_omni(model: str, **told) -> Served:
