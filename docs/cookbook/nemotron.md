@@ -164,6 +164,31 @@ use utterance-wide statistics. Generation continues from the retained prefix
 at sample zero, starting with `input.accepted`. Only then can append messages
 follow. Admission of a prefix does not guarantee computation has finished.
 
+### Change the image during an upload
+
+With one initial image before the open audio, `audio.open` advertises
+`replace_image: true`. Keep sending PCM. If several pictures arrive,
+send just the last one with the commit. The data URL uses the same
+format as an initial image.
+
+```json
+{"type":"audio.commit","image_url":{"url":"data:image/jpeg;base64,..."}}
+```
+
+Check for `image_replaced: true` in the first `input.accepted` before
+using any output. A replacement occupies the original image position.
+No sample sees both images. If the old image was already prefetched,
+the server releases that branch, starts a new one and can reuse a
+matching public instruction prefix. The upload stays on the same socket.
+
+For rapidly changing inputs, include `defer_image: true` on `start`.
+When `audio.open` confirms `image_deferred: true`, the decoder prefills
+only through the text preceding the image. At commit it consumes the
+replacement or, if omitted, the initial image, followed by the audio.
+This saves a visual encoding if the image changed. A stable image can
+finish earlier with the default eager prefill. In either mode a change
+after commit needs a separate update or cancellation.
+
 ### Reuse a public instruction prefix
 
 Set `"cache_system": true` on `start` only when the first system message

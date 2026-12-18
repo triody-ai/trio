@@ -719,3 +719,104 @@ def test_live_instruction_cache(tmp_path, monkeypatch):
         assert not server.held
     finally:
         server.close()
+
+
+def test_replace_image_at_audio_commit(tmp_path, monkeypatch):
+    import base64
+    import io
+    import threading
+
+    from PIL import Image
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    def image(width, red):
+        out = io.BytesIO()
+        Image.new("RGB", (width, 32), (red, 0, 0)).save(out, format="PNG")
+        return {"url": "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()}
+
+    live_checkpoint(
+        tmp_path, "{{ messages[0].content }}{% if messages|length > 1 %}t3<image><so_embedding>t4{% endif %}"
+    )
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    monkeypatch.setattr(Encoder, "fit", lambda self, h, w: (h, w))
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    step, start = server.served.lm.step, server.engine.start_live
+    admitted = []
+    ready = threading.Event()
+
+    def capture(sid, tokens, media, **kw):
+        admitted.append((sid, tokens, media))
+        return start(sid, tokens, media, **kw)
+
+    def compute(steps):
+        result = step(steps)
+        if any(-1 in row.tokens for row in steps):
+            ready.set()
+        return result
+
+    monkeypatch.setattr(server.served.lm, "step", compute)
+    monkeypatch.setattr(server.engine, "start_live", capture)
+    pcm = np.arange(-800, 800, dtype="<i2").tobytes()
+    system = "t1t2" * 17
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+
+            def turn(initial, defer=False, **update):
+                with client.websocket_connect("/v1/duplex") as ws:
+                    ready.clear()
+                    parts = [{"type": "image_url", "image_url": initial}, {"type": "audio"}]
+                    ws.send_json(
+                        dict(
+                            type="start",
+                            messages=[dict(role="system", content=system), dict(role="user", content=parts)],
+                            stream_audio=True,
+                            defer_image=defer,
+                            cache_system=True,
+                            temperature=0,
+                            ignore_eos=True,
+                            max_tokens=4,
+                        )
+                    )
+                    opened = ws.receive_json()
+                    assert opened["replace_image"] is True
+                    assert opened.get("image_deferred", False) == defer
+                    ws.send_bytes(pcm[:1024])
+                    if not defer:
+                        assert ready.wait(5)
+                    ws.send_bytes(pcm[1024:])
+                    ws.send_json({"type": "audio.commit", **update})
+                    first = ws.receive_json()
+                    if first["type"] == "error":
+                        return first
+                    assert first["first_position"] == 0 and first["reused_tokens"] == 32
+                    assert first.get("image_replaced", False) == bool(update)
+                    result = []
+                    while (event := ws.receive_json())["type"] == "delta":
+                        result.append(event)
+                    assert event["type"] == "done"
+                    return result
+
+            old, latest = image(32, 5), image(64, 80)
+            result = turn(old, image_url=latest)
+            assert len(admitted) == 2
+            before, after = admitted
+            assert before[0] != after[0]
+            assert after[1] == [1, 2] * 17 + [3, 19, -1, -1, 20, 28, -1, -1, 29, 4]
+            pixels, audio = after[2]
+            assert pixels[0][1][8:] == bytes([80, 0, 0]) * (64 * 32)
+            assert audio == (("bytes", bytes(8) + pcm), 2)
+            assert turn(latest) == result
+            assert len(admitted) == 3
+            assert turn(old, defer=True, image_url=latest) == result
+            assert len(admitted) == 4 and admitted[-1][1:] == ([1, 2] * 17 + [3], [])
+            assert turn(latest, defer=True) == result
+            assert len(admitted) == 5
+            assert turn(old, image_url={})["type"] == "error"
+        assert not server.held
+    finally:
+        server.close()
