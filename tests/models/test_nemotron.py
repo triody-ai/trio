@@ -1207,12 +1207,15 @@ def test_retained_interrupt_in_flight(tmp_path, monkeypatch):
             assert launched.wait(5)
             ws.send_json({"type": "interrupt", "input_id": 0})
             assert ws.receive_json() == {"type": "interrupted", "input_id": 0, "first_position": 1, "needs_eos": True}
+            ws.send_json(dict(type="append", input_id=1, prefill_only=True, content=[{"type": "text", "text": "t4"}]))
+            ack = ws.receive_json()
+            assert ack["prefill_only"] and ack["first_position"] == 1
             ws.send_json(
                 {
                     "type": "append",
-                    "input_id": 1,
+                    "input_id": 2,
                     "stream_audio": True,
-                    "content": [{"type": "text", "text": "t4t5"}, {"type": "audio"}, {"type": "text", "text": "t6"}],
+                    "content": [{"type": "text", "text": "t5"}, {"type": "audio"}, {"type": "text", "text": "t6"}],
                 }
             )
             assert ws.receive_json()["type"] == "audio.open"
@@ -1220,11 +1223,121 @@ def test_retained_interrupt_in_flight(tmp_path, monkeypatch):
             ws.send_json({"type": "audio.commit"})
             assert ws.receive_json()["first_position"] == 1
             while (event := ws.receive_json())["type"] == "delta":
-                assert event["input_id"] == 1 and event["position"] > 0
-            assert event == {"type": "done", "input_id": 1, "finish_reason": "length"}
+                assert event["input_id"] == 2 and event["position"] > 0
+            assert event == {"type": "done", "input_id": 2, "finish_reason": "length"}
             assert computed[:3] == [1, 2, 3] and computed[4:11] == [4, 5, 28, -1, -1, 29, 6]
             assert len(sessions) == 1
         assert not server.held
     finally:
         interrupted.set()
+        server.close()
+
+
+def test_retained_observations_before_and_between_answers(tmp_path, monkeypatch):
+    """The LM computes each silent frame before any request to sample."""
+    import base64
+    import io
+    import threading
+
+    from PIL import Image
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(
+        tmp_path, "t1{% if messages|length > 1 %}t2<image>t3{% endif %}{% if add_generation_prompt %}t9{% endif %}"
+    )
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    monkeypatch.setattr(Encoder, "fit", lambda *args: (32, 32))
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    server.served.eos = list(range(32))
+    sessions, computed, samples = set(), [], []
+    step = server.served.lm.step
+    reached = {n: threading.Event() for n in (6, 10, 21)}
+
+    def record(rows):
+        for row in rows:
+            sessions.add(row.session)
+            computed.extend(row.tokens)
+            if row.sample:
+                samples.append(len(computed))
+        result = step(rows)
+        if len(computed) in reached:
+            reached[len(computed)].set()
+        return result
+
+    server.served.lm.step = record
+    stream = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(stream, "PNG")
+    url = "data:image/png;base64," + base64.b64encode(stream.getvalue()).decode()
+    image = {"type": "image_url", "image_url": {"url": url}}
+    messages = [{"role": "system", "content": "t1"}, {"role": "user", "content": [image]}]
+    start = dict(
+        type="start",
+        messages=messages,
+        prefill_only=True,
+        pause_on_eos=True,
+        retain=True,
+        cache_system=True,
+        temperature=0,
+        max_tokens=5,
+    )
+
+    def observation(ws, message, n, pos):
+        ws.send_json(message)
+        ack = ws.receive_json()
+        assert ack["type"] == "input.accepted" and ack["prefill_only"] and ack["retain"]
+        assert ack["input_id"] == message.get("input_id", 0) and ack["first_position"] == pos
+        assert ack["context_used"] == n and ack["output_remaining"] == 5 - pos
+        assert reached[n].wait(5)
+        assert len(samples) == pos
+
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+            with client.websocket_connect("/v1/duplex") as ws:
+                observation(ws, start, 6, 0)
+                observation(
+                    ws,
+                    dict(type="append", input_id=1, prefill_only=True, content=[{"type": "text", "text": "t4"}, image]),
+                    10,
+                    0,
+                )
+                assert computed == [1, 2, 19, -1, 20, 3, 4, 19, -1, 20]
+                ws.send_json({"type": "interrupt", "input_id": 1})
+                assert ws.receive_json() == {
+                    "type": "interrupted",
+                    "first_position": 0,
+                    "needs_eos": False,
+                    "input_id": 1,
+                }
+                parts = [{"type": "text", "text": "t5"}, {"type": "audio"}, {"type": "text", "text": "t6"}]
+                ws.send_json(dict(type="append", input_id=2, stream_audio=True, content=parts))
+                assert ws.receive_json()["type"] == "audio.open"
+                ws.send_bytes(bytes(3200))
+                ws.send_json({"type": "audio.commit"})
+                assert ws.receive_json()["first_position"] == 0
+                assert ws.receive_json() == {"type": "paused", "position": 0, "input_id": 2}
+                observation(
+                    ws,
+                    dict(type="append", input_id=3, prefill_only=True, content=[{"type": "text", "text": "t7"}, image]),
+                    21,
+                    1,
+                )
+                assert computed[10:16] == [5, 28, -1, -1, 29, 6]
+                assert computed[17:] == [7, 19, -1, 20]
+                ws.send_json(dict(type="append", input_id=4, content=[{"type": "text", "text": "t8"}]))
+                assert ws.receive_json()["first_position"] == 1
+                assert ws.receive_json() == {"type": "paused", "position": 1, "input_id": 4}
+                ws.send_json({"type": "finish", "input_id": 4})
+                assert ws.receive_json()["type"] == "done"
+            assert samples == [16, 22] and len(sessions) == 1
+            for bad in (dict(retain=False), dict(stream_audio=True), dict(prefill_only="true")):
+                with client.websocket_connect("/v1/duplex") as ws:
+                    ws.send_json(start | bad)
+                    assert ws.receive_json()["type"] == "error"
+            assert not server.held
+    finally:
         server.close()

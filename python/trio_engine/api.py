@@ -309,9 +309,12 @@ def _fragment(server, pipeline, body, start, retain=False):
     served = server.served
     tail = None
     prefix = 0
+    silent = body.get("prefill_only", False)
+    if type(silent) is not bool or (silent and (not retain or body.get("stream_audio") is True)):
+        raise ValueError("prefill_only requires a retained sequence and a complete fragment")
     if start:
         messages, media = _media(server, body.get("messages"))
-        tokens = served.tok.encode(served.tok.chat(messages, add_generation_prompt=True))
+        tokens = served.tok.encode(served.tok.chat(messages, add_generation_prompt=not silent))
         if (
             body.get("cache_system") is True
             and len(messages) > 1
@@ -369,6 +372,8 @@ def _fragment(server, pipeline, body, start, retain=False):
         else:
             tail = _AudioTail(tokens[cut:], tokens if editable else None, [])
         tokens = tokens[:cut]
+    if silent and not tokens:
+        raise ValueError("expected a nonempty observation")
     prompt, inputs, _ = served.open(pipeline, tokens, media)
     return (prompt, inputs["media"]), tail, prefix
 
@@ -480,6 +485,8 @@ async def duplex(server: Server, ws: WebSocket):
 
     def accepted(input_id, first):
         event = {"type": "input.accepted", "input_id": input_id, "first_position": first}
+        if silent:
+            event["prefill_only"] = True
         if retain:
             budget = sampling["max_new"]
             event.update(
@@ -513,7 +520,8 @@ async def duplex(server: Server, ws: WebSocket):
             server.engine.inject(session.id, *fragment, limit=limit, prefill_only=prefill)
             return 0
 
-        reused = start(fragment, tail is not None)
+        silent = body.get("prefill_only", False)
+        reused = start(fragment, silent or tail is not None)
         replaced = False
         if tail is not None:
             commit = await upload(tail, 0, len(fragment[0]))
@@ -532,7 +540,8 @@ async def duplex(server: Server, ws: WebSocket):
         stops = _stops(body)
         completion = Completion(server, stops)
         revision = seen = produced = first = 0
-        paused = eos = False
+        paused = silent
+        eos = False
         boundaries = {}
         admitted = accepted(0, 0)
         if pause_on_eos:
@@ -546,7 +555,8 @@ async def duplex(server: Server, ws: WebSocket):
         del body
         await ws.send_json(admitted)
         reader = asyncio.create_task(read())
-        output = asyncio.create_task(anext(session))
+        if not paused:
+            output = asyncio.create_task(anext(session))
         idle = 60 if retain else 4
         while True:
             ready, _ = await asyncio.wait(
@@ -593,7 +603,7 @@ async def duplex(server: Server, ws: WebSocket):
                             "type": "interrupted",
                             "input_id": revision,
                             "first_position": fence,
-                            "needs_eos": not (fence > first and eos),
+                            "needs_eos": not silent and not (fence > first and eos),
                         }
                     )
                     reader = asyncio.create_task(read())
@@ -601,6 +611,9 @@ async def duplex(server: Server, ws: WebSocket):
                 fragment, tail, _ = data
                 if body["input_id"] != revision + 1:
                     raise ValueError("input_id must increase by one")
+                silent = body.get("prefill_only", False)
+                if silent and not paused:
+                    raise ValueError("prefill_only requires a paused or interrupted session")
                 if tail is not None:
                     if not retain or not paused:
                         raise ValueError("audio append requires a paused or interrupted retained session")
@@ -610,12 +623,16 @@ async def duplex(server: Server, ws: WebSocket):
                         return
                     fragment, _ = commit
                     del commit
-                first = extend(fragment)
+                first = extend(fragment, silent)
                 del fragment, tail, body, data, update
                 revision += 1
-                boundaries[first] = revision
                 await ws.send_json(accepted(revision, first))
                 reader = asyncio.create_task(read())
+                if silent:
+                    # No sample can belong to this observation. The next
+                    # decode request will own the same first_position.
+                    continue
+                boundaries[first] = revision
                 if paused:
                     paused = False
                     completion = Completion(server, stops)

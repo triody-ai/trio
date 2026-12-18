@@ -193,6 +193,30 @@ samples preceding `first_position`), `output_remaining` and
 the remaining samples. `max_tokens` limits the whole sequence. Close it
 and start another before either budget is exhausted.
 
+Set `prefill_only: true` to process an observation without asking for an
+answer. Start renders the chat template with no generation prompt.
+For example, admit the initial screen and a change before the user speaks.
+Replace the sample URLs with data URLs containing real images.
+
+```json
+{"type":"start","retain":true,"pause_on_eos":true,"prefill_only":true,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,...","max_patches":64}}]}]}
+{"type":"append","input_id":1,"prefill_only":true,"content":[{"type":"text","text":"\n<|im_start|>user\n"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,...","max_patches":64}},{"type":"text","text":"<|im_end|>"}]}
+```
+
+Wait for `input.accepted` with `prefill_only: true` after each message.
+Admission queues the work and does not wait for GPU completion. No
+`paused` or `delta` follows. These observations advance input IDs and
+consume context. They leave `first_position` and the output budget
+unchanged. A normal append, including a new audio stream, can then
+request the first sample. Use input ID 2 after the example above.
+
+Silent appends are valid while paused after an observation, an interrupt
+or a sampled stop. Append accepts raw parts, so close each completed
+user turn and leave out the assistant prompt until requesting an answer.
+Use text, images or complete `input_audio` clips. An open `stream_audio`
+and `prefill_only` cannot share a message. As at a sampled stop, send
+`finish` with the latest input ID to release the paused session.
+
 A user can interrupt an active answer with
 `{"type":"interrupt","input_id":0}`, naming the latest admitted input.
 Discard further deltas for that answer while waiting for `interrupted`.
