@@ -405,6 +405,8 @@ async def duplex(server: Server, ws: WebSocket):
             raise ValueError("expected a JSON object")
         if body.get("type") == "cancel":
             return None
+        if not start and body.get("type") == "finish":
+            return body, None
         if body.get("type") != ("start" if start else "append"):
             raise ValueError("expected start followed by append messages")
         return body, await asyncio.to_thread(_fragment, server, pipeline, body, start)
@@ -415,6 +417,8 @@ async def duplex(server: Server, ws: WebSocket):
             return
         body, (fragment, tail, prefix) = initial
         sampling = _sampling(body, served.eos)
+        pause_on_eos = body.get("pause_on_eos") is True and bool(sampling["eos"])
+        paused = False
         if not 0 < sampling["max_new"] < limit:
             raise ValueError("invalid output budget")
 
@@ -449,10 +453,13 @@ async def duplex(server: Server, ws: WebSocket):
                 server.engine.inject(session.id, *fragment, limit=limit)
         # Drop upload buffers before the potentially long decode loop.
         del initial, fragment, tail
-        completion = Completion(server, _stops(body))
+        stops = _stops(body)
+        completion = Completion(server, stops)
         revision = seen = 0
         boundaries = {}
         admitted = {"type": "input.accepted", "input_id": 0, "first_position": 0}
+        if pause_on_eos:
+            admitted["pause_on_eos"] = True
         if replaced:
             admitted["image_replaced"] = True
         if body.get("cache_system") is True:
@@ -461,14 +468,25 @@ async def duplex(server: Server, ws: WebSocket):
         reader = asyncio.create_task(read())
         output = asyncio.create_task(anext(session))
         while True:
-            ready, _ = await asyncio.wait([reader, output], return_when=asyncio.FIRST_COMPLETED, timeout=120)
+            ready, _ = await asyncio.wait(
+                [reader] if paused else [reader, output],
+                return_when=asyncio.FIRST_COMPLETED,
+                timeout=4 if paused else 120,
+            )
             if not ready:
                 raise TimeoutError
             if reader in ready:
                 update = reader.result()
                 if update is None:
                     return
-                body, (fragment, _, _) = update
+                body, data = update
+                if data is None:
+                    if not paused or body.get("input_id") != revision:
+                        raise ValueError("expected finish for the paused input")
+                    session.close("finished")
+                    await ws.send_json({"type": "done", "finish_reason": "stop", "input_id": seen})
+                    return
+                fragment, _, _ = data
                 if body.get("input_id") != revision + 1:
                     raise ValueError("input_id must increase by one")
                 first = server.engine.inject(session.id, *fragment, limit=limit)
@@ -476,6 +494,10 @@ async def duplex(server: Server, ws: WebSocket):
                 boundaries[first] = revision
                 await ws.send_json({"type": "input.accepted", "input_id": revision, "first_position": first})
                 reader = asyncio.create_task(read())
+                if paused:
+                    paused = False
+                    completion = Completion(server, stops)
+                    output = asyncio.create_task(anext(session))
             if output not in ready:
                 continue
             event = output.result()
@@ -496,6 +518,12 @@ async def duplex(server: Server, ws: WebSocket):
                     delta += completion.flush()
                 if delta:
                     await ws.send_json({"type": "delta", "position": pos, "input_id": seen, "text": delta})
+                if pause_on_eos and eos and seen == revision and pos + 1 < sampling["max_new"]:
+                    # Live readers already sleep on EOS. Keep this one parked until
+                    # the peer extends its existing sequence or releases the slot.
+                    paused = True
+                    await ws.send_json({"type": "paused", "position": pos, "input_id": seen})
+                    continue
                 if reason:
                     session.close("finished")
                     await ws.send_json({"type": "done", "finish_reason": reason, "input_id": seen})

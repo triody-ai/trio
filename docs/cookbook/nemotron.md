@@ -145,6 +145,23 @@ All fragments share one context and output budget. Limit the rate of new
 observations upstream. This endpoint does not provide rollover, voice
 activity detection or acoustic output.
 
+### Continue after a sampled stop
+
+Set `pause_on_eos: true` on start to retain the sequence while a peer
+collects feedback. Check the first `input.accepted` for the same flag.
+When a stop token ends the current input and output budget remains,
+the worker sends `{"type":"paused","input_id":0,"position":7}` in place
+of done. Sampling sleeps with KV and recurrent state intact. Within four
+seconds either append input 1 or send `{"type":"finish","input_id":0}`
+to receive done. If an append is already in flight, wait for its admission.
+Cancel and disconnect still release the session.
+
+The stop token occupies a sample position. The next append follows it,
+so provide the checkpoint's expected role markers without duplicating
+the stop. Positions, input IDs and the original output limit continue
+across turns. An explicit stop string or exhausted budget ends the
+generation normally. With no opt-in, the first current stop ends it.
+
 ### Prefill before speech ends
 
 To overlap the stable part of the prompt with microphone input, use one

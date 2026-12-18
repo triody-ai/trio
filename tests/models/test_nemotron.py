@@ -820,3 +820,53 @@ def test_replace_image_at_audio_commit(tmp_path, monkeypatch):
         assert not server.held
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("mode", ["default", "finish", "budget", "cancel"])
+def test_live_eos_boundary(tmp_path, monkeypatch, mode):
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(tmp_path, "t1t2t3")
+    monkeypatch.setattr(Encoder, "bind", lambda self, b: None)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    server.served.eos = list(range(32))
+    calls = []
+    step = server.served.lm.step
+
+    def record(steps):
+        calls.extend(list(s.tokens) for s in steps)
+        return step(steps)
+
+    server.served.lm.step = record
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client, client.websocket_connect("/v1/duplex") as ws:
+            req = {"type": "start", "messages": [], "temperature": 0, "max_tokens": 2 if mode == "budget" else 4}
+            if mode != "default":
+                req["pause_on_eos"] = True
+            ws.send_json(req)
+            admitted = ws.receive_json()
+            assert admitted["first_position"] == 0
+            if mode == "default":
+                assert "pause_on_eos" not in admitted
+                assert ws.receive_json()["type"] == "done"
+            else:
+                assert admitted["pause_on_eos"] is True
+                assert ws.receive_json() == {"type": "paused", "position": 0, "input_id": 0}
+                if mode == "cancel":
+                    ws.send_json({"type": "cancel"})
+                    assert ws.receive()["type"] == "websocket.close"
+                else:
+                    ws.send_json({"type": "append", "input_id": 1, "content": [{"type": "text", "text": "t4"}]})
+                    assert ws.receive_json() == {"type": "input.accepted", "input_id": 1, "first_position": 1}
+                    if mode == "finish":
+                        assert ws.receive_json() == {"type": "paused", "position": 1, "input_id": 1}
+                        ws.send_json({"type": "finish", "input_id": 1})
+                    assert ws.receive_json() == {"type": "done", "finish_reason": "stop", "input_id": 1}
+                    assert len(calls) == 2 and calls[0] == [1, 2, 3] and len(calls[1]) == 2 and calls[1][-1] == 4
+        assert not server.held
+    finally:
+        server.close()
