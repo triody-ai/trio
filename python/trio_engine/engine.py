@@ -425,9 +425,10 @@ class Engine:
         Start with an empty prompt and an open media stream. Each -1 consumes
         one encoded media position. The result is the first output position
         that can use the new input. A step in flight finishes on the old input.
-        The context limit reserves the remaining output budget. Before
-        generation, prefill_only consumes a prefix without sampling. A later
-        nonempty fragment resumes on its saved KV and recurrent state.
+        The context limit reserves the remaining output budget. With
+        prefill_only, read without sampling, even after decoding began. An
+        empty prefill on a live session pauses at the returned position.
+        A later nonempty fragment resumes on the saved KV and recurrent state.
         """
         with self.wake:
             first = self.core.inject(session, "media", tokens, media, limit, prefill_only)

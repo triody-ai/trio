@@ -459,7 +459,10 @@ impl Scheduler {
             return Err("start with an empty prompt and open media stream".into());
         }
         let holes = tokens.iter().filter(|&&t| t == -1).count() as u64;
-        if tokens.is_empty()
+        // An empty prefill interrupts at the first not-yet-launched sample.
+        // It holds the existing sequence without inventing an input token.
+        let pause = tokens.is_empty() && prefill_only && r.live.is_some();
+        if (tokens.is_empty() && !pause)
             || tokens.iter().any(|&t| t < -1)
             || elements
                 .iter()
@@ -481,9 +484,6 @@ impl Scheduler {
             })
         });
         let next = lm.generated + u32::from(sampling);
-        if prefill_only && next > 0 {
-            return Err("cannot defer a generation that already started".into());
-        }
         if next >= lm.sampling.max_new
             || lm.tokens.len() - lm.generated as usize
                 + r.live.as_ref().map_or(0, Vec::len)
@@ -499,6 +499,9 @@ impl Scheduler {
         encoder.live = true;
         r.serial_media = enc.worker == spec.worker;
         r.prefill_only = prefill_only;
+        if pause {
+            return Ok(next);
+        }
         let pending = r.live.get_or_insert_with(Vec::new);
         if sampling {
             pending.extend(tokens);

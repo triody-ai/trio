@@ -181,6 +181,58 @@ the stop. Positions, input IDs and the original output limit continue
 across turns. An explicit stop string or exhausted budget ends the
 generation normally. With no opt-in, the first current stop ends it.
 
+### Keep the sequence between utterances
+
+Request both `"retain": true` and `"pause_on_eos": true` at start.
+A retained decoder waits up to 60 seconds at a stop. It keeps generated
+tokens, earlier observations, attention pages and recurrent state. Check
+`retain` in `input.accepted` before using the extension. A retained
+`input.accepted` also reports `context_limit`, `context_used` (including
+samples preceding `first_position`), `output_remaining` and
+`context_remaining`. The last field is room for new input after reserving
+the remaining samples. `max_tokens` limits the whole sequence. Close it
+and start another before either budget is exhausted.
+
+A user can interrupt an active answer with
+`{"type":"interrupt","input_id":0}`, naming the latest admitted input.
+Discard further deltas for that answer while waiting for `interrupted`.
+The scheduler stops at the next sample boundary. A sample already
+launched is retained but its text is suppressed. The acknowledgment
+includes `first_position`, the next sample position, and `needs_eos`.
+Only when `needs_eos` is true, add the assistant's end marker to the
+beginning of the next append. The same request at a natural pause gets
+an acknowledgment with `needs_eos: false`. A cut cannot retract a
+command already delivered to the client. To end on a cut, send `finish`.
+
+After `paused` or `interrupted`, an append can open another audio stream
+on this sequence. Supply the template delimiters as text. For example,
+after a natural stop send
+
+```json
+{"type":"append","input_id":1,"stream_audio":true,"content":[{"type":"text","text":"\n<|im_start|>user\n"},{"type":"audio"},{"type":"text","text":"<|im_end|>\n<|im_start|>assistant\n<think></think>"}]}
+```
+
+Wait for `audio.open` with this input ID, upload PCM and commit as
+below. The usual `input.accepted` and deltas follow. The template must
+leave a nonempty prefix before the audio. During any retained audio
+upload, two optional messages add context without sampling. Neither
+increments the input ID or needs an acknowledgment.
+
+* `{"type":"audio.image","image_url":{"url":"data:image/jpeg;base64,...","max_patches":64}}`
+  adds a frame at the current end of the prefix. Up to `audio_images`
+  such frames are allowed per upload (12). The retained branch keeps each
+  admitted image, so `defer_image` and replacement on commit are unavailable.
+* With `audio_flush` advertised, `{"type":"audio.flush"}` prefills at least
+  640 ms of fresh PCM as a complete native clip. Choose natural acoustic
+  boundaries, since each clip is normalized independently. The same 30 s
+  limit applies to the sum of all clips in an upload. A final commit
+  immediately after a flush needs a nonempty assistant suffix.
+
+Input order follows completed segments. For example, a flush, an image
+and a commit with fresh PCM present the first clip, the frame and the
+remaining clip to the decoder, in that order. Without a flush all the
+audio follows the frames. Cancel or disconnect to abandon an open upload.
+
 ### Prefill before speech ends
 
 To overlap the stable part of the prompt with microphone input, use one

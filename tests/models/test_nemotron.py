@@ -1017,3 +1017,214 @@ def test_live_image_budget(tmp_path, monkeypatch):
             assert got[1][0] == 60 and got[1][1][1:] == [19] + [-1] * 60 + [20]
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_live_pause_retains_hybrid_state(tmp_path, in_flight):
+    """Cut a decode, prefill without sampling, then continue on the same pages."""
+    checkpoint(tmp_path)
+    events = []
+    with Engine(START, "cpu", memory=32 << 20) as engine:
+        engine.add(LiveFeed())
+        lm = Nemotron(tmp_path, 64)
+        engine.add(lm)
+        sid = engine.open(
+            pipeline.llm("lm", "encoder", buffer=128),
+            {"lm": ("tokens", [])},
+            {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}},
+            on_event=events.append,
+        )
+
+        def hold():
+            assert engine.inject(sid, [], [], limit=128, prefill_only=True) == 1
+            assert engine.inject(sid, [4, 5], [], limit=128, prefill_only=True) == 1
+
+        def outputs():
+            return [e[5][1][0] for e in events if e[0] == "output"]
+
+        with pytest.raises(ValueError):
+            engine.inject(sid, [], [], limit=128, prefill_only=True)
+        assert engine.inject(sid, [1, 2, 3], [], limit=128) == 0
+        step = lm.step
+
+        def pause(rows):
+            lm.step = step
+            hold()
+            return step(rows)
+
+        if in_flight:
+            lm.step = pause
+        while not outputs():
+            assert engine.step()
+        if not in_flight:
+            hold()
+        while engine.step():
+            pass
+        assert len(outputs()) == 1
+        assert engine.inject(sid, [6], [], limit=128) == 1
+        while engine.step():
+            pass
+    first, *rest = outputs()
+    assert rest == generate(tmp_path, [[1, 2, 3, first, 4, 5, 6]], 64)[0][:3]
+
+
+def test_retained_speech_and_images(tmp_path, monkeypatch):
+    import base64
+    import io
+    import threading
+
+    from PIL import Image
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(tmp_path, "t1t2t3<so_embedding>t4")
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    server.served.eos = list(range(32))
+    sessions, computed = set(), []
+    step = server.served.lm.step
+    heard = threading.Event()
+
+    def record(rows):
+        for row in rows:
+            sessions.add(row.session)
+            computed.extend(row.tokens)
+        if computed and computed[-1] == 29:
+            heard.set()
+        return step(rows)
+
+    server.served.lm.step = record
+    stream = io.BytesIO()
+    Image.new("RGB", (32, 32), "blue").save(stream, "PNG")
+    url = "data:image/png;base64," + base64.b64encode(stream.getvalue()).decode()
+    start = dict(type="start", messages=[], stream_audio=True, pause_on_eos=True, retain=True, max_tokens=5)
+    parts = [{"type": "text", "text": "t5"}, {"type": "audio"}, {"type": "text", "text": "t6"}]
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+            with client.websocket_connect("/v1/duplex") as ws:
+                ws.send_json(start)
+                opened = ws.receive_json()
+                assert opened["retain"] and opened["input_id"] == 0
+                assert opened["audio_flush"] and opened["audio_images"] == 12
+                ws.send_bytes(bytes(20480))
+                ws.send_json({"type": "audio.image", "image_url": {"url": url, "max_patches": 64}})
+                ws.send_json({"type": "audio.flush"})
+                assert heard.wait(5)
+                prefix = [1, 2, 3, 19] + [-1] * 64 + [20, 28] + [-1] * 8 + [29]
+                assert computed == prefix
+                ws.send_json({"type": "audio.commit"})
+                admitted = ws.receive_json()
+                assert admitted["context_limit"] == 128
+                assert admitted["context_used"] == len(prefix) + 1
+                assert admitted["output_remaining"] == 5
+                assert admitted["context_remaining"] == 128 - len(prefix) - 1 - 5
+                assert ws.receive_json() == {"type": "paused", "input_id": 0, "position": 0}
+                ws.send_json({"type": "interrupt", "input_id": 0})
+                assert ws.receive_json() == {
+                    "type": "interrupted",
+                    "input_id": 0,
+                    "needs_eos": False,
+                    "first_position": 1,
+                }
+                ws.send_json({"type": "append", "input_id": 1, "stream_audio": True, "content": parts})
+                assert ws.receive_json()["input_id"] == 1
+                ws.send_bytes(bytes(3200))
+                ws.send_json({"type": "audio.commit"})
+                admitted = ws.receive_json()
+                assert (admitted["input_id"], admitted["first_position"]) == (1, 1)
+                assert admitted["context_used"] == len(prefix) + 8
+                assert admitted["output_remaining"] == 4
+                assert ws.receive_json() == {"type": "paused", "input_id": 1, "position": 1}
+                ws.send_json({"type": "append", "input_id": 2, "content": [{"type": "text", "text": "t7"}]})
+                assert ws.receive_json()["first_position"] == 2
+                assert ws.receive_json() == {"type": "paused", "input_id": 2, "position": 2}
+                ws.send_json({"type": "finish", "input_id": 2})
+                assert ws.receive_json()["type"] == "done"
+            assert len(sessions) == 1
+            assert computed[: len(prefix) + 1] == prefix + [4]
+            assert computed[len(prefix) + 2 : -2] == [5, 28, -1, -1, 29, 6]
+            assert computed[-1] == 7
+            for bad in ({"type": "audio.flush"}, {"type": "audio.commit", "image_url": {"url": url}}):
+                with client.websocket_connect("/v1/duplex") as ws:
+                    ws.send_json(start)
+                    assert ws.receive_json()["type"] == "audio.open"
+                    ws.send_bytes(bytes(3200))
+                    ws.send_json(bad)
+                    assert ws.receive_json()["type"] == "error"
+            assert not server.held
+    finally:
+        server.close()
+
+
+def test_retained_interrupt_in_flight(tmp_path, monkeypatch):
+    """No queued token of the cut answer can be decoded into the next one."""
+    import threading
+
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(tmp_path, "t1t2t3")
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    # Use an unreachable stop to keep the engine sampling while the interrupt arrives.
+    server.served.eos = [99]
+    step = server.served.lm.step
+    inject = server.engine.inject
+    launched = threading.Event()
+    interrupted = threading.Event()
+    computed = []
+    sessions = set()
+
+    def hold(rows):
+        for row in rows:
+            computed.extend(row.tokens)
+            sessions.add(row.session)
+        if not launched.is_set():
+            launched.set()
+            assert interrupted.wait(5)
+        return step(rows)
+
+    def cut(sid, tokens, *args, **kwargs):
+        first = inject(sid, tokens, *args, **kwargs)
+        if not tokens:
+            interrupted.set()
+        return first
+
+    server.served.lm.step = hold
+    server.engine.inject = cut
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client, client.websocket_connect("/v1/duplex") as ws:
+            ws.send_json(dict(type="start", messages=[], temperature=0, max_tokens=4, pause_on_eos=True, retain=True))
+            assert ws.receive_json()["input_id"] == 0
+            assert launched.wait(5)
+            ws.send_json({"type": "interrupt", "input_id": 0})
+            assert ws.receive_json() == {"type": "interrupted", "input_id": 0, "first_position": 1, "needs_eos": True}
+            ws.send_json(
+                {
+                    "type": "append",
+                    "input_id": 1,
+                    "stream_audio": True,
+                    "content": [{"type": "text", "text": "t4t5"}, {"type": "audio"}, {"type": "text", "text": "t6"}],
+                }
+            )
+            assert ws.receive_json()["type"] == "audio.open"
+            ws.send_bytes(bytes(3200))
+            ws.send_json({"type": "audio.commit"})
+            assert ws.receive_json()["first_position"] == 1
+            while (event := ws.receive_json())["type"] == "delta":
+                assert event["input_id"] == 1 and event["position"] > 0
+            assert event == {"type": "done", "input_id": 1, "finish_reason": "length"}
+            assert computed[:3] == [1, 2, 3] and computed[4:11] == [4, 5, 28, -1, -1, 29, 6]
+            assert len(sessions) == 1
+        assert not server.held
+    finally:
+        interrupted.set()
+        server.close()
