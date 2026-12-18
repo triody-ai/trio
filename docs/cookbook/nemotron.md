@@ -1,0 +1,114 @@
+# Nemotron 3 Nano Omni
+
+[NVIDIA's 30B A3B FP8 checkpoint](https://huggingface.co/nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8)
+takes text, RGB images and audio clips. Answers are text. The server accepts
+chat completions, including streaming responses, and plain text completions.
+
+## Serve it
+
+Install from this checkout on a single GPU with room for the weights, the
+arena and intermediate activations. The configuration below ran on one
+H200 with PyTorch 2.15.0, CUDA 13.2 and Transformers 5.3.0. The test
+checkpoint revision was `0acd4b1c237eab45d3977b1b46631919e9a75774`.
+
+```bash
+pip install '.[nemotron]'
+trio serve nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8 \
+  --device cuda --gpu-memory-utilization 0.57 --max-num-batched-tokens 512
+```
+
+A local snapshot works too. Keep the standalone `chat_template.jinja` next
+to the tokenizer. The inline template in this checkpoint cannot render a
+list of media parts. The decoder defaults to short answers. Include the
+checkpoint's `/think` directive in a user message to request reasoning mode.
+
+## Ask about an image and a recording
+
+Use an inline image data URL and base64 WAV. Either part can be omitted.
+The server resamples audio to 16 kHz and accepts up to 30 seconds per clip.
+
+```python
+from base64 import b64encode
+from pathlib import Path
+
+import httpx
+
+
+def encoded(path):
+    return b64encode(Path(path).read_bytes()).decode("ascii")
+
+
+parts = [
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded("board.png")}},
+    {"type": "input_audio", "input_audio": {"format": "wav", "data": encoded("question.wav")}},
+    {"type": "text", "text": "Answer the spoken question using the board."},
+]
+reply = httpx.post(
+    "http://localhost:8000/v1/chat/completions",
+    json={"messages": [{"role": "user", "content": parts}], "temperature": 0, "max_tokens": 64},
+    timeout=120,
+)
+reply.raise_for_status()
+print(reply.json()["choices"][0]["message"]["content"])
+```
+
+## How it runs
+
+`trio explain nemotron` shows the encoder feeding a single autoregressive
+decoder. Each media vector occupies one page at a placeholder in the prompt.
+RADIO-H uses a single grid of up to 256 merged patches, with aspect ratios
+between 1:4 and 4:1. Parakeet groups equal-length clips. The decoder uses
+paged attention, one resident state page per Mamba-2 layer per session, and
+a shared expert alongside the selected routed experts. The FP8 path uses
+tensor-wise scales from the checkpoint.
+
+On Hopper with Triton and PyTorch's tensor-wise FP8 matmul, the decoder
+loads expert matrices directly into contiguous banks. It uses a matrix-vector
+kernel through 16 tokens and grouped FP8 products for larger steps. Mamba-2
+keeps its state in FP32. New prompts of equal length share a scan. In mixed
+steps, ongoing decodes update their own pages and then return to token order.
+Pure decode steps of up to 64 rows and 512 KV pages per row can replay CUDA
+graphs. Larger steps still use the device kernels. Padded rows skip state
+writes. RADIO-H groups up to eight equal-size frames.
+
+Other devices use the eager decoder. Pass `fast=False` to `Nemotron` to
+disable the decoder optimizations in Python, or use `TRIO_REFERENCE_KERNELS=1`
+to request reference kernels across Trio. Audio clips are processed whole.
+Video, speech output and continuous microphone calls are unsupported.
+
+## Measuring a local server
+
+Run these commands on the server host. Each row count gets one warm-up
+burst before measurement. The second command takes a PNG board and WAV
+questions that ask for a gate number.
+
+```bash
+python scripts/nemotron_bench.py --rows 1 4 8 16 32 64 --trials 3
+python scripts/nemotron_bench.py --rows 1 2 --trials 5 --board board.png --questions paris.wav london.wav
+```
+
+The JSON lines include seconds to first nonempty content (which can be a
+newline), elapsed time, text, finish reason and wall time for the entire
+burst. Only the counting task reports throughput. It requires each response
+to reach the 24-token limit. Check the answers as well as the timings.
+
+One H200, same checkpoint and launch flags as above, temperature zero.
+Median burst times over loopback, compared with commit `aa89769` on the same
+card. Five measured bursts at one and two requests, three at four and eight.
+
+| Input | Requests | Previous | Optimized |
+| --- | ---: | ---: | ---: |
+| Image and spoken gate question | 1 | 1064 ms | 211 ms |
+| Image and spoken gate question | 2 | 1784 ms | 400 ms |
+| Count, 24 tokens per request | 1 | 1557 ms | 159 ms |
+| Count, 24 tokens per request | 4 | 3396 ms | 235 ms |
+| Count, 24 tokens per request | 8 | 4851 ms | 299 ms |
+
+The eight-request burst rose from 39.6 to 642.7 generated tokens/s.
+All 15 gate answers matched. Of 41 counting replies, 39 matched exactly.
+Two used different comma spacing, changing how many numbers fit in the limit.
+The baseline also produced both formats across repeats. FP8 reductions can
+change rounding. On synthetic activations through the first and last MoE
+layers with checkpoint weights, the largest observed relative L2 difference
+was 0.141%. These short bursts do not measure steady-state capacity or
+accuracy on a representative workload.

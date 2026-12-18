@@ -30,6 +30,7 @@ def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
     [
         ("a", "qwen2", (), "llm"),
         ("b", "qwen3_5", (), "llm"),
+        ("nano", "NemotronH_Nano_Omni_Reasoning_V3", (), "nemotron"),
         ("c", "qwen2_5_omni", (), "qwen-omni"),
         ("d", "qwen3_omni_moe", (), "qwen3-omni"),
         ("e", None, ("tokenizer-e351c8d8-checkpoint125.safetensors",), "moshi"),  # kyutai's, which has no config

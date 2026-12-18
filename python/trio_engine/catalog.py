@@ -137,6 +137,18 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "nemotron",
+        "Text, images and audio in, text out",
+        "nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8",
+        ("/v1/chat/completions", "/v1/completions"),
+        lambda: pipelines.llm("lm", "encoder"),
+        curl=CHAT,
+        model_types=("NemotronH_Nano_Omni_Reasoning_V3",),
+        extra=("transformers", "nemotron"),
+        workload="chat",
+        assemble=assembly.nemotron,
+    ),
+    Row(
         "qwen3-omni",
         "Text in; text and speech out",
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",
