@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 
 import numpy as np
@@ -25,6 +25,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from . import catalog, front
 from .audio import decode_wav, resample
@@ -285,6 +286,126 @@ async def models(server: Server, _: Request):
             ],
         }
     )
+
+
+def _fragment(server, pipeline, body, start):
+    served = server.served
+    if start:
+        messages, media = _media(server, body.get("messages"))
+        tokens = served.tok.encode(served.tok.chat(messages, add_generation_prompt=True))
+    else:
+        parts = body.get("content")
+        if (
+            not isinstance(parts, list)
+            or not parts
+            or not all(isinstance(p, dict) and p.get("type") in ("text", "input_audio", "image_url") for p in parts)
+        ):
+            raise ValueError("expected text, image_url or input_audio parts")
+        messages, media = _media(server, [{"role": "user", "content": parts}])
+        slots = iter(media)
+        tokens = []
+        for part in messages[0]["content"]:
+            if part["type"] == "text":
+                if not isinstance(part.get("text"), str):
+                    raise ValueError("expected a text string")
+                tokens.extend(served.tok.encode(part["text"]))
+            else:
+                tokens.append(next(slots).token)
+    prompt, inputs, _ = served.open(pipeline, tokens, media)
+    return prompt, inputs["media"]
+
+
+async def duplex(server: Server, ws: WebSocket):
+    """One live generation. Only the loop below may admit an update or publish a token."""
+    await ws.accept()
+    session = None
+    reader = output = None
+    served = server.served
+    pipeline = served.live_pipeline
+    limit = served.lm.cfg.max_position
+
+    async def read(start=False):
+        body = await ws.receive_json()
+        if not isinstance(body, dict):
+            raise ValueError("expected a JSON object")
+        if body.get("type") == "cancel":
+            return None
+        if body.get("type") != ("start" if start else "append"):
+            raise ValueError("expected start followed by append messages")
+        return body, await asyncio.to_thread(_fragment, server, pipeline, body, start)
+
+    try:
+        initial = await asyncio.wait_for(read(True), 30)
+        if initial is None:
+            return
+        body, fragment = initial
+        sampling = _sampling(body, served.eos)
+        if not 0 < sampling["max_new"] < limit:
+            raise ValueError("invalid output budget")
+        session = Session(server, pipeline, {"lm": ("tokens", [])}, {"lm": sampling}, lag=256)
+        server.engine.inject(session.id, *fragment, limit=limit)
+        completion = Completion(server, _stops(body))
+        revision = seen = 0
+        boundaries = {}
+        await ws.send_json({"type": "input.accepted", "input_id": 0, "first_position": 0})
+        reader = asyncio.create_task(read())
+        output = asyncio.create_task(anext(session))
+        while True:
+            ready, _ = await asyncio.wait([reader, output], return_when=asyncio.FIRST_COMPLETED, timeout=120)
+            if not ready:
+                raise TimeoutError
+            if reader in ready:
+                update = reader.result()
+                if update is None:
+                    return
+                body, fragment = update
+                if body.get("input_id") != revision + 1:
+                    raise ValueError("input_id must increase by one")
+                first = server.engine.inject(session.id, *fragment, limit=limit)
+                revision += 1
+                boundaries[first] = revision
+                await ws.send_json({"type": "input.accepted", "input_id": revision, "first_position": first})
+                reader = asyncio.create_task(read())
+            if output not in ready:
+                continue
+            event = output.result()
+            if event.kind == "output":
+                pos = event.pos
+                seen = boundaries.pop(pos, seen)
+                token = event.data[0]
+                eos = token in sampling["eos"]
+                delta = "" if eos else completion.push(token)
+                reason = (
+                    "stop"
+                    if completion.finish or (eos and seen == revision)
+                    else "length"
+                    if pos + 1 >= sampling["max_new"]
+                    else None
+                )
+                if reason:
+                    delta += completion.flush()
+                if delta:
+                    await ws.send_json({"type": "delta", "position": pos, "input_id": seen, "text": delta})
+                if reason:
+                    session.close("finished")
+                    await ws.send_json({"type": "done", "finish_reason": reason, "input_id": seen})
+                    return
+            elif session.over:
+                raise ValueError("generation terminated")
+            output = asyncio.create_task(anext(session))
+    except (WebSocketDisconnect, OSError, asyncio.TimeoutError):
+        return
+    except (ValueError, TypeError, OverflowError, front.Refused) as exc:
+        await ws.send_json({"type": "error", "message": str(exc)})
+    finally:
+        if session:
+            session.close()
+        tasks = [t for t in (reader, output) if t]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        with suppress(WebSocketDisconnect, OSError, RuntimeError):
+            await ws.close()
 
 
 async def chat(server: Server, request: Request):
@@ -605,6 +726,11 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             Route("/v1/completions", partial(completions, server), methods=["POST"]),
             Route("/v1/audio/speech", partial(speech, server), methods=["POST"]),
             Route("/v1/images/generations", partial(images, server), methods=["POST"]),
+            *(
+                [WebSocketRoute("/v1/duplex", partial(duplex, server))]
+                if getattr(getattr(server, "served", None), "live_pipeline", None)
+                else []
+            ),
             WebSocketRoute("/v1/realtime", partial(realtime, server)),
             Route("/v1/realtime/calls", partial(webrtc, server), methods=["POST"]),
         ],

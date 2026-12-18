@@ -333,3 +333,123 @@ def test_fresh_states_match_individual_split_scan(tmp_path, length):
     expected = torch.cat([layer(x, p) for x, p in zip(inputs, reference, strict=True)])
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(pages, reference)
+
+
+class LiveFeed(Feed):
+    manifest = Manifest(name="encoder", stride=128, emit=8 * 4, max_num_batched_tokens=128)
+
+    def bind(self, b):
+        self.feeds = b.arena.pages(b.emit_class, (8,), torch.float32)
+        self.emit_class = b.emit_class
+
+    def step(self, steps):
+        results = []
+        for r in steps:
+            ids = list(r.emit)
+            self.feeds.flatten(0, 1)[ids] = 1.0
+            results.append([(("pages", self.emit_class, ids), len(ids))])
+        return results
+
+
+@pytest.mark.parametrize("flight", [True, False])
+def test_live_injection(tmp_path, flight):
+    checkpoint(tmp_path)
+    acc = []
+
+    def outputs():
+        return [e[5][1][0] for e in acc if e[0] == "output"]
+
+    with Engine(START, "cpu", memory=32 << 20) as engine:
+        engine.add(LiveFeed())
+        lm = Nemotron(tmp_path, 64)
+        engine.add(lm)
+        sid = engine.open(
+            pipeline.llm("lm", "encoder", buffer=128),
+            {"lm": ("tokens", [])},
+            {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}},
+            on_event=acc.append,
+        )
+
+        def inject(tokens, media=()):
+            return engine.inject(sid, tokens, list(media), limit=128)
+
+        with pytest.raises(ValueError):
+            inject([1, -1, 2])
+        assert inject([1, 2, 3]) == 0
+        step = lm.step
+
+        def during(steps):
+            lm.step = step
+            assert inject([4, 5]) == 1
+            return step(steps)
+
+        if flight:
+            lm.step = during
+        while not outputs():
+            assert engine.step(), acc
+        if not flight:
+            assert inject([4, 5]) == 1
+        while engine.step():
+            pass
+        got = outputs()
+        assert len(got) == 4, acc
+    assert got[1:] == generate(tmp_path, [[1, 2, 3, got[0], 4, 5]], 64)[0][:3]
+
+
+def test_live_media_and_resume(tmp_path):
+    checkpoint(tmp_path)
+    with Engine(START, "cpu", memory=32 << 20) as engine:
+        engine.add(LiveFeed())
+        engine.add(Nemotron(tmp_path, 3))
+        events = []
+        sid = engine.open(
+            pipeline.llm("lm", "encoder", buffer=128),
+            {"lm": ("tokens", [])},
+            {"lm": {"max_new": 4, "eos": list(range(32)), "temperature": 0.0}},
+            on_event=events.append,
+        )
+        for i in range(3):
+            assert engine.inject(sid, [1, -1, -1, 2], [(("bytes", b"a"), 2)], limit=128) == i
+            while engine.step():
+                pass
+            assert sum(e[0] == "output" for e in events) == i + 1, events
+        engine.abort(sid)
+
+
+def test_live_socket(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    checkpoint(tmp_path)
+    names = [f"t{i}" for i in range(32)]
+    names[18:21] = ["<image>", "<img>", "</img>"]
+    names[27:30] = ["<so_embedding>", "<so_start>", "<so_end>"]
+    tok = Tokenizer(models.WordLevel({name: i for i, name in enumerate(names)}))
+    tok.add_special_tokens(names)
+    tok.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": "t1"}))
+    (tmp_path / "chat_template.jinja").write_text("t1t2t3")
+    monkeypatch.setattr(Encoder, "bind", lambda self, b: None)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client, client.websocket_connect("/v1/duplex") as ws:
+            ws.send_json({"type": "start", "messages": [], "temperature": 0, "ignore_eos": True, "max_tokens": 32})
+            assert ws.receive_json()["first_position"] == 0
+            ws.send_json({"type": "append", "input_id": 1, "content": [{"type": "text", "text": "t4"}]})
+            first = None
+            while True:
+                event = ws.receive_json()
+                if event["type"] == "done":
+                    assert first is not None and event["input_id"] == 1
+                    break
+                if event["type"] == "input.accepted":
+                    first = event["first_position"]
+                else:
+                    assert event["type"] == "delta", event
+                    assert event["input_id"] == int(first is not None and event["position"] >= first)
+        assert not server.held
+    finally:
+        server.close()

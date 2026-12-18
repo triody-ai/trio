@@ -354,6 +354,107 @@ impl Scheduler {
         self.sessions.get(&id).map(|r| &r.pipeline)
     }
 
+    /// Append a live prompt fragment and its media atomically. Each media
+    /// position fills one -1. The returned output position is the first that
+    /// can see the fragment: an already launched sample keeps its old context.
+    pub fn inject(
+        &mut self,
+        id: SessionId,
+        s: usize,
+        tokens: Vec<i32>,
+        elements: &[(Payload, u64)],
+        limit: usize,
+    ) -> Result<u32, String> {
+        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
+        let graph = &session.pipeline.nodes;
+        if graph.len() != 2
+            || graph[0].inputs != [s]
+            || graph[0].outputs.len() != 1
+            || graph[1].inputs != graph[0].outputs
+            || graph[1].outputs.len() != 1
+            || session.pipeline.writer(s).is_some()
+            || session.failed
+        {
+            return Err("expected a single media input feeding a decoder".into());
+        }
+        let enc = &self.steppers[session.steppers[0]].spec;
+        let spec = &self.steppers[session.steppers[1]].spec;
+        let Advance::Window {
+            stride,
+            first: 0,
+            lookback: 0,
+        } = enc.advance
+        else {
+            return Err("expected a stateless media encoder".into());
+        };
+        if enc.emit.is_none()
+            || spec.decode_steps != 1
+            || spec.per_element != 1
+            || spec.sliding_elements > 0
+            || spec.keep_prompt
+        {
+            return Err("unsupported live pipeline".into());
+        }
+        if session.pipeline.streams[graph[0].outputs[0]].buffer < session.pipeline.streams[s].buffer
+        {
+            return Err("encoder output buffer too small".into());
+        }
+        let (encoder, lm) = NodeState::live_pair(&mut session.nodes)?;
+        let r = lm
+            .reading
+            .as_mut()
+            .ok_or("decoder does not read embeddings")?;
+        let input = &mut session.streams[s];
+        if input.ended() || (r.live.is_none() && (!lm.tokens.is_empty() || input.head() != 0)) {
+            return Err("start with an empty prompt and open media stream".into());
+        }
+        let holes = tokens.iter().filter(|&&t| t == -1).count() as u64;
+        if tokens.is_empty()
+            || tokens.iter().any(|&t| t < -1)
+            || elements
+                .iter()
+                .any(|(p, n)| !matches!(p, Payload::Bytes(_)) || *n == 0)
+            || elements
+                .iter()
+                .try_fold(0u64, |n, (_, len)| n.checked_add(*len))
+                != Some(holes)
+            || holes > input.credit()
+            || input.head().saturating_add(holes) > stride
+        {
+            return Err("invalid or oversized live media fragment".into());
+        }
+        let sampling = self.batches.values().any(|b| {
+            b.steps.iter().any(|step| {
+                step.session == id
+                    && step.node == 1
+                    && matches!(step.kind, StepKind::Autoregressive { sample: true, .. })
+            })
+        });
+        let next = lm.generated + u32::from(sampling);
+        if next >= lm.sampling.max_new
+            || lm.tokens.len() - lm.generated as usize
+                + r.live.as_ref().map_or(0, Vec::len)
+                + tokens.len()
+                + lm.sampling.max_new as usize
+                > limit
+        {
+            return Err("live context exhausted".into());
+        }
+        for (payload, len) in elements {
+            input.push(payload.clone(), *len).expect("credit checked");
+        }
+        encoder.live = true;
+        let pending = r.live.get_or_insert_with(Vec::new);
+        if sampling {
+            pending.extend(tokens);
+        } else {
+            lm.tokens.extend(tokens);
+            r.prompt = lm.tokens.len();
+            r.stopped = false;
+        }
+        Ok(next)
+    }
+
     /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind
     /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
     ///

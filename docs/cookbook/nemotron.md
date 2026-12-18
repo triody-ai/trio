@@ -112,3 +112,35 @@ change rounding. On synthetic activations through the first and last MoE
 layers with checkpoint weights, the largest observed relative L2 difference
 was 0.141%. These short bursts do not measure steady-state capacity or
 accuracy on a representative workload.
+
+## Update a generation while it runs
+
+With the Nemotron server, open one WebSocket per generation at `/v1/duplex`
+using the same bearer key as chat. Send these two messages without waiting
+for generation to finish.
+
+```json
+{"type":"start","messages":[{"role":"user","content":"Track the board."}],"max_tokens":256,"temperature":0}
+{"type":"append","input_id":1,"content":[{"type":"text","text":"\nThe red light is on.\n"}]}
+```
+
+Both accept the same inline image_url and input_audio parts as chat. Only
+start applies the chat template. Each append adds positions in order to the
+current sequence, without a role wrapper or a second generation prompt.
+Use a checkpoint and prompt suited to interleaved input. Scheduling alone
+does not teach a model to change course.
+
+* `input.accepted` returns the input_id (0 for start, then 1, 2, …) and
+  first_position, the earliest zero-based sample that can use it. A sample
+  already launched completes on the old context. Multiple updates may land
+  together.
+* `delta` carries text, position of the sample releasing it and input_id
+  visible at that position. A token boundary need not be a character or
+  application command boundary. Do not commit partially decoded commands.
+* `done` carries finish_reason and input_id. Cancel with
+  `{"type":"cancel"}` or disconnect. An error terminates this generation.
+
+The live admission window holds up to 8192 media positions at a time.
+All fragments share one context and output budget. Limit the rate of new
+observations upstream. This endpoint does not provide rollover, voice
+activity detection or acoustic output.

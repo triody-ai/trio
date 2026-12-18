@@ -530,6 +530,9 @@ pub struct ElementOut {
 /// An autoregressive node's reading of the stream it reads.
 #[derive(Debug)]
 struct Reading {
+    /// A live prompt can grow between decoder steps. If a sample is in flight,
+    /// these positions belong after it, never before it.
+    live: Option<Vec<i32>>,
     /// Tokens of the prompt, placeholders included.
     prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).
@@ -560,6 +563,9 @@ impl Reading {
     /// Whether the node has nothing to say until it reads more: it has read nothing, stopped, or said
     /// its `per_element` tokens.
     fn quiet(&self, per_element: u32) -> bool {
+        if self.live.is_some() {
+            return self.stopped;
+        }
         self.consumed == 0 || self.stopped || (per_element > 0 && self.said >= per_element)
     }
 }
@@ -611,6 +617,8 @@ struct Autoregressive {
 /// A node that advances over a window of its input: how far it has read.
 #[derive(Debug)]
 struct Window {
+    /// Live media arrives in complete elements, without closing the input.
+    live: bool,
     consumed: u64,
     /// Stretches of its input it has read to the end, and where the one it is in began: a window looks
     /// back no further, and its first steps are short again.

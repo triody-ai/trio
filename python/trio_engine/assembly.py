@@ -86,6 +86,8 @@ class Served:
     #: What is made ready once the steppers hold their memory, before the first session.
     bound: Callable[[], None] = lambda: None
 
+    live_pipeline: pipelines.Pipeline | None = None
+
     def place(self, devices: int, placement: list[int] | None = None) -> list[tuple[int, int | None]]:
         """Where each stepper goes on a machine of `devices`: (its device, where the pages it emits live when that
         is elsewhere).  Unless `placement` says, a device a stepper, the first stepper (the thinker) has the first
@@ -181,6 +183,7 @@ def nemotron(model: str, *, max_num_batched_tokens=1024, **_) -> Served:
         encoder=enc,
         media_pipelines={False: pipelines.llm("lm", "encoder")},
     )
+    served.live_pipeline = pipelines.llm("lm", "encoder", buffer=min(lm.cfg.max_position, 8192))
     served.open = partial(_nemotron_media, served)
     return served
 

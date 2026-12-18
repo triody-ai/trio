@@ -839,6 +839,20 @@ impl PyScheduler {
         self.inner.room()
     }
 
+    fn inject(
+        &mut self,
+        id: u64,
+        stream: &str,
+        tokens: Vec<i32>,
+        elements: &Bound<'_, PyAny>,
+        limit: usize,
+    ) -> PyResult<u32> {
+        let s = self.stream(id, stream)?;
+        self.inner
+            .inject(id, s, tokens, &elements_from_py(elements)?, limit)
+            .map_err(PyValueError::new_err)
+    }
+
     /// More of a stream the client gives: its elements, [(payload, positions), ...], given at `now_ns`.  On a
     /// stream that keeps the world's pace that may set the session's clock, or move it: then (start_ns, the
     /// beats that went without the session), and None otherwise.

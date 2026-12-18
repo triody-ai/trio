@@ -132,6 +132,15 @@ impl Autoregressive {
             _ => (true, true),
         };
         let through = (self.say(sampled, spec, &mut streams[main])? || silent) && drained;
+        if let Some(r) = &mut self.reading {
+            if let Some(pending) = &mut r.live {
+                if !pending.is_empty() {
+                    self.tokens.append(pending);
+                    r.prompt = self.tokens.len();
+                    r.stopped = false;
+                }
+            }
+        }
         // What it did with an element, if it takes one whole and says a piece of it: before a rest forgets it.
         let pieces = self.reading.as_ref().filter(|_| spec.per_element != 1);
         let read = pieces.and(match embeds.is_empty() {
@@ -544,7 +553,8 @@ impl Autoregressive {
         let sample = end == tokens.len()
             && sampling.max_new > 0
             && reading.as_ref().is_none_or(|r| {
-                r.consumed + embeds.len() as u64 > 0 && !(r.stopped && embeds.is_empty())
+                r.live.is_some()
+                    || (r.consumed + embeds.len() as u64 > 0 && !(r.stopped && embeds.is_empty()))
             });
         let chunk = tokens[*num_computed_tokens..end].to_vec();
         let positions = n_tok + steps as usize - 1;
@@ -637,6 +647,7 @@ impl Autoregressive {
             (true, Some(Payload::Tokens(t))) => (
                 t.clone(),
                 Some(Box::new(Reading {
+                    live: None,
                     prompt: t.len(),
                     warmup: t.iter().filter(|&&x| x < 0).count() as u32,
                     consumed: 0,

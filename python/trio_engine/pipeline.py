@@ -127,10 +127,10 @@ class Pipeline:
         return "\n".join(line.rstrip() for line in lines)
 
 
-def llm(stepper: str, encoder: str | None = None) -> Pipeline:
+def llm(stepper: str, encoder: str | None = None, *, buffer: int = BUFFER) -> Pipeline:
     """One autoregressive model, tokens in, tokens out; with `encoder` (the model's towers), clips and images in too."""
     p = Pipeline()
-    embeds = p.add(encoder, p.input("media"), outputs=("embeds",)) if encoder else None
+    embeds = p.add(encoder, p.input("media", buffer), outputs=("embeds",), buffer=buffer) if encoder else None
     p.output(p.add(stepper, embeds, outputs=("text",)))
     return p
 
