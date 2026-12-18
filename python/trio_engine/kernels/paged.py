@@ -335,6 +335,15 @@ def attention(
     # Query rows per program (tokens x the group's heads): more for long prompts, so each block of keys
     # read is used by more queries; 128 rows of a large head would not fit the registers.
     block_m = 16 if max_q * G <= 16 else 64 if max_q * G <= 512 or D > 128 else 128
+    block_n = 64 if D <= 128 else 32
+    # A long FP32 prefill can require 128 KiB plus scratch. Workstation
+    # GPUs with a smaller per-block limit must tile both operands.
+    if (
+        q.dtype == torch.float32
+        and torch.cuda.get_device_properties(q.device).shared_memory_per_block_optin < 132 * 1024
+    ):
+        block_m = min(block_m, 64)
+        block_n = min(block_n, 32)
     nqb = triton.cdiv(max_q * G, block_m)
     out = torch.empty_like(q)
     _attention[(B * nqb, kvh)](
@@ -371,7 +380,7 @@ def attention(
         D=D,
         HOLE=hole is not None,
         BLOCK_M=block_m,
-        BLOCK_N=64 if D <= 128 else 32,
+        BLOCK_N=block_n,
         num_warps=4 if block_m == 16 else 8,
     )
     return out

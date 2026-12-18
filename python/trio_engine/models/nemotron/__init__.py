@@ -241,7 +241,7 @@ class Nemotron(Stepper):
             self.fast
             and not os.getenv("TRIO_REFERENCE_KERNELS")
             and b.device.type == "cuda"
-            and torch.cuda.get_device_capability(b.device) == (9, 0)
+            and torch.cuda.get_device_capability(b.device) in ((9, 0), (12, 0))
             and hasattr(F, "scaled_mm")
             and find_spec("triton") is not None
         ):

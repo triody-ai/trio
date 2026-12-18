@@ -5,7 +5,9 @@ import torch
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0), reason="Hopper")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.get_device_capability() not in ((9, 0), (12, 0)), reason="SM90 or SM120"
+)
 @pytest.mark.parametrize("rows", [1, 3, 8, 16, 17, 65, 257])
 def test_routed(rows):
     from trio_engine.kernels.nemotron_moe import routed
