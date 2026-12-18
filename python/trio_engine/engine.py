@@ -405,6 +405,20 @@ class Engine:
         with self.lock:
             return 0 if self.broken else self.core.room()
 
+    def start_live(
+        self, session: int, tokens: list[int], media: list, *, limit: int, prefix: int, prefill_only: bool = False
+    ) -> int:
+        """First injection on a decoder supporting step.restore. Return reused positions.
+
+        Only mark a public text prefix. The scheduler compares every token,
+        rounds down to whole KV pages and keeps logits on the private suffix.
+        """
+        with self.wake:
+            self.core.inject(session, "media", tokens, media, limit, prefill_only)
+            reused = self.core.cache_prefix(session, prefix)
+            self.wake.notify()
+            return reused
+
     def inject(self, session: int, tokens: list[int], media: list, *, limit: int, prefill_only: bool = False) -> int:
         """Extend an open encoder-decoder session at the next sample boundary.
 

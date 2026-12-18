@@ -91,24 +91,36 @@ def mixer_groups(states, steps):
         if len(rows) != len(steps):
             indices = torch.tensor([i for left, _ in rows for i in range(left, left + length)], device=states.device)
         requests = [r for _, r in rows]
-        if continuation and length == 1:
+        # A resumed row reads from a frozen checkpoint. The in-place
+        # decode kernel writes its input, so use a scan for that first step.
+        sources = [getattr(r, "restore", ()) for r in requests]
+        if continuation and length == 1 and not any(sources):
             offsets = state_offsets(states, requests, len(rows)).to(states.device)
             yield indices, offsets, None, None
         else:
             ids = torch.tensor([r.state for r in requests], device=states.device, dtype=torch.long).T
-            yield indices, None, (ids // states.shape[1], ids % states.shape[1]), continuation
+            read = ids
+            if any(sources):
+                read = torch.tensor(
+                    [saved or r.state for saved, r in zip(sources, requests, strict=True)],
+                    device=states.device,
+                    dtype=torch.long,
+                ).T
+            destination = (ids // states.shape[1], ids % states.shape[1])
+            source = destination if read is ids else (read // states.shape[1], read % states.shape[1])
+            yield indices, None, destination, source if continuation else None
 
 
 def mixed_scan(mixer, projected, states, groups, layer):
     """Restore token order before the output projection. Every page has one writer."""
     out = None
-    for indices, offsets, pages, continuation in groups:
+    for indices, offsets, pages, source in groups:
         rows = projected if indices is None else projected.index_select(0, indices)
         if offsets is not None:
             y = mixer.decode(rows, states, offsets[layer])
         else:
             chunks, slots = pages[0][layer], pages[1][layer]
-            prior = states[chunks, slots] if continuation else None
+            prior = states[source[0][layer], source[1][layer]] if source is not None else None
             y, updated = mixer.prefill(rows, len(chunks), prior)
             states[chunks, slots] = updated
         if indices is None:
@@ -186,6 +198,7 @@ class Nemotron(Stepper):
             tokens_per_page=self.tpp,
             state_bytes_per_token=per_token,
             state_pages=(4 * self.state_size, self.pattern.count("M")),
+            restores_prefix=True,
         )
 
     def bind(self, b: Binding):
@@ -302,9 +315,16 @@ class Nemotron(Stepper):
                     for row, r in zip(projected.split(lengths), steps, strict=True):
                         page = r.state[mamba]
                         state = self.states[page // self.states.shape[1], page % self.states.shape[1]]
-                        if not r.start:
-                            state.zero_()
-                        parts.append(mixer(row, state))
+                        if r.restore:
+                            previous = r.restore[mamba]
+                            frozen = self.states[previous // self.states.shape[1], previous % self.states.shape[1]]
+                            y, updated = mixer.prefill(row, 1, frozen.unsqueeze(0))
+                            state.copy_(updated[0])
+                            parts.append(y)
+                        else:
+                            if not r.start:
+                                state.zero_()
+                            parts.append(mixer(row, state))
                     y = torch.cat(parts)
                 x = x + project(y, w, "mixer.out_proj")
                 mamba += 1
@@ -319,7 +339,7 @@ class Nemotron(Stepper):
         if (
             self.graphs is not None
             and self.graphs.fits(steps)
-            and all(r.start and r.sample and not r.embeds for r in steps)
+            and all(r.start and r.sample and not r.embeds and not r.restore for r in steps)
         ):
             self.offsets.copy_(state_offsets(self.states, steps, self.offsets.shape[1]), non_blocking=True)
             logits = self.graphs.run(steps)

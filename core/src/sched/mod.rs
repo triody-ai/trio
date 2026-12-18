@@ -169,6 +169,8 @@ pub struct Manifest {
     pub state_bytes_per_token: u64,
     /// Pages of resident state per session (what a denoiser or recurrent layers keep).
     pub state_pages: Option<(ClassId, u32)>,
+    /// Accepts a frozen source for the first continuation step.
+    pub restores_prefix: bool,
     pub max_num_batched_tokens: u32,
     pub max_batch_size: u32,
     /// Seconds between the steps it is promised: a real-time reservation.
@@ -277,6 +279,8 @@ pub enum StepKind {
         base: u64,
         /// Resident per-session state (recurrent layers), if the stepper has any.
         state: Vec<PageId>,
+        /// Immutable recurrent pages to copy into state before a continuation.
+        restore: Vec<PageId>,
         /// A node that reads pages: one per position of this step; a decode
         /// step with none means the input is exhausted.
         embeds: Vec<PageId>,
@@ -536,6 +540,9 @@ struct Reading {
     /// Compute this prefix without sampling. A later fragment supplies the
     /// remaining input on the same KV and recurrent pages.
     prefill_only: bool,
+    /// Save once at this full-page boundary, before reading private input.
+    checkpoint: Option<(StepperId, usize)>,
+    restore: Vec<PageId>,
     /// Tokens of the prompt, placeholders included.
     prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).

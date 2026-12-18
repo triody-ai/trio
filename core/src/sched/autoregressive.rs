@@ -165,6 +165,7 @@ impl Autoregressive {
                 (false, false) => {}
             }
         }
+        self.checkpoint(spec, arena);
         self.publish(spec, arena);
         self.release(spec, arena);
         Ok(Applied {
@@ -283,6 +284,36 @@ impl Autoregressive {
         r.consumed = head;
         r.stretch = stretches - 1;
         self.rest(spec, arena).map(|()| true)
+    }
+
+    /// Release the previous row's source, then freeze a completed prefix
+    /// only if there is room for private continuation state.
+    fn checkpoint(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (Some(r), Some((class, count))) = (&mut self.reading, spec.state_pages) else {
+            return;
+        };
+        arena.free_all(class, &r.restore);
+        r.restore.clear();
+        let Some((owner, end)) = r.checkpoint else {
+            return;
+        };
+        if self.num_computed_tokens != end {
+            return;
+        }
+        r.checkpoint = None;
+        if !arena.fits(&[(class, count as usize), (spec.kv().0, 1)]) {
+            return;
+        }
+        let Ok(next) = arena.alloc(class, count as usize) else {
+            return;
+        };
+        arena.remember_prefix(
+            owner,
+            &self.tokens[..end],
+            (spec.kv().0, &self.pages),
+            (class, &self.state),
+        );
+        r.restore = std::mem::replace(&mut self.state, next);
     }
 
     /// The blocks the node has now computed whole are published to the content index, where a node with the same
@@ -458,6 +489,10 @@ impl Autoregressive {
         room: u32,
     ) -> Option<(StepKind, Resource)> {
         let outputs = &pipeline.nodes[n].outputs;
+        let room = match self.reading.as_ref().and_then(|r| r.checkpoint) {
+            Some((_, end)) => room.min((end - self.num_computed_tokens) as u32),
+            None => room,
+        };
         let (embeds, chunk_end) = match pipeline.nodes[n].inputs.first() {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
@@ -589,6 +624,10 @@ impl Autoregressive {
             pages: pages.clone(),
             base: *base as u64,
             state: state.clone(),
+            restore: reading
+                .as_ref()
+                .map(|r| r.restore.clone())
+                .unwrap_or_default(),
             embeds,
             sample,
             sampling: sampling.clone(),
@@ -651,6 +690,8 @@ impl Autoregressive {
                 Some(Box::new(Reading {
                     live: None,
                     prefill_only: false,
+                    checkpoint: None,
+                    restore: Vec::new(),
                     prompt: t.len(),
                     warmup: t.iter().filter(|&&x| x < 0).count() as u32,
                     consumed: 0,
@@ -741,6 +782,10 @@ impl Autoregressive {
         if let Some((state_class, _)) = spec.state_pages {
             for p in self.state.drain(..) {
                 arena.free(state_class, p);
+            }
+            if let Some(r) = &mut self.reading {
+                arena.free_all(state_class, &r.restore);
+                r.restore.clear();
             }
         }
     }

@@ -163,3 +163,28 @@ and the upload to 35 s. Commit encodes one complete clip because features
 use utterance-wide statistics. Generation continues from the retained prefix
 at sample zero, starting with `input.accepted`. Only then can append messages
 follow. Admission of a prefix does not guarantee computation has finished.
+
+### Reuse a public instruction prefix
+
+Set `"cache_system": true` on `start` only when the first system message
+is plain text intended for reuse across requests on this worker. This is
+opt-in and applies to normal and streaming-audio starts. Do not opt in for
+system messages containing private data. The first `input.accepted` reports
+`reused_tokens`, zero on a miss. It counts input positions, not milliseconds.
+
+The server renders the system message separately and verifies the prefix
+against the full template. Only complete KV pages within the first 4096
+system positions qualify. The scheduler compares the exact token IDs and
+decoder identity. No image positions, voice, user turns, generated output
+or action history enter this checkpoint. A new request still supplies the
+entire current prompt. A disconnect releases the branch. The public checkpoint
+can remain for the next request.
+
+A hybrid decoder needs attention pages and the recurrent state at the
+same boundary. The arena retains one evictable checkpoint. Each reader
+shares immutable KV, reads the saved state on its first step, and writes
+its own state. Replacing the checkpoint cannot invalidate an active reader.
+If room is tight the scheduler can skip caching or evict the checkpoint.
+Short or rapidly changing instructions can cost more to split than they
+save. Compare quality and elapsed time on the target device. Different
+chunk shapes can change floating-point rounding.

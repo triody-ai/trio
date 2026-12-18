@@ -291,9 +291,21 @@ async def models(server: Server, _: Request):
 def _fragment(server, pipeline, body, start):
     served = server.served
     tail = None
+    prefix = 0
     if start:
         messages, media = _media(server, body.get("messages"))
         tokens = served.tok.encode(served.tok.chat(messages, add_generation_prompt=True))
+        if (
+            body.get("cache_system") is True
+            and len(messages) > 1
+            and messages[0]["role"] == "system"
+            and isinstance(messages[0].get("content"), str)
+        ):
+            # A template can change its prelude based on later instructions.
+            # Never let the caller select a length or any part of a user turn.
+            candidate = served.tok.encode(served.tok.chat(messages[:1], add_generation_prompt=False))
+            if tokens[: len(candidate)] == candidate:
+                prefix = min(len(candidate), 4096)
         if body.get("stream_audio") is True:
             # Split the *rendered* prompt, not its source messages. This keeps
             # template whitespace, media order and BPE boundaries identical.
@@ -321,7 +333,7 @@ def _fragment(server, pipeline, body, start):
             else:
                 tokens.append(next(slots).token)
     prompt, inputs, _ = served.open(pipeline, tokens, media)
-    return (prompt, inputs["media"]), tail
+    return (prompt, inputs["media"]), tail, prefix
 
 
 async def _receive_audio(ws, served, pipeline, tail):
@@ -371,22 +383,31 @@ async def duplex(server: Server, ws: WebSocket):
         initial = await asyncio.wait_for(read(True), 30)
         if initial is None:
             return
-        body, (fragment, tail) = initial
+        body, (fragment, tail, prefix) = initial
         sampling = _sampling(body, served.eos)
         if not 0 < sampling["max_new"] < limit:
             raise ValueError("invalid output budget")
         session = Session(server, pipeline, {"lm": ("tokens", [])}, {"lm": sampling}, lag=256)
+        reused = 0
+        if prefix:
+            reused = server.engine.start_live(
+                session.id, *fragment, limit=limit, prefix=prefix, prefill_only=tail is not None
+            )
+        else:
+            server.engine.inject(session.id, *fragment, limit=limit, prefill_only=tail is not None)
         if tail is not None:
-            server.engine.inject(session.id, *fragment, limit=limit, prefill_only=True)
             await ws.send_json({"type": "audio.open", "rate": served.encoder.rate, "prefix_tokens": len(fragment[0])})
             fragment = await asyncio.wait_for(_receive_audio(ws, served, pipeline, tail), served.encoder.seconds + 5)
             if fragment is None:
                 return
-        server.engine.inject(session.id, *fragment, limit=limit)
+            server.engine.inject(session.id, *fragment, limit=limit)
         completion = Completion(server, _stops(body))
         revision = seen = 0
         boundaries = {}
-        await ws.send_json({"type": "input.accepted", "input_id": 0, "first_position": 0})
+        admitted = {"type": "input.accepted", "input_id": 0, "first_position": 0}
+        if body.get("cache_system") is True:
+            admitted["reused_tokens"] = reused
+        await ws.send_json(admitted)
         reader = asyncio.create_task(read())
         output = asyncio.create_task(anext(session))
         while True:
@@ -397,7 +418,7 @@ async def duplex(server: Server, ws: WebSocket):
                 update = reader.result()
                 if update is None:
                     return
-                body, (fragment, _) = update
+                body, (fragment, _, _) = update
                 if body.get("input_id") != revision + 1:
                     raise ValueError("input_id must increase by one")
                 first = server.engine.inject(session.id, *fragment, limit=limit)

@@ -138,6 +138,10 @@ class Manifest:
     #: the heads exchanged around attention).  A stepper that says nothing runs on one device.
     parallel: str = ""
 
+    #: At a live prefix boundary, the first continuation step can read
+    #: step.restore instead of step.state. It always writes to step.state.
+    restores_prefix: bool = False
+
     def __post_init__(self) -> None:
         if [self.autoregressive, self.stride > 0, self.num_inference_steps > 0].count(True) != 1:
             raise ValueError(f"{self.name} must advance one way: autoregressive, a stride or steps")

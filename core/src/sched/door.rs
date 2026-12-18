@@ -237,7 +237,11 @@ impl Scheduler {
             return Err(format!("session {id} already exists").into());
         }
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
-        if let Err(why) = self.admit(&session) {
+        let mut admitted = self.admit(&session);
+        if admitted == Err(Refusal::Memory) && self.arena.drop_prefix() {
+            admitted = self.admit(&session);
+        }
+        if let Err(why) = admitted {
             self.counts.refused(why.as_str());
             if why == Refusal::Late {
                 let beat = self
@@ -352,6 +356,51 @@ impl Scheduler {
     /// The pipeline session `id` runs on.
     pub fn pipeline(&self, id: SessionId) -> Option<&Pipeline> {
         self.sessions.get(&id).map(|r| &r.pipeline)
+    }
+
+    /// The first injection has been admitted but not scheduled. Only text
+    /// before the marked boundary is public. Leave the final position for logits.
+    pub fn cache_prefix(&mut self, id: SessionId, positions: usize) -> usize {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return 0;
+        };
+        let Ok((_, lm)) = NodeState::live_pair(&mut session.nodes) else {
+            return 0;
+        };
+        let owner = session.steppers[1];
+        let spec = &self.steppers[owner].spec;
+        let Some(r) = lm.reading.as_mut() else {
+            return 0;
+        };
+        if r.live.is_none()
+            || !spec.restores_prefix
+            || spec.tokens_per_page == 0
+            || r.checkpoint.is_some()
+            || !lm.pages.is_empty()
+            || lm.cond.is_some()
+            || lm.newest
+            || spec.sliding_window != 0
+            || spec.state_pages.is_none()
+            || spec.emit.is_some()
+            || lm.num_computed_tokens != 0
+            || lm.generated != 0
+        {
+            return 0;
+        }
+        let n = positions.min(lm.tokens.len().saturating_sub(1));
+        let end = n - n % spec.tokens_per_page as usize;
+        if end == 0 || lm.tokens[..end].iter().any(|&t| t < 0) {
+            return 0;
+        }
+        if let Some((kv, state)) = self.arena.read_prefix(owner, &lm.tokens[..end]) {
+            lm.pages = kv;
+            lm.num_computed_tokens = end;
+            r.restore = state;
+            end
+        } else {
+            r.checkpoint = Some((owner, end));
+            0
+        }
     }
 
     /// Append a live prompt fragment and its media atomically. Each media

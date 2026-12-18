@@ -317,8 +317,7 @@ def test_screen_batches_restore_page_order(tmp_path):
     assert merged[1, 0].tolist() == [16, 17, 18, 19, 24, 25, 26, 27]
 
 
-@pytest.mark.parametrize("length", [1, 3, 4, 9])
-def test_fresh_states_match_individual_split_scan(tmp_path, length):
+def tiny_mixer(tmp_path):
     from trio_engine.models import loader
     from trio_engine.models.nemotron.mamba import Mamba2
 
@@ -326,7 +325,12 @@ def test_fresh_states_match_individual_split_scan(tmp_path, length):
     prefix = "language_model.backbone.layers.0."
     names = {n for n in loader.names(tmp_path) if n.startswith(prefix)}
     weights = {n.removeprefix(prefix): v for n, v in loader.tensors(tmp_path, names)}
-    layer = Mamba2(loader.config(tmp_path)["llm_config"], weights)
+    return Mamba2(loader.config(tmp_path)["llm_config"], weights)
+
+
+@pytest.mark.parametrize("length", [1, 3, 4, 9])
+def test_fresh_states_match_individual_split_scan(tmp_path, length):
+    layer = tiny_mixer(tmp_path)
     inputs = torch.randn(3, length, 24, generator=torch.Generator().manual_seed(211))
     actual, pages = layer.prefill(inputs.flatten(0, 1), 3)
     reference = torch.zeros(3, 52)
@@ -568,6 +572,150 @@ def test_socket_streamed_audio(tmp_path, monkeypatch):
                     if bad != {"type": "cancel"}:
                         assert ws.receive_json()["type"] == "error"
                     assert ws.receive()["type"] == "websocket.close"
+        assert not server.held
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("budget", [5, 64])
+def test_shared_instruction_pages(tmp_path, budget):
+    checkpoint(tmp_path)
+    prefix = [1, 2, 3, 4] * 8
+    suffixes = [[6, 7, 5], [18, 14], [9], [12, 17, 3, 10], [14, 15]]
+    expected = generate(tmp_path, [prefix + end for end in suffixes], 64)
+    with Engine(START, "cpu", memory=32 << 20) as engine:
+        engine.add(LiveFeed())
+        lm = Nemotron(tmp_path, budget)
+        engine.add(lm)
+        steps = {}
+        events = {}
+        step = lm.step
+
+        def record(rows):
+            for row in rows:
+                steps.setdefault(row.session, []).append(row)
+                assert not set(row.restore).intersection(row.state)
+            return step(rows)
+
+        lm.step = record
+
+        def submit(prompt, hit):
+            acc = []
+            sid = engine.open(
+                pipeline.llm("lm", "encoder", buffer=128),
+                {"lm": ("tokens", [])},
+                {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}},
+                on_event=acc.append,
+            )
+            events[sid] = acc
+            assert engine.start_live(sid, prompt, [], limit=128, prefix=32) == hit
+            return sid
+
+        def drain():
+            while engine.step():
+                pass
+
+        def output(sid):
+            return [e[5][1][0] for e in events[sid] if e[0] == "output"]
+
+        first = submit(prefix + suffixes[0], 0)
+        drain()
+        assert output(first) == expected[0]
+        # A reader can disappear before its first step. Two other branches
+        # can resume together, including a single-token suffix.
+        engine.abort(submit(prefix + [3], 32))
+        left, right = [submit(prefix + end, 32) for end in suffixes[1:3]]
+        drain()
+        assert [output(left), output(right)] == expected[1:3]
+        for sid in (left, right):
+            row = steps[sid][0]
+            assert row.start == 32 and row.restore
+            assert row.pages[:2] == steps[first][-1].pages[:2]
+            assert not any(r.restore for r in steps[sid][1:])
+        # A one-token change in the final block must invalidate the recurrent state.
+        changed = prefix[:-1] + [7, 4]
+        another = submit(prefix + suffixes[3], 32)
+        different = submit(changed, 0)
+        drain()
+        assert output(another) == expected[3]
+        assert output(different) == generate(tmp_path, [changed], 64)[0]
+        cold = submit(prefix + suffixes[4], 0)
+        drain()
+        assert output(cold) == expected[4]
+
+
+@pytest.mark.parametrize("length", [1, 3])
+def test_restore_mixed_scan(tmp_path, length):
+    from types import SimpleNamespace
+
+    from trio_engine.models.nemotron import mixed_scan, mixer_groups
+
+    layer = tiny_mixer(tmp_path)
+    rng = torch.Generator().manual_seed(71)
+    pages = torch.randn(2, 2, 52, generator=rng)
+    before = pages.clone()
+    steps = [
+        SimpleNamespace(tokens=[1] * length, start=16, restore=[0], state=[1]),
+        SimpleNamespace(tokens=[2] * length, start=16, restore=[0], state=[2]),
+        SimpleNamespace(tokens=[3] * length, start=32, restore=[], state=[3]),
+    ]
+    projected = torch.randn(3 * length, 24, generator=rng)
+    expected = torch.stack([before[0, 0], before[0, 0], before[1, 1]])
+    reference = torch.cat([layer(x, p) for x, p in zip(projected.split(length), expected, strict=True)])
+    actual = mixed_scan(layer, projected, pages, list(mixer_groups(pages, steps)), 0)
+    torch.testing.assert_close(actual, reference)
+    torch.testing.assert_close(pages.flatten(0, 1)[1:], expected)
+    assert torch.equal(pages[0, 0], before[0, 0])
+
+
+def test_live_instruction_cache(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
+
+    live_checkpoint(
+        tmp_path, "{{ messages[0].content }}{% if messages|length > 1 %}{{ messages[1].content }}{% endif %}"
+    )
+    monkeypatch.setattr(Encoder, "bind", LiveFeed.bind)
+    monkeypatch.setattr(Encoder, "step", LiveFeed.step)
+    server = Server(str(tmp_path), "cpu", 32 << 20, pipeline="nemotron", recipe=START)
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+
+            def turn(system, user, expected, audio=False):
+                with client.websocket_connect("/v1/duplex") as ws:
+                    ws.send_json(
+                        {
+                            "type": "start",
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                            "temperature": 0,
+                            "max_tokens": 4,
+                            "ignore_eos": True,
+                            "stream_audio": audio,
+                            "cache_system": expected is not None,
+                        }
+                    )
+                    if audio:
+                        assert ws.receive_json()["type"] == "audio.open"
+                        ws.send_bytes(bytes(3200))
+                        ws.send_json({"type": "audio.commit"})
+                    event = ws.receive_json()
+                    assert event["type"] == "input.accepted", event
+                    assert event.get("reused_tokens") == expected
+                    while (event := ws.receive_json())["type"] == "delta":
+                        pass
+                    assert event["type"] == "done"
+
+            base = "t1t2" * 17
+            turn(base, "t4", None)
+            turn(base, "t4", 0)
+            turn(base, "<so_embedding>t5", 32, True)
+            turn(base, "t6", 32)
+            turn("t7" + base, "t6", 0)
+            turn("t1", "t3" * 70, 0)
+            turn("t1", "t3" * 70, 0)
         assert not server.held
     finally:
         server.close()
