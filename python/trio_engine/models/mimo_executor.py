@@ -10,12 +10,29 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from math import isfinite
 from pathlib import Path
 from time import perf_counter
 
 # The RL checkpoint's generation_config.json. Use its termination IDs even
 # though the worker disables the checkpoint's sampling defaults.
 _EOS = (151643, 151645, 151672)
+
+
+def _core_timings(metric, stats):
+    """Use only the core's monotonic stamps, never frontend receipt times.
+
+    V1 may merge multiple token updates or omit metrics entirely. Its last
+    RequestStateStats snapshot still describes the actual tokens decoded.
+    """
+    for key, begin, end in (
+        ("engine_queue_ms", "queued_ts", "scheduled_ts"),
+        ("engine_prefill_ms", "scheduled_ts", "first_token_ts"),
+        ("decode_ms", "first_token_ts", "last_token_ts"),
+    ):
+        a, b = getattr(stats, begin, None), getattr(stats, end, None)
+        if type(a) in (int, float) and type(b) in (int, float) and 0 < a <= b and isfinite(b):
+            metric[key] = (b - a) * 1000
 
 
 class MimoExecutor:
@@ -121,9 +138,10 @@ class MimoExecutor:
             inputs.update(multi_modal_data=media, multi_modal_uuids=uuids)
 
         self._active.add(request_id)
-        metric = dict(prompt_tokens=0, cached_tokens=0, generated_tokens=0, finish_reason=None)
+        metric = dict(generated_tokens=0, finish_reason=None)
         self.stats[request_id] = metric
         start = perf_counter()
+        core_stats = None
         try:
             # Explicit async rendering keeps the socket responsive during
             # CPU image/audio processing and overlapping multimodal turns.
@@ -135,6 +153,7 @@ class MimoExecutor:
             stream = self.engine.generate(rendered, params, request_id)
             async with aclosing(stream):
                 async for result in stream:
+                    core_stats = getattr(result, "metrics", None)
                     if getattr(result, "error", None) is not None:
                         raise RuntimeError(f"MiMo generation failed: {result.error}")
                     if result.prompt_token_ids is not None:
@@ -150,6 +169,10 @@ class MimoExecutor:
                             metric["first_token_ms"] = (perf_counter() - start) * 1000
                         metric["generated_tokens"] += count
                         metric["finish_reason"] = output.finish_reason
+                        if output.finish_reason:
+                            # Record before the terminal yield: socket
+                            # backpressure after EOS is not generation.
+                            metric["engine_elapsed_ms"] = (perf_counter() - start) * 1000
                         if prefill_only:
                             continue
                         # DELTA may coalesce text and EOS when the reader is busy.
@@ -166,6 +189,9 @@ class MimoExecutor:
             raise
         finally:
             metric["elapsed_ms"] = (perf_counter() - start) * 1000
+            metric.setdefault("engine_elapsed_ms", metric["elapsed_ms"])
+            if core_stats is not None:
+                _core_timings(metric, core_stats)
             metric["finish_reason"] = metric["finish_reason"] or "error"
             self._active.remove(request_id)
             while len(self.stats) > 256:

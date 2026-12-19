@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import os
 import sysconfig
 import tempfile
@@ -42,6 +43,29 @@ from .models.mimo_input import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def generation_stats(stats):
+    """The entire public worker stats schema. Omit unavailable measurements."""
+    fields = {}
+    for key in ("prompt_tokens", "generated_tokens", "cached_tokens"):
+        value = stats.get(key)
+        if type(value) is int and value >= 0:
+            fields[key] = value
+    for key in (
+        "render_ms",
+        "first_token_ms",
+        "engine_queue_ms",
+        "engine_prefill_ms",
+        "decode_ms",
+        "engine_elapsed_ms",
+    ):
+        value = stats.get(key)
+        if key == "engine_elapsed_ms" and value is None:
+            value = stats.get("elapsed_ms")
+        if type(value) in (int, float) and value >= 0 and math.isfinite(value):
+            fields[key] = round(value, 3)
+    return fields
 
 
 def budget(body, limit):
@@ -113,9 +137,12 @@ class Live:
                 yield text, n
         finally:
             await output.aclose()
-            stats = self.worker.stats.get(key, {})
+            raw = self.worker.stats.get(key, {})
+            stats = generation_stats(raw)
             if result is not None:
                 result.update(stats)
+                if raw.get("finish_reason") in ("stop", "length"):
+                    result["finish_reason"] = raw["finish_reason"]
             for k in ("prompt_tokens", "generated_tokens", "cached_tokens"):
                 self.counters[k] += stats.get(k, 0) or 0
             if stats.get("render_ms") is not None:
@@ -211,20 +238,26 @@ class Conversation:
         self.paused = True
         self.closed_turn = False
         self.job = self.read = self.prefetch = None
+        self.result = {}
         self.pieces = asyncio.Queue(maxsize=32)
 
     async def send(self, kind, **fields):
+        if kind in ("paused", "done", "interrupted"):
+            # The generation is fenced here. Publish once, never again on
+            # the subsequent session finish or an interrupt while parked.
+            self.result.pop("finish_reason", None)
+            fields.update(self.result)
+            self.result = {}
         await asyncio.wait_for(self.ws.send_json({"type": kind, "input_id": self.revision, **fields}), 10)
 
     async def generate(self, prompt, remaining):
         # Never queue an exception. A failed abort at a full queue would
         # block here forever while fence() waits for the producer to finish.
-        result = {}
-        async with aclosing(self.live.generate(prompt, remaining, result=result)) as output:
+        async with aclosing(self.live.generate(prompt, remaining, result=self.result)) as output:
             async for text, n in output:
                 await self.pieces.put((text, n))
         await self.pieces.put(None)
-        return result.get("finish_reason")
+        return self.result.get("finish_reason")
 
     async def fence(self):
         if self.job:
@@ -312,6 +345,9 @@ class Conversation:
             if not self.closed_turn:
                 update = Prompt(END) + update
         self.revision += 1
+        # A replacement input can fence its predecessor without emitting an
+        # interruption event. No measurements cross the input boundary.
+        self.result = {}
         prefix = self.prefix + update
         if tail is not None:
             prefix = await asyncio.wait_for(self.upload(prefix, tail), 35)

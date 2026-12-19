@@ -141,6 +141,67 @@ def test_interruption_discards_unpublished_tail(engine):
         assert ws.receive_json()["type"] == "error"
 
 
+@pytest.mark.parametrize("finish", ["paused", "done", "interrupted"])
+def test_terminal_event_reports_only_this_generations_numeric_metrics(finish):
+    expected = dict(
+        render_ms=4.25,
+        first_token_ms=59,
+        engine_queue_ms=2,
+        engine_prefill_ms=49,
+        decode_ms=10,
+        engine_elapsed_ms=70,
+        prompt_tokens=103,
+        generated_tokens=2,
+        cached_tokens=64,
+    )
+
+    class TimedWorker(Worker):
+        async def generate(self, *args, request_id, **kwargs):
+            try:
+                yield "hello", 2
+                if finish == "interrupted":
+                    await asyncio.Event().wait()
+            finally:
+                self.stats[request_id] = dict(
+                    expected, elapsed_ms=999, extra_stat=42, prompt="private", finish_reason="stop"
+                )
+
+    tokenizer = SimpleNamespace(encode=lambda s, **kw: SimpleNamespace(ids=list(s)))
+    with TestClient(application(Live(TimedWorker(), tokenizer, 32768))) as http:
+        with http.websocket_connect("/v1/duplex") as ws:
+            ws.send_json(start(text("hello"), retain=finish != "done", pause_on_eos=finish != "done"))
+            assert ws.receive_json()["type"] == "input.accepted"
+            assert ws.receive_json() == dict(type="delta", input_id=0, text="hello", position=1)
+            if finish == "interrupted":
+                ws.send_json(dict(type="interrupt", input_id=0))
+            terminal = {
+                "interrupted": dict(first_position=2, needs_eos=True),
+                "paused": dict(position=2),
+                "done": dict(finish_reason="stop"),
+            }[finish]
+            assert ws.receive_json() == dict(type=finish, input_id=0, **terminal, **expected)
+            if finish != "done":
+                ws.send_json(dict(type="finish", input_id=0))
+                assert ws.receive_json() == dict(type="done", input_id=0, finish_reason="stop")
+            assert ws.receive()["code"] == 1000
+
+
+def test_unknown_or_malformed_observability_values_do_not_change_the_wire():
+    from trio_engine.mimo import generation_stats
+
+    assert generation_stats(
+        dict(
+            first_token_ms=float("nan"),
+            render_ms="secret",
+            decode_ms=float("inf"),
+            elapsed_ms=2.12345,
+            generated_tokens=True,
+            cached_tokens=-1,
+            private_id=17,
+        )
+    ) == dict(engine_elapsed_ms=2.123)
+
+
 @pytest.mark.parametrize("phase", ["decoding", "paused", "interrupted"])
 def test_unframed_screen_is_a_complete_turn_on_both_sides_of_eos(engine, phase):
     http, worker = engine

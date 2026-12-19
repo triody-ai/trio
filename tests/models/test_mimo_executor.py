@@ -142,6 +142,42 @@ def test_media_identities_delta_accounting_and_silent_warmup(launch):
     assert executor.engine.stopped
 
 
+def test_worker_timestamps_survive_coalescing_and_exclude_consumer_delay(launch, monkeypatch):
+    executor = launch()
+    # Distinct clocks. Only the engine core knows how far apart its tokens were.
+    now = 5.0
+    monkeypatch.setattr("trio_engine.models.mimo_executor.perf_counter", lambda: now)
+
+    async def generate(rendered, params, request_id):
+        nonlocal now
+        now += 0.25
+        update = delta("hi", [31, 32, 151645], "stop")
+        if request_id == "with-stats":
+            update.metrics = SimpleNamespace(
+                queued_ts=400.0, scheduled_ts=400.015, first_token_ts=400.1, last_token_ts=400.118
+            )
+        yield update
+
+    executor.engine.generate = generate
+
+    async def run():
+        nonlocal now
+        for key in ("with-stats", "without-stats"):
+            output = executor.generate("test", {}, {}, request_id=key, limit=5)
+            assert await anext(output) == ("hi", 2)
+            now += 2
+            assert [item async for item in output] == [("", 1)]
+            stats = executor.stats[key]
+            assert stats["engine_elapsed_ms"] == 250 and stats["elapsed_ms"] == 2250
+        stats = executor.stats["with-stats"]
+        assert stats["engine_queue_ms"] == pytest.approx(15)
+        assert stats["engine_prefill_ms"] == pytest.approx(85)
+        assert stats["decode_ms"] == pytest.approx(18)
+        assert "decode_ms" not in executor.stats["without-stats"]
+
+    asyncio.run(run())
+
+
 def test_early_close_cancellation_and_independent_request_ids(launch):
     executor = launch()
 
