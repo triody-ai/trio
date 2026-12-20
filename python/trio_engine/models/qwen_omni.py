@@ -259,6 +259,18 @@ class Element:
     grid: tuple[int, int] | None = None
 
 
+class PatchProjection(torch.nn.Module):
+    """Each input is already one flattened patch. The 3-D convolution has a single output site."""
+
+    def __init__(self, proj: torch.nn.Conv3d):
+        super().__init__()
+        self.proj = proj
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        weight = self.proj.weight.flatten(1)
+        return F.linear(hidden_states.to(weight.dtype), weight, self.proj.bias)
+
+
 class VisionEncoder(Stepper):
     """Qwen's image processing, tower weights and one page per merged patch. An Omni encoder adds clips."""
 
@@ -345,6 +357,9 @@ class VisionEncoder(Stepper):
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
         model.run = adopt(model, b.arena)
+        if b.device.type == "cuda" and prefix.endswith("visual."):
+            # cuDNN may choose a slow volumetric kernel even for one site per patch.
+            model.patch_embed = PatchProjection(model.patch_embed.proj)
         return model
 
     def patches(self, rgb: torch.Tensor) -> torch.Tensor:
