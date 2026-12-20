@@ -52,7 +52,8 @@ reaches only the rows below it.
 | `serving` | the servers: the front every one has, the API, calls and their wires.  It needs no model | `front.py`, `server.py`, `api.py`, `calls.py`, `rtc.py` | structures, engine, catalog, readings | `tests/serving/` |
 | `videos` | the video servers, MiniMax-H3's and Self-Forcing's, on the same front | `videos.py`, `live.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py`, `tests/serving/test_live.py` |
 | `bench` | `trio bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
-| `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |
+| `mimo` | the retained multimodal server and its optional packed executor | `mimo.py` | models, serving | `tests/serving/test_mimo.py` |
+| `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench, mimo | `tests/serving/test_catalog.py` |
 | `playground` | the pages for a browser, a program of its own | `playground/` | serving | `tests/programs/test_playground.py` |
 | `livekit` | the LiveKit realtime model, a program of its own | `integrations/livekit/` | serving | `tests/programs/test_livekit.py` |
 | `docs` | what the outside reads | `docs/`, `README.md`, `mkdocs.yml` | catalog | `mkdocs build --strict`, `tests/serving/test_catalog.py` |
