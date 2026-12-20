@@ -1,15 +1,18 @@
 """Spoken answers from Qwen3-Omni through the server, on the tiny random model."""
 
 import base64
+import io
 import json
+import wave
 
+import numpy as np
 import pytest
 import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from support.qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make
-from trio_engine import pipeline
+from support.qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make, multimodal
+from trio_engine import pipeline, png
 from trio_engine.api import create_app
 from trio_engine.engine import Engine, chunk_for
 from trio_engine.models.qwen3_omni import Code2Wav, Talker, Thinker
@@ -128,3 +131,56 @@ def test_voices(served):
     assert (
         r.status_code == 400 and "Ethan" in r.json()["error"]["message"] and "Chelsie" in r.json()["error"]["message"]
     )
+
+
+def test_thinker_only_serves_audio_and_images_without_speech_weights(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    multimodal(tmp_path)
+    make_tokenizer(tmp_path)
+    # Even the projection the spoken pipeline loads into its thinker is absent.
+    checkpoint = next(tmp_path.glob("*.safetensors"))
+    save_file({k: v for k, v in load_file(checkpoint).items() if k.startswith("thinker.")}, checkpoint)
+    template = TEMPLATE.replace(
+        "{{ m['content'] }}",
+        """
+    {% for part in m.content %}
+    {% if part.type == 'audio' %} t254 t250 t249
+    {% elif part.type == 'image' %} t253 t251 t248
+    {% else %} {{ part.text }}
+    {% endif %}{% endfor %}
+    """,
+    )
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"eos_token": "<|im_end|>", "chat_template": template}))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(bytes(6400))
+    audio = base64.b64encode(buf.getvalue()).decode()
+    image = base64.b64encode(png.encode(np.zeros((96, 128, 3), dtype=np.uint8))).decode()
+    parts = [
+        {"type": "input_audio", "input_audio": {"data": audio}},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
+        {"type": "text", "text": "t17 t42"},
+    ]
+    body = {"messages": [{"role": "user", "content": parts}], "max_tokens": 5, "temperature": 0}
+    server = Server(str(tmp_path), device="cpu", memory=64 * MB, pipeline="qwen3-thinker")
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+            model = client.get("/v1/models").json()["data"][0]
+            assert model["voices"] == [] and model["inputs"] == ["text", "audio", "image"]
+            path = "/v1/chat/completions"
+            response = client.post(path, json=body)
+            assert response.status_code == 200, response.text
+            full = response.json()["choices"][0]["message"]["content"]
+            stream = client.post(path, json={**body, "stream": True})
+            deltas = [
+                json.loads(line[6:])["choices"][0]["delta"]
+                for line in stream.text.splitlines()
+                if line.startswith("data: {")
+            ]
+            assert "".join(d.get("content", "") for d in deltas) == full != ""
+            assert client.post(path, json={**body, "modalities": ["audio"]}).status_code == 400
+    finally:
+        server.close()

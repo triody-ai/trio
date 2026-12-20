@@ -9,7 +9,6 @@ embedding to the next reply vector, then to the text-eos vector, then to
 pads.  token2wav turns the codec sequence into 24 kHz audio with a
 flow-matching DiT and BigVGAN.
 
-Text in only: the audio and vision encoders are not loaded yet.
 """
 
 from __future__ import annotations
@@ -108,6 +107,26 @@ def behind(grids: list[tuple[int, int]]) -> int:
     return sum(max(h, w) - h * w for h, w in grids)
 
 
+def image_positions(steps: list, vision_start: int) -> np.ndarray | None:
+    """[3, T] positions of the batch's tokens, or None when they are the slots for every row."""
+    cols, apart = [], False
+    for r in steps:
+        n = len(r.tokens)
+        dims = r.cond[1] if r.cond else []
+        if r.emit:
+            dims = dims[1:]  # The first is the speaker's text-bos token.
+        grids = list(zip(dims[::2], dims[1::2]))
+        if r.generated == 0 and grids:
+            # A prompt chunk with images: lay out the prompt so far (a chunk that reads pages carries what came before it).
+            cols.append(positions(r.context + r.tokens, grids, vision_start)[:, r.start :])
+            apart = True
+        else:
+            delta = behind(grids)
+            cols.append(np.broadcast_to(np.arange(r.start, r.start + n) + delta, (3, n)))
+            apart |= delta != 0
+    return np.concatenate(cols, axis=1) if apart else None
+
+
 class Thinker(Llama):
     """The thinker: its text and, for sessions with a speaker, hidden-state pages for the talker (`hidden`).
 
@@ -156,20 +175,7 @@ class Thinker(Llama):
         return bos, list(zip(dims[::2], dims[1::2]))
 
     def _rope(self, steps: list) -> np.ndarray | None:
-        """[3, T] positions of the batch's tokens, or None when they are the slots for every row."""
-        cols, apart = [], False
-        for r in steps:
-            n = len(r.tokens)
-            grids = self._cond(r)[1]
-            if r.generated == 0 and grids:
-                # A prompt chunk with images: lay out the prompt so far (a chunk that reads pages carries what came before it).
-                cols.append(positions(r.context + r.tokens, grids, self.vision_start)[:, r.start :])
-                apart = True
-            else:
-                delta = behind(grids)
-                cols.append(np.broadcast_to(np.arange(r.start, r.start + n) + delta, (3, n)))
-                apart |= delta != 0
-        return np.concatenate(cols, axis=1) if apart else None
+        return image_positions(steps, self.vision_start)
 
     def _emit(self, vectors: torch.Tensor, pages: list[int]) -> tuple:
         """Fill the step's next pages with vectors [n, hidden]; the element for `hidden`."""
@@ -253,29 +259,35 @@ class Element:
     grid: tuple[int, int] | None = None
 
 
-class Encoder(Stepper):
-    """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
+class PatchProjection(torch.nn.Module):
+    """Each input is already one flattened patch. The 3-D convolution has a single output site."""
 
-    A window over the session's media, a whole clip or image a step; each is one
-    element whose length is its token count, and the step fills that many
-    of its pages.  Log-mel frames and patches are made here, on the
-    device, as the model's processor makes them.
-    """
+    def __init__(self, proj: torch.nn.Conv3d):
+        super().__init__()
+        self.proj = proj
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
-        from transformers import WhisperFeatureExtractor
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        weight = self.proj.weight.flatten(1)
+        return F.linear(hidden_states.to(weight.dtype), weight, self.proj.bias)
 
-        self.path = loader.resolve(model)
-        thinker, _, _ = configs(self.path)
-        self.audio, self.vision = thinker["audio_config"], thinker["vision_config"]
-        if self.audio["output_dim"] != self.vision["out_hidden_size"]:
-            raise ValueError("the towers do not share the thinker's width")
-        self.audio_token, self.image_token = thinker["audio_token_index"], thinker["image_token_index"]
+
+class VisionEncoder(Stepper):
+    """Qwen's image processing, tower weights and one page per merged patch. An Omni encoder adds clips."""
+
+    audio_token = None
+
+    def __init__(
+        self,
+        path: Path,
+        vision: dict,
+        image_token: int,
+        dtype: torch.dtype | None,
+        max_batch_size: int,
+        feed_shape: tuple[int, ...] | None = None,
+    ):
+        self.feed_shape = feed_shape or (vision["out_hidden_size"],)
+        self.path, self.vision, self.image_token = path, vision, image_token
         self.dtype = dtype
-        fe = WhisperFeatureExtractor.from_pretrained(self.path)
-        self.rate, self.hop, self.n_fft = fe.sampling_rate, fe.hop_length, fe.n_fft
-        self.seconds = fe.chunk_length  # the longest clip the processor takes
-        self.filters = torch.from_numpy(fe.mel_filters).float()  # [bins, mels]
         with open(self.path / "preprocessor_config.json") as f:
             pp = json.load(f)
         self.patch, self.merge, self.temporal = pp["patch_size"], pp["merge_size"], pp["temporal_patch_size"]
@@ -289,16 +301,8 @@ class Encoder(Stepper):
             stride=1 << 20,
             max_num_batched_tokens=1 << 20,
             max_batch_size=max_batch_size,
-            emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2),
+            emit=math.prod(self.feed_shape) * (4 if dtype == torch.float32 else 2),
         )
-
-    def clip(self, samples: np.ndarray) -> Element:
-        """A clip at the encoder's rate, cut to the processor's window: a frame per hop, then the conv stride
-        and the pooling halve the frames."""
-        samples = samples[: self.seconds * self.rate]
-        frames = -(-len(samples) // self.hop)
-        tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
-        return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
 
     def fit(self, height: int, width: int) -> tuple[int, int]:
         """The size an image is resized to: multiples of the merged patch, the aspect kept, within the pixel budget."""
@@ -330,26 +334,12 @@ class Encoder(Stepper):
         )
 
     def bind(self, b: Binding) -> None:
-        from transformers import Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig
-        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
-            Qwen2_5OmniAudioEncoder,
-            Qwen2_5OmniVisionEncoder,
-        )
-
         self.device = b.device
         if self.dtype is None:
             self.dtype = torch.float32 if b.device.type == "cpu" else torch.bfloat16
-        self.filters = self.filters.to(b.device)
-        self.window = torch.hann_window(self.n_fft, periodic=True, device=b.device)
         self.mean, self.std = self.mean.to(b.device), self.std.to(b.device)
-        self.ears = self._tower(
-            Qwen2_5OmniAudioEncoder, Qwen2_5OmniAudioEncoderConfig.from_dict(self.audio), "thinker.audio_tower.", b
-        )
-        self.eyes = self._tower(
-            Qwen2_5OmniVisionEncoder, Qwen2_5OmniVisionEncoderConfig.from_dict(self.vision), "thinker.visual.", b
-        )
         self.emit_class = b.emit_class
-        self.feeds = b.arena.pages(b.emit_class, (self.audio["output_dim"],), self.dtype)
+        self.feeds = b.arena.pages(b.emit_class, self.feed_shape, self.dtype)
         self.feed_ppc = self.feeds.shape[1]
 
     def _tower(self, cls, cfg, prefix: str, b: Binding):
@@ -361,12 +351,82 @@ class Encoder(Stepper):
             owner, _, name = n.rpartition(".")
             model.get_submodule(owner)._buffers[name] = t
         model.requires_grad_(False)
-        state = {name[len(prefix) :]: t for name, t in loader.tensors(self.path) if name.startswith(prefix)}
+        wanted = {n for n in loader.names(self.path) if n.startswith(prefix)}
+        state = {name[len(prefix) :]: t for name, t in loader.tensors(self.path, wanted)}
         missing, _ = model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
         model.run = adopt(model, b.arena)
+        if b.device.type == "cuda" and prefix.endswith("visual."):
+            # cuDNN may choose a slow volumetric kernel even for one site per patch.
+            model.patch_embed = PatchProjection(model.patch_embed.proj)
         return model
+
+    def patches(self, rgb: torch.Tensor) -> torch.Tensor:
+        """An image's patches [patches, 3 * temporal * patch * patch] in merged-block order, normalized as the processor does."""
+        h, w, _ = rgb.shape
+        x = (rgb.to(self.device, torch.float32).permute(2, 0, 1) / 255 - self.mean) / self.std
+        p, m, t = self.patch, self.merge, self.temporal
+        gh, gw = h // p, w // p
+        # Block row and column, row and column within the block, channel, pixels; the frame repeated in time.
+        x = x.view(3, gh // m, m, p, gw // m, m, p).permute(1, 4, 2, 5, 0, 3, 6)
+        x = x.unsqueeze(5).expand(-1, -1, -1, -1, -1, t, -1, -1)
+        return x.reshape(gh * gw, 3 * t * p * p)
+
+    def _see(self, rgb: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+        return self.eyes(self.patches(rgb).to(self.dtype), grid_thw=grid).pooler_output
+
+    def _hear(self, body: bytearray) -> torch.Tensor:
+        raise ValueError("the encoder takes images only")
+
+    @torch.inference_mode()
+    def step(self, steps: list) -> list:
+        outs = []
+        for r in steps:
+            pages = list(r.emit)
+            elems = []
+            for _, n, (_, data) in r.elements:
+                kind, h, w = HEADER.unpack_from(data)
+                body = bytearray(memoryview(data)[HEADER.size :])
+                if kind == 0:
+                    out = self._hear(body)
+                else:
+                    rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
+                    grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
+                    out = self._see(rgb, grid)
+                if out.shape[0] != n:
+                    raise ValueError(f"an element of {len(body)} bytes is {out.shape[0]} tokens, not {n}")
+                mine, pages = pages[:n], pages[n:]
+                idx = torch.tensor(mine, device=self.feeds.device)
+                self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.feeds.device, self.dtype)
+                elems.append((("pages", self.emit_class, mine), n))
+            outs.append(elems)
+        return outs
+
+
+class OmniEncoder(VisionEncoder):
+    """Qwen's shared log-mel extraction and image processing, with each checkpoint's two towers."""
+
+    def __init__(self, path, thinker, audio_token, image_token, dtype, max_batch_size, feed_shape=None):
+        from transformers import WhisperFeatureExtractor
+
+        self.audio, self.audio_token = thinker["audio_config"], audio_token
+        vision = thinker["vision_config"]
+        if self.audio["output_dim"] != vision["out_hidden_size"]:
+            raise ValueError("the towers do not share the thinker's width")
+        super().__init__(path, vision, image_token, dtype, max_batch_size, feed_shape)
+        fe = WhisperFeatureExtractor.from_pretrained(self.path)
+        self.rate, self.hop, self.n_fft = fe.sampling_rate, fe.hop_length, fe.n_fft
+        self.seconds = fe.chunk_length  # the longest clip the processor takes
+        self.filters = torch.from_numpy(fe.mel_filters).float()  # [bins, mels]
+
+    def bind(self, b: Binding) -> None:
+        super().bind(b)
+        self.filters = self.filters.to(b.device)
+        self.window = torch.hann_window(self.n_fft, periodic=True, device=b.device)
+        audio, vision = self.towers()
+        self.ears = self._tower(audio, audio.config_class.from_dict(self.audio), "thinker.audio_tower.", b)
+        self.eyes = self._tower(vision, vision.config_class.from_dict(self.vision), "thinker.visual.", b)
 
     def mel(self, clip: torch.Tensor) -> torch.Tensor:
         """Whisper's log-mel frames [mels, frames] of a clip, as the model's processor extracts them.
@@ -382,42 +442,44 @@ class Encoder(Stepper):
         log = (self.filters.t() @ power).clamp(min=1e-10).log10()
         return (torch.maximum(log, log.max() - 8.0) + 4.0) / 4.0
 
-    def patches(self, rgb: torch.Tensor) -> torch.Tensor:
-        """An image's patches [patches, 3 * temporal * patch * patch] in merged-block order, normalized as the processor does."""
-        h, w, _ = rgb.shape
-        x = (rgb.to(self.device, torch.float32).permute(2, 0, 1) / 255 - self.mean) / self.std
-        p, m, t = self.patch, self.merge, self.temporal
-        gh, gw = h // p, w // p
-        # Block row and column, row and column within the block, channel, pixels; the frame repeated in time.
-        x = x.view(3, gh // m, m, p, gw // m, m, p).permute(1, 4, 2, 5, 0, 3, 6)
-        x = x.unsqueeze(5).expand(-1, -1, -1, -1, -1, t, -1, -1)
-        return x.reshape(gh * gw, 3 * t * p * p)
+    def _hear(self, body: bytearray, **kwargs) -> torch.Tensor:
+        mel = self.mel(torch.frombuffer(body, dtype=torch.float32)).to(self.dtype)
+        lens = torch.tensor([mel.shape[1]], device=self.device)
+        return self.ears(input_features=mel, feature_lens=lens, **kwargs).last_hidden_state
 
-    @torch.inference_mode()
-    def step(self, steps: list) -> list:
-        outs = []
-        for r in steps:
-            pages = list(r.emit)
-            elems = []
-            for _, n, (_, data) in r.elements:
-                kind, h, w = HEADER.unpack_from(data)
-                body = bytearray(memoryview(data)[HEADER.size :])
-                if kind == 0:
-                    mel = self.mel(torch.frombuffer(body, dtype=torch.float32)).to(self.dtype)
-                    lens = torch.tensor([mel.shape[1]], device=self.device)
-                    out = self.ears(input_features=mel, feature_lens=lens).last_hidden_state
-                else:
-                    rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
-                    grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
-                    out = self.eyes(self.patches(rgb).to(self.dtype), grid_thw=grid).pooler_output
-                if out.shape[0] != n:
-                    raise ValueError(f"an element of {len(body)} bytes is {out.shape[0]} tokens, not {n}")
-                mine, pages = pages[:n], pages[n:]
-                idx = torch.tensor(mine, device=self.device)
-                self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.dtype)
-                elems.append((("pages", self.emit_class, mine), n))
-            outs.append(elems)
-        return outs
+
+class Encoder(OmniEncoder):
+    """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
+
+    A window over the session's media, a whole clip or image a step; each is one
+    element whose length is its token count, and the step fills that many
+    of its pages.  Log-mel frames and patches are made here, on the
+    device, as the model's processor makes them.
+    """
+
+    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
+        path = loader.resolve(model)
+        thinker, _, _ = configs(path)
+        super().__init__(
+            path, thinker, thinker["audio_token_index"], thinker["image_token_index"], dtype, max_batch_size
+        )
+
+    @staticmethod
+    def towers():
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
+            Qwen2_5OmniAudioEncoder,
+            Qwen2_5OmniVisionEncoder,
+        )
+
+        return Qwen2_5OmniAudioEncoder, Qwen2_5OmniVisionEncoder
+
+    def clip(self, samples: np.ndarray) -> Element:
+        """A clip at the encoder's rate, cut to the processor's window: a frame per hop, then the conv stride
+        and the pooling halve the frames."""
+        samples = samples[: self.seconds * self.rate]
+        frames = -(-len(samples) // self.hop)
+        tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
+        return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
 
 
 class TalkerLM(Llama):

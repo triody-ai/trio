@@ -51,6 +51,7 @@ nav:
       - Sage-Interaction, full duplex with a backend: cookbook/sage-interaction.md
       - Nemotron 3 Nano Omni: cookbook/nemotron.md
       - Qwen3-Omni: cookbook/qwen3-omni.md
+      - Qwen3-Omni thinker: cookbook/qwen3-thinker.md
       - Qwen2.5-Omni: cookbook/qwen-omni.md
       - Text models: cookbook/llm.md
       - Orpheus, speech: cookbook/orpheus.md

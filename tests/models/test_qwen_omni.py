@@ -452,3 +452,14 @@ def test_graphs_match_transformers_on_cuda(tmp_path):
     assert text == hf_text
     assert wav.numel() == hf_wav.numel()
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
+
+
+@pytest.mark.parametrize("patch,bias", [(14, False), (16, True)])
+def test_linear_patch_projection_matches_single_site_conv(patch, bias):
+    from trio_engine.models.qwen_omni import PatchProjection
+
+    torch.manual_seed(0)
+    size = (2, patch, patch)
+    proj = torch.nn.Conv3d(3, 32, size, stride=size, bias=bias)
+    rgb = torch.randn(9, 3, *size)
+    torch.testing.assert_close(PatchProjection(proj)(rgb.flatten(1)), proj(rgb).flatten(1))

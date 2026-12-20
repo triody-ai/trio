@@ -26,7 +26,7 @@ PAD, BOS, EOS, NOTHINK, THINK_BOS, THINK_EOS = 1032, 1033, 1034, 1035, 1036, 103
 SPEAKERS = {"ethan": 1040, "chelsie": 1041}
 
 
-def make(path, head_dim=8):
+def make(path, head_dim=8, n_window=4):
     from transformers import Qwen3OmniMoeConfig, Qwen3OmniMoeForConditionalGeneration
 
     torch.manual_seed(0)
@@ -62,8 +62,8 @@ def make(path, head_dim=8):
         encoder_ffn_dim=16,
         d_model=16,
         output_dim=32,
-        n_window=4,
-        n_window_infer=8,
+        n_window=n_window,
+        n_window_infer=n_window * 2,
         conv_chunksize=16,
         downsample_hidden_size=8,
     )
@@ -189,3 +189,29 @@ def chat(*turns):
     for role, words in turns:
         ids += [IM_START, roles[role], NEWLINE, *words, IM_END, NEWLINE]
     return ids + [IM_START, ASSISTANT, NEWLINE]
+
+
+def multimodal(path, head_dim=8):
+    """A processor with the checkpoint's patch and mel widths and the published audio window."""
+    import json
+
+    ref = make(path, head_dim=head_dim, n_window=50)
+    (path / "preprocessor_config.json").write_text(
+        json.dumps(
+            dict(
+                feature_size=8,
+                sampling_rate=16000,
+                hop_length=160,
+                n_fft=400,
+                chunk_length=2,
+                patch_size=16,
+                merge_size=2,
+                temporal_patch_size=2,
+                image_mean=[0.5] * 3,
+                image_std=[0.5] * 3,
+                min_pixels=1024,
+                max_pixels=512**2,
+            )
+        )
+    )
+    return ref

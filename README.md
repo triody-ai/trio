@@ -110,6 +110,7 @@ machine was measured to keep.
 | `sage-interaction` | Full duplex that hands a task to a backend        | `internlm/Sage-Interaction`                         | `/v1/realtime`, `/v1/realtime/calls`       |
 | `nemotron`         | Text, images and audio in, text out               | `nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8` | `/v1/chat/completions`, `/v1/completions`  |
 | `qwen3-omni`       | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct`                  | `/v1/chat/completions`                     |
+| `qwen3-thinker`    | Text, images and audio in, text out               | `Qwen/Qwen3-Omni-30B-A3B-Instruct`                  | `/v1/chat/completions`, `/v1/completions`  |
 | `qwen-omni`        | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`                              | `/v1/chat/completions`                     |
 | `llm`              | Text: chat and completions                        | `Qwen/Qwen2.5-0.5B-Instruct`                        | `/v1/chat/completions`, `/v1/completions`  |
 | `orpheus`          | Speech from text                                  | `unsloth/orpheus-3b-0.1-ft`                         | `/v1/audio/speech`, `/v1/chat/completions` |

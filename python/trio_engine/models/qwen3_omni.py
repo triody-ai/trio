@@ -1,4 +1,7 @@
-"""Qwen3-Omni: thinker -> talker (with its code predictor) -> code2wav, as steppers in one pipeline.
+"""Qwen3-Omni: a thinker with audio and image inputs, or a spoken answer.
+
+The text-only output pipeline runs Encoder and ThinkerOnly. The spoken
+pipeline runs Thinker -> Talker (with its code predictor) -> Code2Wav.
 
 The thinker is a sparse Llama-family decoder.  Besides its text it emits,
 on `thinker.hidden`, what the talker reads: the user turns' tokens and then each
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -24,6 +28,7 @@ from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
+from . import qwen_omni as omni
 from .llama import Llama
 from .snac import adopt
 
@@ -53,6 +58,148 @@ def projection_targets(w: dict, p: str, name: str) -> dict:
         f"{name}.linear_fc2.weight": w[f"{p}.w2"],
         f"{name}.linear_fc2.bias": w[f"{p}.b2"],
     }
+
+
+class Encoder(omni.OmniEncoder):
+    """The two input towers. Each page holds a decoder embedding and its DeepStack residuals."""
+
+    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
+        path = loader.resolve(model)
+        thinker = config(path)["thinker_config"]
+        vision = thinker["vision_config"]
+        shape = (1 + len(vision["deepstack_visual_indexes"]), vision["out_hidden_size"])
+        super().__init__(
+            path, thinker, thinker["audio_token_id"], thinker["image_token_id"], dtype, max_batch_size, shape
+        )
+
+    @staticmethod
+    def towers():
+        from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
+            Qwen3OmniMoeAudioEncoder,
+            Qwen3OmniMoeVisionEncoder,
+        )
+
+        return Qwen3OmniMoeAudioEncoder, Qwen3OmniMoeVisionEncoder
+
+    def audio_tokens(self, samples: int) -> int:
+        """Three stride-two convolutions per 100-frame chunk, including the last partial chunk."""
+        full, tail = divmod(-(-samples // self.hop), 2 * self.audio["n_window"])
+        return 13 * full + (tail + 7) // 8
+
+    def clip(self, samples: np.ndarray) -> omni.Element:
+        samples = samples[: self.seconds * self.rate]
+        payload = omni.HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes()
+        return omni.Element(self.audio_token, payload, self.audio_tokens(len(samples)))
+
+    def _hear(self, body):
+        # SDPA reads window boundaries as a list in every block. Keep them on the host for both towers.
+        n = self.audio_tokens(len(body) // 4)
+        window = 13 * (self.ears.n_window_infer // (2 * self.ears.n_window))
+        cu = torch.tensor([*range(0, n, window), n], dtype=torch.int32, device="cpu")
+        audio = super()._hear(body, cu_seqlens=cu)
+        # Audio has no residual to inject into the first layers.
+        return F.pad(audio[:, None], (0, 0, 0, self.feed_shape[0] - 1))
+
+    def _see(self, rgb, grid):
+        patches = self.patches(rgb).to(self.dtype)
+        cu = torch.tensor([0, len(patches)], dtype=torch.int32, device="cpu")
+        out = self.eyes(patches, grid_thw=grid, cu_seqlens=cu)
+        return torch.stack([out.pooler_output, *out.deepstack_features], dim=1)
+
+
+class ThinkerOnly(Llama):
+    """The input side of Qwen3-Omni. Nothing is projected to a talker or emitted beside text."""
+
+    rope_axes = 3
+
+    def __init__(self, model: str, **kw):
+        thinker = config(loader.resolve(model))["thinker_config"]
+        super().__init__(model, name="thinker", config=thinker["text_config"], prefix="thinker.", **kw)
+        self.vision_start = thinker["vision_start_token_id"]
+        self.layers = 1 + len(thinker["vision_config"]["deepstack_visual_indexes"])
+
+    def bind(self, b: Binding) -> None:
+        sections = self.cfg.rope_scaling["mrope_section"]
+        axis = torch.zeros(self.cfg.head_dim // 2, dtype=torch.long)
+        axis[1 : 3 * sections[1] : 3] = 1
+        axis[2 : 3 * sections[2] : 3] = 2
+        self.axis, self.worker = axis.to(b.device), torch.arange(len(axis), device=b.device)
+        super().bind(b)
+        self.seen = b.arena.pages(b.arena.named["encoder.emit"], (self.layers, self.cfg.hidden), self.dtype)
+
+        if self.graphs is not None:
+            # A screen prompt changes on every decision. Capture short prefill batches as well as decode.
+            limit = min(self.manifest.max_num_batched_tokens, 1024)
+            self.coords = torch.zeros((3, limit), dtype=torch.long, device=b.device)
+            self.media = torch.zeros((limit, self.layers, self.cfg.hidden), dtype=self.dtype, device=b.device)
+            self.prefill = PrefillGraphs(
+                self._captured,
+                b.device,
+                min(self.manifest.max_batch_size, 8),
+                limit,
+                self.graphs.max_pages,
+                self.tpp,
+                self.ppc,
+                self.graphs.scratch,
+            )
+            self.prefill.capture()
+
+    def rotary(self, positions):
+        if positions.dim() == 1:
+            return super().rotary(positions)
+        at = positions[self.axis].t()
+        return self.cos[at, self.worker], self.sin[at, self.worker]
+
+    def _captured(self, batch, _):
+        n = batch.input_ids.shape[0]
+        batch.rope = self.coords[:, :n]
+        return self._prompt(batch, self.media[:n])
+
+    def _prompt(self, batch, media):
+        # Each text row has zeros in the residual planes. This keeps the operation static under a graph.
+        ids = batch.input_ids
+        embeds = torch.where(ids[:, None] < 0, media[:, 0], self.w["embed"][ids.clamp(min=0)])
+
+        def after(layer, x):
+            if layer + 1 < self.layers:
+                x.add_(media[:, layer + 1])
+
+        x = self.residual(batch, embeds, after)
+        h = self.rms_norm(x[batch.logits_idx], self.w["norm"], self.cfg.eps)
+        return F.linear(h, self.w["lm_head"]).float()
+
+    def logits(self, steps):
+        rope = omni.image_positions(steps, self.vision_start)
+        if self.graphs is not None and self.graphs.fits(steps) and not any(r.embeds for r in steps):
+            return self.graphs.run(steps, rope), Sampling.build(steps, self.device)
+
+        capture = self.prefill is not None and self.prefill.fits(steps)
+        pages = [p for r in steps for p in r.embeds]
+        n = sum(len(r.tokens) for r in steps)
+        if capture:
+            media = self.media[:n].zero_()
+        else:
+            batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
+            if rope is not None:
+                batch.rope = torch.from_numpy(rope).to(self.device)
+            if not pages:
+                return self.forward(batch), batch.sampling
+            media = self.seen.new_zeros((n, self.layers, self.cfg.hidden))
+
+        if pages:
+            # The placeholder indices are already on the host. A CUDA nonzero here would synchronize the stream.
+            given = torch.tensor(
+                [i for i, t in enumerate(t for r in steps for t in r.tokens) if t < 0], device=self.device
+            )
+            idx = torch.tensor(pages, device=self.device)
+            ppc = self.seen.shape[1]
+            media[given] = self.seen[idx // ppc, idx % ppc]
+        if capture:
+            if rope is None:
+                rope = np.concatenate([np.arange(r.start, r.start + len(r.tokens)) for r in steps])
+            self.coords[:, :n].copy_(torch.from_numpy(rope), non_blocking=True)
+            return self.prefill.run(steps), Sampling.build(steps, self.device)
+        return self._prompt(batch, media), batch.sampling
 
 
 class Thinker(Llama):
