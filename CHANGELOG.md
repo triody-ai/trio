@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Qwen models share image preprocessing, page layout and grid positions.
+
 ## 0.10.0: cesium is now trio
 
 Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):
