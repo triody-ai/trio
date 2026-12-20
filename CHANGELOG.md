@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Serve XiaomiMiMo/MiMo-V2.6-Flash-RL with image and audio inputs through
+chat completions and retained duplex sessions. Install the `mimo` extra
+for the in-process vLLM executor. See the [cookbook](docs/cookbook/mimo-flash.md).
+
 ## 0.10.0: cesium is now trio
 
 Sage-Interaction is served (`trio serve internlm/Sage-Interaction`):

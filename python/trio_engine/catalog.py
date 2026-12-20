@@ -137,6 +137,18 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "mimo-flash",
+        "Live text, images and speech in, text out",
+        "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+        ("/v1/chat/completions", "/v1/duplex"),
+        lambda: pipelines.llm("lm", "encoder"),
+        curl=CHAT,
+        names=("mimo-v2.6-flash-rl",),
+        extra=("vllm", "mimo"),
+        server="mimo",
+        sessions=2,
+    ),
+    Row(
         "nemotron",
         "Text, images and audio in, text out",
         "nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8",

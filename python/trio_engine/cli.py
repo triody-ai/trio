@@ -81,6 +81,18 @@ def serve(a: argparse.Namespace) -> None:
     faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)
     row = _row(a)
     row.check()
+    if a.memory is None:
+        a.memory = _memory("0.9" if row.server == "mimo" else "0.9,0.6")
+    if a.max_num_batched_tokens is None:
+        a.max_num_batched_tokens = 4096 if row.server == "mimo" else 8192
+    if row.server == "mimo":
+        from .mimo import serving
+
+        with serving(a) as (app, engine):
+            front.serve(app, engine, a.host, a.port, a.shutdown_timeout, a.ssl_keyfile, a.ssl_certfile)
+        return
+    if a.tensor_parallel_size is not None or a.enforce_eager:
+        raise ValueError("these execution options require the mimo-flash pipeline")
     a.device = _device(a.device, row.devices)
     print(f"trio: {a.model} as {row.pipeline} on {_hardware(a.device)}", file=sys.stderr)
     t0 = time.perf_counter()
@@ -350,6 +362,8 @@ def main(argv: list[str] | None = None) -> None:
         "is served, is read from the checkpoint; `trio models` lists what there is.",
     )
     s.add_argument("model")
+    s.add_argument("--tensor-parallel-size", type=int, help="MiMo execution ranks (default one)")
+    s.add_argument("--enforce-eager", action="store_true", help="MiMo startup without graph compilation")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument(
@@ -361,7 +375,6 @@ def main(argv: list[str] | None = None) -> None:
         "--gpu-memory-utilization",
         "--memory",
         dest="memory",
-        default="0.9,0.6",
         type=_memory,
         help="each device's arena: a fraction of it or bytes like 8G; the last for the rest",
     )
@@ -370,8 +383,7 @@ def main(argv: list[str] | None = None) -> None:
         "--max-tokens",
         dest="max_num_batched_tokens",
         type=int,
-        default=8192,
-        help="tokens one batch may hold",
+        help="tokens one batch may hold (MiMo 4096, others 8192)",
     )
     s.add_argument(
         "--pipeline",
