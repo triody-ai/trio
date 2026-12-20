@@ -5,22 +5,25 @@ recurrent state; the fourth is full attention over paged KV with an
 output gate and partial RoPE.  The recurrent states and the convolution
 tails of every linear layer live in one state page per session.
 
-Text only: the vision encoder and the MTP head are not loaded.
+The vision encoder is optional. The MTP head is not loaded.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import accumulate
 
 import torch
 import torch.nn.functional as F
 
 from ..arena import weight_bytes
 from ..batch import ArBatch, Sampling
+from ..graph import DecodeGraphs
 from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
+from .qwen_omni import VisionEncoder, image_positions
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,24 @@ def rms_norm_gated(x: torch.Tensor, weight: torch.Tensor, gate: torch.Tensor, ep
     xf = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
     xf = weight.float() * xf
     return (xf * F.silu(gate.float())).to(x.dtype)
+
+
+class Vision(VisionEncoder):
+    """Qwen3.5 and 3.8 share a vision tower. Its merged patches go straight into the language model."""
+
+    def __init__(self, path, dtype: torch.dtype | None = None):
+        config = loader.config(path)
+        if config.get("model_type") != "qwen3_5" or not config.get("vision_config"):
+            raise ValueError("qwen-vl requires a Qwen3.5 or Qwen3.8 checkpoint with a vision tower")
+        super().__init__(path, config["vision_config"], config["image_token_id"], dtype, 8)
+
+    def bind(self, b: Binding) -> None:
+        from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5VisionConfig
+        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
+
+        super().bind(b)
+        config = Qwen3_5VisionConfig.from_dict(self.vision)
+        self.eyes = self._tower(Qwen3_5VisionModel, config, "model.visual.", b)
 
 
 class Qwen35(Stepper):
@@ -247,6 +268,17 @@ class Qwen35(Stepper):
         self.cos = t.cos().to(b.device)
         self.sin = t.sin().to(b.device)
         self.scale = c.head_dim**-0.5
+        if "encoder.emit" in b.arena.named:
+            self.feeds = b.arena.pages(b.arena.named["encoder.emit"], (c.hidden,), self.dtype)
+            config = loader.config(self.path)
+            self.vision_start = config["vision_start_token_id"]
+            sections = config["text_config"]["rope_parameters"]["mrope_section"]
+            # Interleaved M-RoPE: each spatial axis owns every third frequency up to its section length.
+            axis = torch.zeros(c.rotary_dim // 2, dtype=torch.long)
+            for dim in (1, 2):
+                axis[dim : 3 * sections[dim] : 3] = dim
+            self.axis = axis.to(b.device)
+            self.freq = torch.arange(len(axis), device=b.device)
 
         self.rope = select("rope", b.device)
         self.write_kv = select("write_kv", b.device)
@@ -255,11 +287,32 @@ class Qwen35(Stepper):
         self.causal_conv = select("causal_conv", b.device)
         self.gdn_chunk = select("gdn_chunk", b.device)
         self.gdn_recurrent = select("gdn_recurrent", b.device)
+        self.graphs = None
+        if b.device.type == "cuda" and hasattr(self, "feeds") and self.attention.__module__.endswith(".paged"):
+            # The interactive case is one decoder row. The graph sees one fixed state address;
+            # only two device copies move a session into and out of it, independent of layer count.
+            self.scratch_state = b.arena.core.alloc(b.state_class, 1)[0]
+            self._raw(self.scratch_state).zero_()
+            scratch = b.arena.core.alloc(b.kv_class, 1)[0]
+            self.graphs = DecodeGraphs(
+                self.forward,
+                b.device,
+                1,
+                min(512, -(-c.max_position // self.tpp)),
+                self.tpp,
+                self.ppc,
+                scratch,
+                rope_axes=1,
+            )
+            self.graphs.capture()
+
+    def _raw(self, page: int) -> torch.Tensor:
+        return self.states[page // self.state_ppc, page % self.state_ppc]
 
     def _state(self, page: int, j: int) -> tuple[torch.Tensor, torch.Tensor]:
         """(recurrent [Hv, Dk, Dv] fp32, conv [C, K-1] fp32) of linear layer index j on a page."""
         c = self.cfg
-        raw = self.states[page // self.state_ppc, page % self.state_ppc]
+        raw = self._raw(page)
         off = j * (self.recurrent_bytes + self.conv_bytes)
         rec = raw[off : off + self.recurrent_bytes].view(torch.float32).view(c.v_heads, c.k_dim, c.v_dim)
         conv = (
@@ -269,7 +322,7 @@ class Qwen35(Stepper):
         )
         return rec, conv
 
-    def _linear(self, i: int, j: int, h: torch.Tensor, steps: list, batch: ArBatch) -> torch.Tensor:
+    def _linear(self, i: int, j: int, h: torch.Tensor, steps: list, cu: list[int]) -> torch.Tensor:
         """Gated DeltaNet layer i (the j-th linear layer) over the packed rows."""
         c, w = self.cfg, self.w
         T = h.shape[0]
@@ -281,7 +334,6 @@ class Qwen35(Stepper):
         kd = c.k_heads * c.k_dim
         rep = c.v_heads // c.k_heads
         out = torch.empty(T, c.v_heads, c.v_dim, dtype=h.dtype, device=h.device)
-        cu = batch.cu_seqlens_q.tolist()
         decode = [r for r in range(len(steps)) if cu[r + 1] - cu[r] == 1 and steps[r].start > 0]
         for r in range(len(steps)):
             if r in decode:
@@ -300,9 +352,10 @@ class Qwen35(Stepper):
             o, new_rec = self.gdn_chunk(q, k, v.view(-1, c.v_heads, c.v_dim), g_all[s:e], beta_all[s:e], rec)
             rec.copy_(new_rec)
             out[s:e] = o.to(out.dtype)
-        if decode:
-            idx = torch.tensor([cu[r] for r in decode], device=h.device)
-            recs, convs = zip(*(self._state(steps[r].state[0], j) for r in decode))
+        if not steps or decode:
+            idx = slice(None) if not steps else torch.tensor([cu[r] for r in decode], device=h.device)
+            state_pages = [steps[r].state[0] for r in decode] if steps else [self.scratch_state]
+            recs, convs = zip(*(self._state(page, j) for page in state_pages))
             conv_state = torch.stack(convs)  # [B, C, K-1]
             x = qkv_all[idx]  # [B, C]
             full = torch.cat([conv_state.to(x.dtype), x[:, :, None]], dim=2)  # [B, C, K]
@@ -348,19 +401,32 @@ class Qwen35(Stepper):
         o = o.reshape(T, -1) * torch.sigmoid(gate.reshape(T, -1))
         return F.linear(o, w[f"{i}.o"])
 
-    def forward(self, batch: ArBatch, steps: list) -> torch.Tensor:
+    def forward(self, batch: ArBatch, steps: list | tuple = ()) -> torch.Tensor:
         c, w = self.cfg, self.w
-        x = w["embed"][batch.input_ids]
+        x = w["embed"][batch.input_ids.clamp(min=0)]
+        pages = [p for r in steps for p in r.embeds]
+        if pages:
+            idx = torch.tensor(pages, device=self.device)
+            ppc = self.feeds.shape[1]
+            x[batch.input_ids < 0] = self.feeds[idx // ppc, idx % ppc]
         if self.trace is not None:
             self.trace.append(x.clone())
-        cos, sin = self.cos[batch.positions], self.sin[batch.positions]
+        rope = image_positions(steps, self.vision_start) if any(r.cond for r in steps) else None
+        if rope is None:
+            pos = batch.positions if batch.rope is None else batch.rope[0]
+            cos, sin = self.cos[pos], self.sin[pos]
+        else:
+            pos = torch.from_numpy(rope).to(self.device)[self.axis].t()
+            cos, sin = self.cos[pos, self.freq], self.sin[pos, self.freq]
+        # The host already has the packed lengths. Reading them back at every linear layer serializes CUDA.
+        cu = list(accumulate((len(r.tokens) for r in steps), initial=0))
         j = 0
         for i in range(c.layers):
             h = rms_norm_centered(x, w[f"{i}.ln1"], c.eps)
             if c.layer_types[i] == "full_attention":
                 x = x + self._full(i, h, batch, cos, sin)
             else:
-                x = x + self._linear(i, j, h, steps, batch)
+                x = x + self._linear(i, j, h, steps, cu)
                 j += 1
             h = rms_norm_centered(x, w[f"{i}.ln2"], c.eps)
             gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
@@ -372,9 +438,18 @@ class Qwen35(Stepper):
 
     @torch.inference_mode()
     def step(self, steps: list) -> list:
-        batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
-        logits = self.forward(batch, steps)
-        s: Sampling = batch.sampling
+        if self.graphs is not None and self.graphs.fits(steps) and steps[0].generated and self.trace is None:
+            state = self._raw(steps[0].state[0])
+            scratch = self._raw(self.scratch_state)
+            scratch.copy_(state)
+            rope = image_positions(steps, self.vision_start)
+            logits = self.graphs.run(steps, None if rope is None else rope[:1])
+            state.copy_(scratch)
+            s = Sampling.build(steps, self.device)
+        else:
+            batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
+            logits = self.forward(batch, steps)
+            s = batch.sampling
         outs: list = [None] * len(steps)
         if s.rows:
             penalize(logits, s)
