@@ -149,10 +149,17 @@ COMPONENTS = (
         ("tests/bench/",),
     ),
     Component(
+        "mimo",
+        "the retained multimodal server and its optional packed executor",
+        modules("mimo"),
+        ("models", "serving"),
+        ("tests/serving/test_mimo.py", "tests/models/test_mimo_executor.py", "tests/models/test_mimo_native.py"),
+    ),
+    Component(
         "cli",
         "the command line",
         modules("cli"),
-        ("structures", "models", "engine", "catalog", "serving", "bench"),
+        ("structures", "models", "engine", "catalog", "serving", "bench", "mimo"),
         ("tests/serving/test_catalog.py",),
     ),
     Component(

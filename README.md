@@ -108,6 +108,7 @@ machine was measured to keep.
 | `minicpm-o`        | Full duplex with a camera, a second at a time     | `openbmb/MiniCPM-o-4_5`                             | `/v1/realtime`, `/v1/realtime/calls`       |
 | `realtime-venus`   | Full duplex that hands off what takes long        | `inclusionAI/Realtime-Venus/Realtime-Venus-Omni`    | `/v1/realtime`, `/v1/realtime/calls`       |
 | `sage-interaction` | Full duplex that hands a task to a backend        | `internlm/Sage-Interaction`                         | `/v1/realtime`, `/v1/realtime/calls`       |
+| `mimo-flash`       | Live text, images and speech in, text out         | `XiaomiMiMo/MiMo-V2.6-Flash-RL`                     | `/v1/chat/completions`, `/v1/duplex`       |
 | `nemotron`         | Text, images and audio in, text out               | `nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8` | `/v1/chat/completions`, `/v1/completions`  |
 | `qwen3-omni`       | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct`                  | `/v1/chat/completions`                     |
 | `qwen-omni`        | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`                              | `/v1/chat/completions`                     |
