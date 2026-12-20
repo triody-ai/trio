@@ -159,12 +159,14 @@ def test_thinker_only_serves_audio_and_images_without_speech_weights(tmp_path):
     audio = base64.b64encode(buf.getvalue()).decode()
     image = base64.b64encode(png.encode(np.zeros((96, 128, 3), dtype=np.uint8))).decode()
     parts = [
+        # The second request resumes past a full chunk before reading any embeddings.
+        {"type": "text", "text": " ".join(["t5"] * 90)},
         {"type": "input_audio", "input_audio": {"data": audio}},
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
         {"type": "text", "text": "t17 t42"},
     ]
     body = {"messages": [{"role": "user", "content": parts}], "max_tokens": 5, "temperature": 0}
-    server = Server(str(tmp_path), device="cpu", memory=64 * MB, pipeline="qwen3-thinker")
+    server = Server(str(tmp_path), device="cpu", memory=64 * MB, pipeline="qwen3-thinker", max_num_batched_tokens=16)
     server.start()
     try:
         with TestClient(create_app(server)) as client:

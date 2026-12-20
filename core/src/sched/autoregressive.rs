@@ -402,13 +402,19 @@ impl Autoregressive {
         let (class, tpp) = spec.kv();
         let mut cached = 0;
         for (i, h) in self.hashes.iter().enumerate() {
+            // Leave work for this step if the first placeholder is page-aligned.
+            // Its embedding may not have arrived when the plain prefix made us runnable.
+            let end = (i + 1) * tpp as usize;
+            if self.tokens.get(end).is_some_and(|&t| t < 0) {
+                break;
+            }
             let Some((_, ps)) = arena.lookup(*h) else {
                 break;
             };
             let p = ps[0];
             arena.share(class, p);
             self.pages.push(p);
-            cached = (i + 1) * tpp as usize;
+            cached = end;
         }
         self.num_computed_tokens = cached.min(self.tokens.len().saturating_sub(1));
     }
@@ -449,6 +455,8 @@ impl Autoregressive {
         room: u32,
     ) -> Option<(StepKind, Resource)> {
         let outputs = &pipeline.nodes[n].outputs;
+        // Bound the chunk and count its placeholders from the resumed position.
+        self.resume(spec, arena);
         let (embeds, chunk_end) = match pipeline.nodes[n].inputs.first() {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
@@ -464,7 +472,6 @@ impl Autoregressive {
             ),
             _ => (false, false),
         };
-        self.resume(spec, arena);
         let (from, forgot) = self.forgot();
         let Autoregressive {
             tokens,
