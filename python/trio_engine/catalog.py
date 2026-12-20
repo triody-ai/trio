@@ -162,6 +162,19 @@ ROWS = (
         assemble=assembly.qwen3_omni,
     ),
     Row(
+        "qwen3-thinker",
+        "Text, images and audio in, text out",
+        "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+        ("/v1/chat/completions", "/v1/completions"),
+        lambda: pipelines.llm("thinker", "encoder"),
+        curl=CHAT,
+        # The first matching row, qwen3-omni, remains the default. Opt in with --pipeline.
+        model_types=("qwen3_omni_moe",),
+        extra=("transformers", "omni"),
+        workload="chat",
+        assemble=assembly.qwen3_thinker,
+    ),
+    Row(
         "qwen-omni",
         "Text, speech and pictures in; text and speech out",
         "Qwen/Qwen2.5-Omni-3B",

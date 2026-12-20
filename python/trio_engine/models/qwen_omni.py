@@ -404,54 +404,29 @@ class VisionEncoder(Stepper):
         return outs
 
 
-class Encoder(VisionEncoder):
-    """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
+class OmniEncoder(VisionEncoder):
+    """Qwen's shared log-mel extraction and image processing, with each checkpoint's two towers."""
 
-    A window over the session's media, a whole clip or image a step; each is one
-    element whose length is its token count, and the step fills that many
-    of its pages.  Log-mel frames and patches are made here, on the
-    device, as the model's processor makes them.
-    """
-
-    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
+    def __init__(self, path, thinker, audio_token, image_token, dtype, max_batch_size, feed_shape=None):
         from transformers import WhisperFeatureExtractor
 
-        self.path = loader.resolve(model)
-        thinker, _, _ = configs(self.path)
-        self.audio, self.vision = thinker["audio_config"], thinker["vision_config"]
-        if self.audio["output_dim"] != self.vision["out_hidden_size"]:
+        self.audio, self.audio_token = thinker["audio_config"], audio_token
+        vision = thinker["vision_config"]
+        if self.audio["output_dim"] != vision["out_hidden_size"]:
             raise ValueError("the towers do not share the thinker's width")
-        self.audio_token, self.image_token = thinker["audio_token_index"], thinker["image_token_index"]
-        super().__init__(self.path, self.vision, self.image_token, dtype, max_batch_size)
+        super().__init__(path, vision, image_token, dtype, max_batch_size, feed_shape)
         fe = WhisperFeatureExtractor.from_pretrained(self.path)
         self.rate, self.hop, self.n_fft = fe.sampling_rate, fe.hop_length, fe.n_fft
         self.seconds = fe.chunk_length  # the longest clip the processor takes
         self.filters = torch.from_numpy(fe.mel_filters).float()  # [bins, mels]
 
-    def clip(self, samples: np.ndarray) -> Element:
-        """A clip at the encoder's rate, cut to the processor's window: a frame per hop, then the conv stride
-        and the pooling halve the frames."""
-        samples = samples[: self.seconds * self.rate]
-        frames = -(-len(samples) // self.hop)
-        tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
-        return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
-
     def bind(self, b: Binding) -> None:
-        from transformers import Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig
-        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
-            Qwen2_5OmniAudioEncoder,
-            Qwen2_5OmniVisionEncoder,
-        )
-
         super().bind(b)
         self.filters = self.filters.to(b.device)
         self.window = torch.hann_window(self.n_fft, periodic=True, device=b.device)
-        self.ears = self._tower(
-            Qwen2_5OmniAudioEncoder, Qwen2_5OmniAudioEncoderConfig.from_dict(self.audio), "thinker.audio_tower.", b
-        )
-        self.eyes = self._tower(
-            Qwen2_5OmniVisionEncoder, Qwen2_5OmniVisionEncoderConfig.from_dict(self.vision), "thinker.visual.", b
-        )
+        audio, vision = self.towers()
+        self.ears = self._tower(audio, audio.config_class.from_dict(self.audio), "thinker.audio_tower.", b)
+        self.eyes = self._tower(vision, vision.config_class.from_dict(self.vision), "thinker.visual.", b)
 
     def mel(self, clip: torch.Tensor) -> torch.Tensor:
         """Whisper's log-mel frames [mels, frames] of a clip, as the model's processor extracts them.
@@ -467,10 +442,44 @@ class Encoder(VisionEncoder):
         log = (self.filters.t() @ power).clamp(min=1e-10).log10()
         return (torch.maximum(log, log.max() - 8.0) + 4.0) / 4.0
 
-    def _hear(self, body: bytearray) -> torch.Tensor:
+    def _hear(self, body: bytearray, **kwargs) -> torch.Tensor:
         mel = self.mel(torch.frombuffer(body, dtype=torch.float32)).to(self.dtype)
         lens = torch.tensor([mel.shape[1]], device=self.device)
-        return self.ears(input_features=mel, feature_lens=lens).last_hidden_state
+        return self.ears(input_features=mel, feature_lens=lens, **kwargs).last_hidden_state
+
+
+class Encoder(OmniEncoder):
+    """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
+
+    A window over the session's media, a whole clip or image a step; each is one
+    element whose length is its token count, and the step fills that many
+    of its pages.  Log-mel frames and patches are made here, on the
+    device, as the model's processor makes them.
+    """
+
+    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
+        path = loader.resolve(model)
+        thinker, _, _ = configs(path)
+        super().__init__(
+            path, thinker, thinker["audio_token_index"], thinker["image_token_index"], dtype, max_batch_size
+        )
+
+    @staticmethod
+    def towers():
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
+            Qwen2_5OmniAudioEncoder,
+            Qwen2_5OmniVisionEncoder,
+        )
+
+        return Qwen2_5OmniAudioEncoder, Qwen2_5OmniVisionEncoder
+
+    def clip(self, samples: np.ndarray) -> Element:
+        """A clip at the encoder's rate, cut to the processor's window: a frame per hop, then the conv stride
+        and the pooling halve the frames."""
+        samples = samples[: self.seconds * self.rate]
+        frames = -(-len(samples) // self.hop)
+        tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
+        return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
 
 
 class TalkerLM(Llama):

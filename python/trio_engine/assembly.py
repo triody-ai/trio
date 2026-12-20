@@ -227,6 +227,26 @@ def qwen_omni(model: str, **told) -> Served:
     return served
 
 
+def qwen3_thinker(model: str, *, dtype, max_num_batched_tokens: int, **_) -> Served:
+    from .models.qwen3_omni import Encoder, ThinkerOnly
+
+    path = loader.resolve(model)
+    enc = Encoder(path, dtype=dtype)
+    lm = ThinkerOnly(path, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
+    tok = Tokenizer(path)
+    served = Served(
+        steppers=[enc, lm],
+        lm=lm,
+        tok=tok,
+        eos=sorted(tok.eos | set(lm.cfg.eos)),
+        text_pipeline=pipelines.llm("thinker"),
+        encoder=enc,
+        media_pipelines={False: pipelines.llm("thinker", "encoder")},
+    )
+    served.open = partial(_media, served)
+    return served
+
+
 def qwen3_omni(model: str, **told) -> Served:
     from .models import qwen3_omni as model_
 

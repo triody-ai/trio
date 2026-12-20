@@ -7,8 +7,8 @@ runs the three as one graph under one scheduler. Every sample of the
 answer has a deadline, the moment a listener will play it, and the
 deadline is inherited up the graph.
 
-Text in; text and speech out. Audio, pictures and video in are not served
-for this model yet.
+This pipeline takes text and returns text and speech. To use audio and pictures
+as inputs and receive only text, serve the [thinker](qwen3-thinker.md).
 
 ## What you need
 
@@ -135,7 +135,7 @@ trio bench qwen3-omni                               # or one of its own: stop yo
 
 ## Limits
 
-- No audio, picture or video input for this model. A request with an
+- No audio, picture or video input for the spoken pipeline. A request with an
   `input_audio`, `image_url` or video part is refused with a 400.
 - Stop strings cannot cut speech: a request with both `stop` and audio is
   refused.

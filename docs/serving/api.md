@@ -137,7 +137,7 @@ under it.
 |---|---|
 | `id` | The model as it was given to `trio serve`. A MiniMax-H3 server says `MiniMaxAI/MiniMax-H3`, whatever it was given. |
 | `pipelines` | What the server makes: `text` (chat and completions), `omni` (spoken answers), `speech` (`/v1/audio/speech`), `image`, `video`, `realtime`. |
-| `inputs` | What a chat message may carry: `text`, and `audio` and `image` for Qwen2.5-Omni. Empty on a server that takes no chat (images, calls). A MiniMax-H3 server says `text` and `image`: a video's prompt and its keyframes. |
+| `inputs` | What a chat message may carry: `text`, and `audio` and `image` for Qwen2.5-Omni and the [Qwen3-Omni thinker](../cookbook/qwen3-thinker.md). Empty on a server that takes no chat (images, calls). A MiniMax-H3 server says `text` and `image`: a video's prompt and its keyframes. |
 | `voices` | The voices a spoken answer or a call may ask for. Empty when the model has no list. |
 
 (The voices above are an example; ask your server for its own.)
@@ -159,6 +159,8 @@ under it.
 | `audio` | | `{"voice": ..., "format": "wav" or "pcm16"}`. The voice defaults to the server's first, the format to `wav`. Audio is 24 kHz, mono, 16-bit. |
 
 ### Parts (Qwen2.5-Omni)
+
+The [Qwen3-Omni thinker](../cookbook/qwen3-thinker.md) accepts the same parts.
 
 ```json
 {"type": "text", "text": "What does the speaker ask?"}
