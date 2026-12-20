@@ -16,6 +16,7 @@ right edge and the first chunk can be one frame.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 
 import numpy as np
@@ -63,7 +64,10 @@ def projection_targets(w: dict, p: str, name: str) -> dict:
 class Encoder(omni.OmniEncoder):
     """The two input towers. Each page holds a decoder embedding and its DeepStack residuals."""
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
+    def __init__(
+        self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8, *, reuse_screen: bool = False
+    ):
+        self.reuse_screen = reuse_screen
         path = loader.resolve(model)
         thinker = config(path)["thinker_config"]
         vision = thinker["vision_config"]
@@ -99,6 +103,37 @@ class Encoder(omni.OmniEncoder):
         audio = super()._hear(body, cu_seqlens=cu)
         # Audio has no residual to inject into the first layers.
         return F.pad(audio[:, None], (0, 0, 0, self.feed_shape[0] - 1))
+
+    def bind(self, b: Binding) -> None:
+        super().bind(b)
+        if not self.reuse_screen:
+            return
+        # One screen, including its DeepStack residuals. Cap the pinned run even
+        # when the processor allows very large images.
+        limit = min(1024, self.pixels[1] // (self.patch * self.merge) ** 2)
+        run = b.arena.reserve(limit * b.emit_page_bytes)
+        self.screen = run.tensor((limit, *self.feed_shape), self.dtype)
+        self.screen_key = None
+        self.screen_length = 0
+
+    def _screen(self, data, h, w):
+        if not self.reuse_screen:
+            return super()._screen(data, h, w)
+        # Include dimensions as well as pixels. Keep no copy of the raw image.
+        n = h * w // (self.patch * self.merge) ** 2
+        key = hashlib.sha256(data).digest() if n <= len(self.screen) else None
+        if key is not None and key == self.screen_key:
+            # The destination is a view of the whole arena, including this run.
+            return self.screen[:n].clone()
+        out = super()._screen(data, h, w)
+        if key is None:
+            n = 0
+        else:
+            self.screen[:n].copy_(out)
+        if n < self.screen_length:
+            self.screen[n : self.screen_length].zero_()
+        self.screen_length, self.screen_key = n, key
+        return out
 
     def _see(self, rgb, grid):
         patches = self.patches(rgb).to(self.dtype)

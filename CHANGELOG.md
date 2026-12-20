@@ -6,6 +6,8 @@ Qwen models share image preprocessing, page layout and grid positions.
 
 Use `--pipeline qwen3-thinker` with Qwen3-Omni Instruct to read images
 and audio clips and stream text without loading the speech generator.
+For a dedicated session, set `TRIO_QWEN3_SCREEN_CACHE=1` to reuse the
+vision encoder output on identical consecutive screenshots.
 
 ## 0.10.0: cesium is now trio
 

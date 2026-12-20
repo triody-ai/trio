@@ -373,6 +373,12 @@ class VisionEncoder(Stepper):
         x = x.unsqueeze(5).expand(-1, -1, -1, -1, -1, t, -1, -1)
         return x.reshape(gh * gw, 3 * t * p * p)
 
+    def _screen(self, data: bytes, h: int, w: int) -> torch.Tensor:
+        body = bytearray(memoryview(data)[HEADER.size :])
+        rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
+        grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
+        return self._see(rgb, grid)
+
     def _see(self, rgb: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
         return self.eyes(self.patches(rgb).to(self.dtype), grid_thw=grid).pooler_output
 
@@ -387,15 +393,12 @@ class VisionEncoder(Stepper):
             elems = []
             for _, n, (_, data) in r.elements:
                 kind, h, w = HEADER.unpack_from(data)
-                body = bytearray(memoryview(data)[HEADER.size :])
                 if kind == 0:
-                    out = self._hear(body)
+                    out = self._hear(bytearray(memoryview(data)[HEADER.size :]))
                 else:
-                    rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
-                    grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
-                    out = self._see(rgb, grid)
+                    out = self._screen(data, h, w)
                 if out.shape[0] != n:
-                    raise ValueError(f"an element of {len(body)} bytes is {out.shape[0]} tokens, not {n}")
+                    raise ValueError(f"an element of {len(data) - HEADER.size} bytes is {out.shape[0]} tokens, not {n}")
                 mine, pages = pages[:n], pages[n:]
                 idx = torch.tensor(mine, device=self.feeds.device)
                 self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.feeds.device, self.dtype)

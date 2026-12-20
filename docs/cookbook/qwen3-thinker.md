@@ -75,3 +75,26 @@ On CUDA the decoder replays prefill graphs for up to eight rows and
 server with a representative request before timing. Measure from
 request submission to the first nonempty delta and to the complete
 action separately.
+
+## Reuse a stationary screen
+
+On a worker dedicated to one session, set `TRIO_QWEN3_SCREEN_CACHE=1`
+before serving. This is off by default. The encoder skips the vision
+tower when the resized RGB pixels and dimensions match the preceding
+image exactly. Speech is processed on every request. Moving a cursor
+can cause a miss, in which case hashing and copying cost extra time.
+
+The cache keeps one digest and one set of visual features, including
+DeepStack residuals, until another image replaces them or the worker
+exits. It stores no raw pixels. It reserves up to 1024 visual pages
+from the engine arena. Larger images evict the entry and bypass reuse.
+Hits also need a temporary copy of the features. Keep this disabled on
+shared workers. Restart the worker at a session boundary.
+
+From a development checkout with the native extension built, run
+`PYTHONPATH=python:tests python bench/qwen3_screen.py`. This CPU check
+uses a tiny random model, a 2400-token system prompt, a 1024 × 672
+image, fresh 1.5-second audio clips and 512-token prefill chunks.
+It compares generated tokens with reuse off and on, and reports median
+request times and vision calls for 20 warm requests per case. Measure
+the deployed model separately to estimate the GPU speedup.

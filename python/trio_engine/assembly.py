@@ -13,6 +13,7 @@ of is here too: `h3_engine`, its steppers bound on an engine over the machine's 
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -231,7 +232,7 @@ def qwen3_thinker(model: str, *, dtype, max_num_batched_tokens: int, **_) -> Ser
     from .models.qwen3_omni import Encoder, ThinkerOnly
 
     path = loader.resolve(model)
-    enc = Encoder(path, dtype=dtype)
+    enc = Encoder(path, dtype=dtype, reuse_screen=os.environ.get("TRIO_QWEN3_SCREEN_CACHE") == "1")
     lm = ThinkerOnly(path, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
     tok = Tokenizer(path)
     served = Served(
