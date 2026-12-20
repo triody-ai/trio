@@ -4,6 +4,7 @@
 
 Serve Qwen3.8-27B with screenshots and text using `--pipeline qwen-vl`.
 Chat completions accept `chat_template_kwargs.enable_thinking`.
+The streaming ASR example pairs on-device Apple Speech with the vision server.
 
 Qwen models share image preprocessing, page layout and grid positions.
 

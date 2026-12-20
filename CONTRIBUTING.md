@@ -54,6 +54,7 @@ reaches only the rows below it.
 | `bench` | `trio bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
 | `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |
 | `playground` | the pages for a browser, a program of its own | `playground/` | serving | `tests/programs/test_playground.py` |
+| `streaming_asr` | Apple Speech and a screenshot over chat | `integrations/streaming_asr/` | serving | `tests/programs/test_streaming_asr.py` |
 | `livekit` | the LiveKit realtime model, a program of its own | `integrations/livekit/` | serving | `tests/programs/test_livekit.py` |
 | `docs` | what the outside reads | `docs/`, `README.md`, `mkdocs.yml` | catalog | `mkdocs build --strict`, `tests/serving/test_catalog.py` |
 | `ci` | what CI and a release are decided by | `.github/scripts/`, `scripts/check`, `CONTRIBUTING.md` | nothing | `tests/ci/` |

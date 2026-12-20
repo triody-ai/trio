@@ -47,6 +47,7 @@ it occupies 1000. A smaller picture saves prefill work but may hide a
 small control. Convert crop-relative positions back to the screen before
 using them.
 
-Use `stream: true` for incremental text. The language model sees the
-transcript of a voice request as text. Audio belongs to the streaming
-recognizer.
+Use `stream: true` for incremental text. For a working voice client see
+[streaming Apple Speech](https://github.com/triody-ai/trio/tree/main/integrations/streaming_asr).
+The recognizer keeps raw audio on the Mac. The server sees a transcript
+and a screenshot. Revised text invalidates a speculative request.
