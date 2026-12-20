@@ -49,6 +49,7 @@ nav:
       - MiniCPM-o, full duplex: cookbook/minicpm-o.md
       - Realtime-Venus, full duplex with tasks: cookbook/realtime-venus.md
       - Sage-Interaction, full duplex with a backend: cookbook/sage-interaction.md
+      - Qwen3.5 and Qwen3.8 vision: cookbook/qwen-vl.md
       - Nemotron 3 Nano Omni: cookbook/nemotron.md
       - Qwen3-Omni: cookbook/qwen3-omni.md
       - Qwen2.5-Omni: cookbook/qwen-omni.md

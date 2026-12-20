@@ -81,7 +81,8 @@ def test_every_row_is_whole():
         assert row.build().explain()
         assert row.workload is None or (HERE / f"{row.workload}.json").exists()
         assert row.extra is None or f"\n{row.extra[1]} = " in extras
-        assert row.file or row.model_types or row.names or row.pipeline == "llm"
+        # The text fallback and the opt-in vision pipeline serve the same checkpoint.
+        assert row.file or row.model_types or row.names or row.pipeline in ("llm", "qwen-vl")
 
 
 def test_the_docs_hold_the_table():

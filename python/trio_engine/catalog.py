@@ -136,6 +136,18 @@ ROWS = (
         assemble=assembly.minicpm_o,
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
+    # Same checkpoint as llm. Opt in with --pipeline so existing text servers never load a vision tower.
+    Row(
+        "qwen-vl",
+        "Text and images in, text out",
+        "Qwen/Qwen3.8-27B",
+        ("/v1/chat/completions", "/v1/completions"),
+        lambda: pipelines.llm("lm", "encoder"),
+        curl=CHAT,
+        extra=("transformers", "omni"),
+        workload="chat",
+        assemble=assembly.qwen_vl,
+    ),
     Row(
         "nemotron",
         "Text, images and audio in, text out",

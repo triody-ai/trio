@@ -157,6 +157,17 @@ def orpheus(model: str, **told) -> Served:
     return served
 
 
+def qwen_vl(model: str, **told) -> Served:
+    from .models.qwen35 import Vision
+
+    served = text(model, **told)
+    served.encoder = Vision(served.lm.path, dtype=told["dtype"])
+    served.steppers.insert(0, served.encoder)
+    served.media_pipelines = {False: pipelines.llm("lm", "encoder")}
+    served.open = partial(_media, served)
+    return served
+
+
 def nemotron(model: str, *, max_num_batched_tokens=1024, **_) -> Served:
     from .models.nemotron import Nemotron
     from .models.nemotron.media import Encoder

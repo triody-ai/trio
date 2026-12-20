@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import jinja2
+from jinja2.ext import Extension
 from tokenizers import Tokenizer as _Tokenizer
 
 
@@ -14,6 +15,16 @@ def _ids(value) -> set[int]:
     if value is None:
         return set()
     return {value} if isinstance(value, int) else set(value)
+
+
+class Generation(Extension):
+    """Templates mark spans for a training loss mask. Inference renders just the marked body."""
+
+    tags = {"generation"}
+
+    def parse(self, parser):
+        next(parser.stream)
+        return parser.parse_statements(("name:endgeneration",), drop_needle=True)
 
 
 class Tokenizer:
@@ -46,7 +57,7 @@ class Tokenizer:
                 template = json.load(f)["chat_template"]
         self.bos_token = cfg.get("bos_token")
         self.eos_token = cfg.get("eos_token")
-        env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True)
+        env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, extensions=[Generation])
         env.globals["raise_exception"] = _raise
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         self.template = env.from_string(template) if template else None

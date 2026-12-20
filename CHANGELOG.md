@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Serve Qwen3.8-27B with screenshots and text using `--pipeline qwen-vl`.
+Chat completions accept `chat_template_kwargs.enable_thinking`.
+
 Qwen models share image preprocessing, page layout and grid positions.
 
 ## 0.10.0: cesium is now trio
