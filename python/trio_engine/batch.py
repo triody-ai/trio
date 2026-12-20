@@ -62,7 +62,7 @@ class Sampling:
         top_k = [p["top_k"] for p in s]
         top_p = [p["top_p"] for p in s]
         penalties = [p["repetition_penalty"] for p in s]
-        to = lambda v, dtype: torch.tensor(v, dtype=dtype).to(device)  # noqa: E731
+        to = lambda v, dtype: torch.tensor(v, dtype=dtype).to(device, non_blocking=True)  # noqa: E731
         return cls(
             rows=idx,
             temperature=to(temperature, torch.float32),
@@ -130,7 +130,7 @@ class ArBatch:
             page_of[s:e] = tables[i, (p - r.base) // tokens_per_page]
         slots = np.stack((page_of // pages_per_chunk, page_of % pages_per_chunk, pos % tokens_per_page), 1)
         logits_idx = [int(cu[i + 1]) - 1 for i, r in enumerate(steps) if r.sample]
-        t = lambda a: torch.from_numpy(a).to(device)  # noqa: E731
+        t = lambda a: torch.from_numpy(a).to(device, non_blocking=True)  # noqa: E731
         hole = before = None
         if any(r.forgot[1] for r in steps):
             holes, before = forgotten(steps), pos.copy()
@@ -144,7 +144,7 @@ class ArBatch:
             seq_lens=t((starts + lens - bases).astype(np.int32)),
             block_tables=t(tables),
             slots=t(slots),
-            logits_idx=torch.tensor(logits_idx, dtype=torch.int64).to(device),
+            logits_idx=torch.tensor(logits_idx, dtype=torch.int64).to(device, non_blocking=True),
             sampling=Sampling.build(steps, device),
             max_seqlen_q=int(lens.max()),
             max_seqlen_k=int((starts + lens - bases).max()),

@@ -50,7 +50,7 @@ def make(path, head_dim=8):
         encoder_attention_heads=2,
         encoder_ffn_dim=16,
         d_model=16,
-        output_dim=32,
+        output_dim=text["hidden_size"],
         max_source_positions=16,
         n_window=4,
     )
@@ -60,7 +60,7 @@ def make(path, head_dim=8):
         hidden_size=16,
         intermediate_size=16,
         num_heads=2,
-        out_hidden_size=32,
+        out_hidden_size=text["hidden_size"],
         patch_size=14,
         spatial_merge_size=2,
         temporal_patch_size=2,

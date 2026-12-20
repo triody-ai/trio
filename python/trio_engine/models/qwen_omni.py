@@ -19,6 +19,7 @@ import json
 import math
 import struct
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from pathlib import Path
 
 import numpy as np
@@ -72,8 +73,8 @@ def talker_text_config(t: dict) -> dict:
     }
 
 
-def positions(tokens: list[int], grids: list[tuple[int, int]], vision_start: int) -> np.ndarray:
-    """TM-RoPE positions [3, n] of a prompt, or of as much of it as has been seen.
+def positions(tokens: list[int], grids: list[tuple[int, int]], vision_start: int, *, start: int = 0) -> np.ndarray:
+    """TM-RoPE positions [3, n - start] of the suffix of a prompt seen so far.
 
     Text and audio advance the three axes together.  An image, the run of
     placeholders after a vision-start token, lays out on a plane: one time
@@ -82,24 +83,35 @@ def positions(tokens: list[int], grids: list[tuple[int, int]], vision_start: int
     prefix may end inside an image, and the grids of images not yet seen
     go unused.
     """
-    tokens = np.asarray(tokens)
+    # A chunk needs only its own positions. Count earlier planes without
+    # materializing the axes of the whole prompt again at each boundary.
     n = len(tokens)
-    pos = np.broadcast_to(np.arange(n), (3, n))
+    pos = np.arange(start, n, dtype=np.int64)
     if not grids:
-        return pos
-    starts = np.flatnonzero((tokens < 0) & (np.roll(tokens, 1) == vision_start))
-    if len(starts) > len(grids):
-        raise ValueError(f"{len(starts)} images in the prompt for {len(grids)} grids")
-    shift = np.zeros(n, dtype=np.int64)
-    for s, (h, w) in zip(starts, grids):
-        shift[s + h * w :] += max(h, w) - h * w
-    pos = pos + shift
-    for s, (h, w) in zip(starts, grids):
-        m = min(h * w, n - s)
-        r, c = np.divmod(np.arange(m), w)
-        pos[1, s : s + m] = pos[0, s] + r
-        pos[2, s : s + m] = pos[0, s] + c
-        pos[0, s : s + m] = pos[0, s]
+        return np.broadcast_to(pos, (3, n - start))
+    pos = np.tile(pos, (3, 1))
+    image = cursor = 0
+    while cursor < n:
+        try:
+            cursor = tokens.index(vision_start, cursor) + 1
+        except ValueError:
+            break
+        if cursor == n or tokens[cursor] >= 0:
+            continue
+        if image == len(grids):
+            raise ValueError(f"{image + 1} images in the prompt for {len(grids)} grids")
+        h, w = grids[image]
+        image += 1
+        end = cursor + h * w
+        if end > start:
+            first = max(start, cursor)
+            span = slice(first - start, end - start)
+            plane = pos[0, first - start] - (first - cursor)
+            row, col = np.divmod(np.arange(first - cursor, min(end, n) - cursor), w)
+            pos[0, span] = plane
+            pos[1, span] = plane + row
+            pos[2, span] = plane + col
+        pos[:, max(end - start, 0) :] += max(h, w) - h * w
     return pos
 
 
@@ -159,68 +171,84 @@ class Thinker(Llama):
         """[3, T] positions of the batch's tokens, or None when they are the slots for every row."""
         cols, apart = [], False
         for r in steps:
-            n = len(r.tokens)
+            tokens = r.tokens
             grids = self._cond(r)[1]
+            context = r.context if grids else None
             # Live sessions append media even after sampling. Prompt chunks
             # carry the full preceding token history, including earlier grids.
-            if grids and len(r.context) == r.start:
-                cols.append(positions(r.context + r.tokens, grids, self.vision_start)[:, r.start :])
+            if context is not None and len(context) == r.start:
+                cols.append(positions(context + tokens, grids, self.vision_start, start=r.start))
                 apart = True
             else:
                 delta = behind(grids)
-                cols.append(np.broadcast_to(np.arange(r.start, r.start + n) + delta, (3, n)))
+                p = np.arange(r.start + delta, r.start + delta + len(tokens))
+                cols.append(np.broadcast_to(p, (3, len(tokens))))
                 apart |= delta != 0
         return np.concatenate(cols, axis=1) if apart else None
 
     def _emit(self, vectors: torch.Tensor, pages: list[int]) -> tuple:
         """Fill the step's next pages with vectors [n, hidden]; the element for `hidden`."""
         mine, pages[:] = pages[: vectors.shape[0]], pages[vectors.shape[0] :]
-        idx = torch.tensor(mine, device=self.device)
+        idx = torch.tensor(mine).to(self.device, non_blocking=True)
         self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = vectors.to(self.dtype)
         return ("pages", self.emit_class, mine), vectors.shape[0]
 
     def _token_vector(self, token: int) -> torch.Tensor:
         return self.w["embed"][torch.tensor([token], device=self.device)]
 
-    def _vectors(self, pages: list[int]) -> torch.Tensor:
-        idx = torch.tensor(pages, device=self.device)
-        return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc]
+    def _embeds(self, ids: torch.Tensor, steps: list) -> torch.Tensor | None:
+        # The scheduler already knows the media slots. Inspecting a CUDA mask
+        # (any, then nonzero) would wait for the device twice per media chunk.
+        pages = [p for r in steps for p in r.embeds]
+        if not pages:
+            return None
+        idx = torch.tensor(pages).to(self.device, non_blocking=True)
+        vectors = self.feeds[idx // self.feed_ppc, idx % self.feed_ppc]
+        if len(pages) == ids.numel():
+            return vectors
+        tokens = (t for r in steps for t in r.tokens)
+        slots = torch.tensor([i for i, token in enumerate(tokens) if token < 0]).to(self.device, non_blocking=True)
+        x = self.w["embed"][ids.clamp(min=0)]
+        return x.index_copy_(0, slots, vectors)
 
     def decode_forward(self, batch: ArBatch):
         return self.forward(batch, hidden=True)
 
     @torch.inference_mode()
     def step(self, steps: list) -> list:
+        speak = any(r.emit for r in steps)
         if self.graphs is not None and self.graphs.fits(steps) and not any(r.embeds for r in steps):
             logits, hidden = self.graphs.run(steps, self._rope(steps))
             ids = self.graphs.input_ids[: len(steps)]
             s = Sampling.build(steps, self.device)
-            cu = range(len(steps) + 1)
         else:
             batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
             rope = self._rope(steps)
             if rope is not None:
-                batch.rope = torch.from_numpy(rope).to(self.device)
+                batch.rope = torch.from_numpy(rope).to(self.device, non_blocking=True)
             ids = batch.input_ids
-            x = self.w["embed"][ids.clamp(min=0)]
-            # A prompt position that says -1 is an audio or image token: its vector is a page.
-            given = ids < 0
-            if given.any():
-                pages = [p for r in steps for p in r.embeds]
-                x[given] = self._vectors(pages)
-            logits, hidden = self.forward(batch, hidden=True, embeds=x)
+            x = self._embeds(ids, steps)
             s = batch.sampling
-            cu = batch.cu_seqlens_q.tolist()
+            if speak:
+                logits, hidden = self.forward(batch, hidden=True, embeds=x)
+            elif s.rows:
+                logits = self.forward(batch, embeds=x)
+            else:
+                # Interior prompt chunks populate KV only. Nobody reads their
+                # normalized hidden states, nor do they produce a token.
+                self.residual(batch, embeds=x)
+                return [None] * len(steps)
         sampled = {}
         if s.rows:
             penalize(logits, s)
             sampled = dict(zip(s.rows, sample(logits, s).tolist()))
-        if not any(r.emit for r in steps):
+        if not speak:
             return [sampled.get(i) for i in range(len(steps))]
         # What the talker sees of a position: its hidden state plus its token's embedding; a given position's is zero.
         tokens = self.w["embed"][ids.clamp(min=0)]
         tokens[ids < 0] = 0
         feeds = hidden + tokens
+        cu = list(accumulate((len(r.tokens) for r in steps), initial=0))
         outs = []
         for i, r in enumerate(steps):
             t = sampled.get(i)
@@ -418,7 +446,10 @@ class Encoder(Stepper):
         """
         n = clip.numel()
         frames = -(-n // self.hop)
-        x = F.pad(clip.to(self.device, torch.float32), (0, max(0, min(self.n_fft, self.seconds * self.rate - n))))
+        x = F.pad(
+            clip.to(self.device, torch.float32, non_blocking=True),
+            (0, max(0, min(self.n_fft, self.seconds * self.rate - n))),
+        )
         power = torch.stft(x, self.n_fft, self.hop, window=self.window, return_complex=True)[:, :frames].abs() ** 2
         log = (self.filters.t() @ power).clamp(min=1e-10).log10()
         return (torch.maximum(log, log.max() - 8.0) + 4.0) / 4.0
@@ -426,7 +457,7 @@ class Encoder(Stepper):
     def patches(self, rgb: torch.Tensor) -> torch.Tensor:
         """An image's patches [patches, 3 * temporal * patch * patch] in merged-block order, normalized as the processor does."""
         h, w, _ = rgb.shape
-        x = (rgb.to(self.device, torch.float32).permute(2, 0, 1) / 255 - self.mean) / self.std
+        x = (rgb.to(self.device, torch.float32, non_blocking=True).permute(2, 0, 1) / 255 - self.mean) / self.std
         p, m, t = self.patch, self.merge, self.temporal
         gh, gw = h // p, w // p
         # Block row and column, row and column within the block, channel, pixels; the frame repeated in time.
@@ -445,19 +476,19 @@ class Encoder(Stepper):
                 body = bytearray(memoryview(data)[HEADER.size :])
                 if kind == 0:
                     mel = self.mel(torch.frombuffer(body, dtype=torch.float32)).to(self.dtype)
-                    lens = torch.tensor([mel.shape[1]], device=self.device)
+                    lens = torch.tensor([mel.shape[1]]).to(self.device, non_blocking=True)
                     # Older transformers encoders require the post-convolution length.
                     out = self.ears(
                         input_features=mel, feature_lens=lens, aftercnn_lens=(lens + 1) // 2
                     ).last_hidden_state
                 else:
                     rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
-                    grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
+                    grid = torch.tensor([[1, h // self.patch, w // self.patch]]).to(self.device, non_blocking=True)
                     out = self.eyes(self.patches(rgb).to(self.dtype), grid_thw=grid).pooler_output
                 if out.shape[0] != n:
                     raise ValueError(f"an element of {len(body)} bytes is {out.shape[0]} tokens, not {n}")
                 mine, pages = pages[:n], pages[n:]
-                idx = torch.tensor(mine, device=self.device)
+                idx = torch.tensor(mine).to(self.device, non_blocking=True)
                 self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.dtype)
                 elems.append((("pages", self.emit_class, mine), n))
             outs.append(elems)

@@ -30,7 +30,13 @@ MB = 1 << 20
 def picture(path, rgb):
     """The patches and grid transformers' processor makes of an RGB uint8 image."""
     from PIL import Image
-    from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+
+    try:
+        from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+    except ModuleNotFoundError:  # transformers 5.3
+        from transformers.models.qwen2_vl.image_processing_qwen2_vl import (
+            Qwen2VLImageProcessor as Qwen2VLImageProcessorPil,
+        )
 
     pp = json.loads((path / "preprocessor_config.json").read_text())
     proc = Qwen2VLImageProcessorPil(
@@ -260,6 +266,46 @@ def test_a_clip_and_a_picture(tmp_path):
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_thinker_only_chunked_media(tmp_path, device):
+    """A clip spans pure-media chunks, the following picture crosses a boundary. No speaker reads hidden states."""
+    model = make(tmp_path, head_dim=16).to(device)
+    encoder = Encoder(str(tmp_path), dtype=torch.float32)
+    thinker = Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=16, max_num_batched_tokens=4)
+    clip = torch.rand(5920) * 2 - 1
+    rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
+    mel, n = features(tmp_path, clip)
+    prompt = [5, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42]
+    patches, grid = picture(tmp_path, rgb)
+    expected = model.thinker.generate(
+        input_ids=torch.tensor([prompt], device=device),
+        input_features=mel[None].to(device),
+        feature_attention_mask=torch.ones(1, mel.shape[1], dtype=torch.long, device=device),
+        pixel_values=patches.to(device),
+        image_grid_thw=grid.to(device),
+        max_new_tokens=5,
+        do_sample=False,
+        eos_token_id=255,
+    )[0, len(prompt) :].tolist()
+    media = [encoder.clip(clip.numpy()), encoder.image(rgb)]
+    engine = Engine(START, device, memory=64 * MB, chunk_bytes=chunk_for([encoder, thinker]))
+    engine.add(encoder)
+    engine.add(thinker)
+    events = []
+    engine.open(
+        pipeline.llm("thinker", encoder="encoder"),
+        {"thinker": ("tokens", [-1 if x in (AUDIO, IMAGE) else x for x in prompt])},
+        {"thinker": {"max_new": 5, "eos": [255], "temperature": 0.0}},
+        conds={"thinker": ("tokens", [2, 3])},
+        inputs={"media": [(("bytes", m.payload), m.tokens) for m in media]},
+        on_event=events.append,
+    )
+    while engine.step():
+        pass
+    assert events[-1][0] == "finished", events[-1]
+    assert [e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"] == expected
+
+
 def test_positions_match_transformers(tmp_path):
     """TM-RoPE positions of text, clips and pictures in any order, and the decode shift, are transformers' get_rope_index."""
     model = make(tmp_path)
@@ -273,12 +319,17 @@ def test_positions_match_transformers(tmp_path):
         + [VISION_EOS, 9, 11]
     )
     grids = torch.tensor([[1, 4, 6], [1, 2, 4]])
-    pos, delta = model.thinker.model.get_rope_index(
+    rope = model.thinker.model if hasattr(model.thinker.model, "get_rope_index") else model.thinker
+    pos, delta = rope.get_rope_index(
         torch.tensor([ids]), grids, None, torch.ones(1, len(ids), dtype=torch.long), False, torch.tensor([37]), None
     )
     opened = [-1 if t in (AUDIO, IMAGE) else t for t in ids]
     ours = positions(opened, [(2, 3), (1, 2)], VISION_BOS)
     assert ours.tolist() == pos[:, 0].tolist()
+    for start in range(len(ids)):
+        end = start + 4
+        chunk = positions(opened[:end], [(2, 3), (1, 2)], VISION_BOS, start=start)
+        assert chunk.tolist() == pos[:, 0, start:end].tolist()
     assert (
         behind([(2, 3), (1, 2)]) == int(delta[0, 0]) == -3
     )  # a 2x3 plane holds six tokens in three positions; a 1x2 one two in two
