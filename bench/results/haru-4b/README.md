@@ -52,6 +52,19 @@ The two largest numeric ratios depend on a 2-Erlang baseline with just **two** m
 At +25 ms neither reference configuration passed its lowest measured load. There is no positive
 denominator to estimate a ratio there. No measured curve establishes a 100× advantage.
 
+## Where the deadline slips
+
+The caller recorded a **274.5 ms** gap between consecutive audio arrivals across all
+sockets at 208 Erlangs, from 44.6371 to 44.9116 seconds into the schedule. At 184 Erlangs
+the longest gap was **30.0 ms**. A shared interruption can affect many calls. These
+timestamps alone cannot identify which server operation or host event caused the gap.
+
+At 432 Erlangs the callers sent **2,764.3** frames/s but received **2,094.7** frames/s
+during the 24-second arrival window. The offered load would require 3,240 frames/s
+at steady state. Even the traffic that got through admission outpaced the responses.
+Frame rates count all sessions from seconds 12 to 36. Gaps include continuing traffic
+until second 50. These diagnostics are separate from the GoodCall score.
+
 ## Simultaneous starts
 
 | Calls | vLLM-Omni sync | vLLM-Omni async | Trio initial | Trio paged |
