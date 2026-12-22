@@ -1,0 +1,208 @@
+"""Experimental Haru-4B duplex server. See docs/cookbook/haru.md."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from .engine import Engine
+from .pipeline import Pipeline
+from .recipe import START_STEPPER, Recipe
+from .stepper import Manifest, Stepper
+
+
+@dataclass
+class Frame:
+    slot: int
+    step: int
+    audio: np.ndarray
+
+
+class Speech(Stepper):
+    def __init__(self, frames):
+        self.frames = frames
+        self.inputs = {}
+        self.outputs = {}
+        batch = max(frames.buckets)
+        self.manifest = Manifest(
+            name="haru", stride=1, slots=frames.slots, max_batch_size=batch, max_num_batched_tokens=batch
+        )
+
+    def bind(self, binding):
+        pass
+
+    def step(self, steps):
+        ids = [s.session for s in steps]
+        outputs = self.frames.run([self.inputs[i] for i in ids])
+        self.outputs.update(zip(ids, outputs, strict=True))
+        return [[(("bytes", b""), 1)] for _ in steps]
+
+
+class Schedule:
+    """The scheduler sees one ready position per call. Device state stays in the frame graph."""
+
+    def __init__(self, frames):
+        self.speech = Speech(frames)
+        self.pipe = Pipeline()
+        self.pipe.output(self.pipe.add("haru", self.pipe.input("frame", 2), outputs=("done",)))
+        recipe = Recipe("haru", "", frames.slots, {"haru": dict(START_STEPPER, release="greedy")})
+        self.engine = Engine(recipe, "cpu", memory=32 << 20, overlap=False)
+        self.engine.add(self.speech)
+        self.ids = {}
+
+    def close(self, slot):
+        if slot in self.ids:
+            self.engine.abort(self.ids.pop(slot))
+
+    def run(self, requests):
+        pending = []
+        for r in requests:
+            if r.slot not in self.ids:
+                self.ids[r.slot] = self.engine.open(self.pipe, {})
+            key = self.ids[r.slot]
+            self.speech.inputs[key] = r
+            pending.append((key, "frame", [(("bytes", b""), 1)]))
+        try:
+            self.engine.append_all(pending, strict=True)
+            while self.engine.step():
+                pass
+            return [self.speech.outputs[self.ids[r.slot]] for r in requests]
+        finally:
+            self.speech.inputs.clear()
+            self.speech.outputs.clear()
+
+
+class Server:
+    def __init__(self, frames, pool, card, wait):
+        self.free = list(range(frames.slots))
+        self.limit = frames.limit
+        self.card = card
+        self.pool = pool
+        self.wait = wait
+        self.schedule = Schedule(frames)
+        self.pending = asyncio.Queue()
+        self.failed = False
+        self.peers = set()
+
+    async def drive(self):
+        loop = asyncio.get_running_loop()
+        while True:
+            batch = [await self.pending.get()]
+            await asyncio.sleep(self.wait)
+            while not self.pending.empty():
+                batch.append(self.pending.get_nowait())
+            try:
+                outputs = await loop.run_in_executor(self.pool, self.schedule.run, [r for r, _ in batch])
+            except Exception:
+                self.failed = True
+                for peer in list(self.peers):
+                    asyncio.create_task(peer.close(1011, "engine failed"))
+                for _, future in batch:
+                    future.cancel()
+                raise
+            for (_, future), value in zip(batch, outputs, strict=True):
+                if not future.done():
+                    future.set_result(value)
+
+    async def handle(self, ws):
+        from websockets.exceptions import ConnectionClosed
+
+        slot = None
+        step = 0
+        try:
+            async for raw in ws:
+                msg = json.loads(raw)
+                kind = msg["type"]
+                if kind == "session.close":
+                    return
+                if slot is None:
+                    if kind != "session.update":
+                        raise ValueError("send session.update first")
+                    if not self.free or self.failed:
+                        raise ValueError("no free Haru slots")
+                    session = msg["session"]
+                    if session.get("instructions", self.card) != self.card or session.get("ref_audio"):
+                        raise ValueError("server has a fixed character and no voice reference")
+                    slot = self.free.pop()
+                    self.peers.add(ws)
+                    await ws.send(json.dumps({"type": "session.created", "session": {"id": str(slot)}}))
+                    continue
+                if kind != "input_audio_buffer.append" or step >= self.limit:
+                    raise ValueError("unexpected event or context exhausted")
+                data = base64.b64decode(msg["audio"], validate=True)
+                audio = np.frombuffer(data, dtype="<f4")
+                if len(audio) != 3200 or not np.isfinite(audio).all() or (np.abs(audio) > 1).any():
+                    raise ValueError("expected 3200 normalized mono float32 samples")
+                task = asyncio.get_running_loop().create_future()
+                self.pending.put_nowait((Frame(slot, step, audio), task))
+                pcm, token = await task
+                await ws.send(
+                    json.dumps(
+                        {"type": "response.output_audio.delta", "token": token, "delta": base64.b64encode(pcm).decode()}
+                    )
+                )
+                step += 1
+        except ConnectionClosed:
+            pass
+        except (ValueError, KeyError, TypeError) as error:
+            await ws.send(json.dumps({"type": "error", "error": {"message": str(error)}}))
+        finally:
+            if slot is not None:
+                self.peers.discard(ws)
+                await asyncio.get_running_loop().run_in_executor(self.pool, self.schedule.close, slot)
+                self.free.append(slot)
+
+
+@torch.no_grad()
+def load(args):
+    from haru import HaruModel
+
+    from .haru_batch import Frames
+
+    model = HaruModel.from_pretrained(args.model, device="cuda", dtype=torch.bfloat16)
+    if model.config.lm["model_type"] != "qwen3_5_text" or model.config.frame_samples != 3200:
+        raise ValueError("expected Haru-4B")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        torch.cuda.synchronize()
+        frames = Frames(model, args.slots, args.context, args.card, args.buckets)
+        torch.cuda.synchronize()
+    return frames
+
+
+async def serve(args):
+    import websockets
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        frames = await asyncio.get_running_loop().run_in_executor(pool, load, args)
+        server = Server(frames, pool, args.card, args.wait_ms / 1000)
+        async with websockets.serve(
+            server.handle, args.host, args.port, compression=None, max_size=1 << 16, max_queue=8, ping_interval=None
+        ):
+            print(f"Haru ready: {args.slots} slots, {frames.limit} frames", flush=True)
+            await server.drive()
+
+
+def main():
+    import uvloop
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default="higurashi-ai/Haru-4B")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=9000)
+    parser.add_argument("--slots", type=int, default=128)
+    parser.add_argument("--context", type=int, default=1024)
+    parser.add_argument("--buckets", type=int, nargs="+", default=[1, 4, 8, 16, 32, 64])
+    parser.add_argument("--card", default="")
+    parser.add_argument("--wait-ms", type=float, default=1)
+    uvloop.run(serve(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    main()

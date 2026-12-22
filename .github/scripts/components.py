@@ -142,6 +142,8 @@ COMPONENTS = (
             "amphion_delta",
             "amphion_dit",
             "amphion_header",
+            "haru",
+            "haru_batch",
         ),
         ("structures", "engine", "catalog", "readings"),
         ("tests/serving/",),

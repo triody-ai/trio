@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Serve Haru-4B on a single GPU with `python -m trio_engine.haru` and compare paced calls with vLLM-Omni.
+
 Qwen models share image preprocessing, page layout and grid positions.
 
 Use `--pipeline qwen3-thinker` with Qwen3-Omni Instruct to read images
