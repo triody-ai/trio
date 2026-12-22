@@ -217,3 +217,106 @@ def test_haru_realtime_releases_capacity_and_restarts_at_frame_zero():
                         await drive
 
     asyncio.run(asyncio.wait_for(calls(), 10))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_haru_backlog_releases_each_replay_before_the_next_completes(fail):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import suppress
+
+    from trio_engine.haru import Frame, Server
+
+    release = threading.Event()
+
+    class Frames:
+        slots = 5
+        buckets = [1, 2]
+        limit = 8
+
+        def run(self, batch):
+            if any(row.slot in (2, 3) for row in batch):
+                if not release.wait(5):
+                    raise AssertionError("first replay was held behind the backlog")
+                if fail:
+                    raise RuntimeError("inference failed")
+            return [(row.slot, row.step) for row in batch]
+
+    async def play():
+        loop = asyncio.get_running_loop()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            server = Server(Frames(), pool, "", 0)
+            results = [loop.create_future() for _ in range(5)]
+            for slot, result in enumerate(results):
+                server.pending.put_nowait((Frame(slot, 0, None), result))
+            worker = asyncio.create_task(server.drive())
+            try:
+                assert await asyncio.wait_for(asyncio.gather(*results[:2]), 2) == [(0, 0), (1, 0)]
+                assert not any(x.done() for x in results[2:])
+                release.set()
+                if fail:
+                    with pytest.raises(RuntimeError, match="inference failed"):
+                        await asyncio.wait_for(worker, 2)
+                    assert server.failed and all(x.cancelled() for x in results[2:])
+                else:
+                    assert await asyncio.wait_for(asyncio.gather(*results[2:]), 2) == [(2, 0), (3, 0), (4, 0)]
+            finally:
+                release.set()
+                if not worker.done():
+                    worker.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await worker
+
+    asyncio.run(play())
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@torch.no_grad()
+def test_haru_fused_causal_conv_updates_only_requested_slots():
+    from trio_engine.haru_cuda import causal_conv
+
+    torch.manual_seed(12)
+    for channels in (319, 8192):
+        history = torch.randn(7, channels, 3, device="cuda", dtype=torch.bfloat16)
+        expected = history.clone()
+        weight = torch.randn(channels, 4, device="cuda", dtype=torch.bfloat16)
+        for order in ([6, 0, 1], [3, 0, 6, 2], [6]):
+            rows = torch.tensor(order, device="cuda")
+            x = torch.randn(len(rows), channels, device="cuda", dtype=torch.bfloat16)
+            window = torch.cat((expected[rows], x.unsqueeze(-1)), dim=-1)
+            expected[rows] = window[..., 1:]
+            reference = torch.nn.functional.silu((window.float() * weight.float()).sum(-1)).bfloat16()
+            got = causal_conv(x, history, weight, rows)
+            torch.testing.assert_close(got, reference, atol=0.002, rtol=0.01)
+            torch.testing.assert_close(history, expected, atol=0, rtol=0)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@torch.no_grad()
+def test_haru_codec_time_tiles_match_upstream_with_and_without_next_norm():
+    kernels = pytest.importorskip("haru.codec_triton.kernels")
+    from haru.models.vibevoice_codec import Block
+
+    from trio_engine.haru_cuda import narrow_block
+
+    torch.manual_seed(37)
+    for channels, length in ((32, 3200), (64, 1600), (64, 113)):
+        params = kernels.block_params(Block(channels, 1e-5).cuda().bfloat16())
+        params["gamma"].fill_(0.25)
+        params["ffn_gamma"].fill_(0.5)
+        x = torch.randn(4, length, channels, device="cuda", dtype=torch.bfloat16)
+        state = torch.randn(4, 6, channels, device="cuda", dtype=torch.bfloat16)
+        for norm in (None, params["norm_w"]):
+            ref_state = torch.empty_like(state)
+            new_state = torch.empty_like(state)
+            ref, ref_next = kernels.block(params, x, state, ref_state, None, norm)
+            got, next_x = narrow_block(params, x, state, new_state, None, norm)
+            torch.testing.assert_close(got, ref, atol=0.016, rtol=0.01)
+            torch.testing.assert_close(new_state, ref_state, atol=0, rtol=0)
+            if norm is None:
+                assert ref_next is None and next_x is None
+            else:
+                torch.testing.assert_close(next_x, ref_next, atol=0.02, rtol=0.01)

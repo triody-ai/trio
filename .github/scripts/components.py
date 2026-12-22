@@ -149,7 +149,7 @@ COMPONENTS = (
     Component(
         "haru",
         "Haru-4B frame graphs and the duplex server",
-        modules("haru", "haru_batch"),
+        modules("haru", "haru_batch", "haru_cuda"),
         ("structures", "kernels", "engine", "serving"),
         ("tests/serving/test_haru_server.py",),
     ),

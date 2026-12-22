@@ -14,7 +14,10 @@ class Backbone:
         self.cos, self.sin = (x[0] for x in lm.rotary_emb(like, self.timeline[None]))
         self.state = []
         self.prefix = []
+        # Qwen3.5 uses (1 + weight.float()). Cache it once for the fused residual kernels.
+        norms = [lm.norm]
         for block in lm.layers:
+            norms.extend((block.input_layernorm, block.post_attention_layernorm))
             if hasattr(block, "linear_attn"):
                 a = block.linear_attn
                 conv = like.new_zeros(slots, a.conv_dim, a.conv_kernel_size - 1)
@@ -24,6 +27,8 @@ class Backbone:
                 a = block.self_attn
                 shape = (slots, length, a.k_proj.out_features // a.head_dim, a.head_dim)
                 self.state.append((like.new_zeros(shape), like.new_zeros(shape)))
+
+        self.gains = {norm: norm.weight.detach().float() + 1 for norm in norms} if like.is_cuda else {}
 
     def save_prefix(self, n):
         # Only copy the valid K/V prefix. Later positions are masked, including after reuse.
@@ -40,9 +45,16 @@ class Backbone:
 
     def _linear(self, a, state, x, rows, active):
         conv, rec = state
-        window = torch.cat((conv.index_select(0, rows), a.in_proj_qkv(x).unsqueeze(-1)), -1)
-        conv.index_copy_(0, rows, window[..., 1:])
-        mixed = F.silu((window.float() * a.conv1d.weight[:, 0].float()).sum(-1)).to(x.dtype)
+        projected = a.in_proj_qkv(x)
+        weight = a.conv1d.weight[:, 0]
+        if x.is_cuda and conv.size(-1) == 3:
+            from .haru_cuda import causal_conv
+
+            mixed = causal_conv(projected, conv, weight, rows)
+        else:
+            window = torch.cat((conv.index_select(0, rows), projected.unsqueeze(-1)), -1)
+            conv.index_copy_(0, rows, window[..., 1:])
+            mixed = F.silu((window.float() * weight.float()).sum(-1)).to(x.dtype)
         q, k, v = mixed.split((a.key_dim, a.key_dim, a.value_dim), -1)
         repeat = a.num_v_heads // a.num_k_heads
         q, k = (t.view(len(x), 1, -1, a.head_k_dim).repeat_interleave(repeat, 2) for t in (q, k))
@@ -101,17 +113,33 @@ class Backbone:
 
     def step(self, x, rows, pos):
         cos, sin = (t.index_select(0, pos)[:, None] for t in (self.cos, self.sin))
-        mask = (self.timeline[None] > pos[:, None])[:, None, None]
         active = torch.ones_like(rows, dtype=torch.bool)
-        for layer, state in zip(self.lm.layers, self.state, strict=True):
-            h = layer.input_layernorm(x)
+        if x.is_cuda:
+            from .kernels.paged import add_rms_norm, rms_norm
+
+            # Preserve caller-owned embeddings, including the prompt used at startup.
+            x = x.clone()
+            mask = None
+            norm = self.lm.layers[0].input_layernorm
+            h = rms_norm(x, self.gains[norm], norm.eps)
+        else:
+            mask = (self.timeline[None] > pos[:, None])[:, None, None]
+        for i, (layer, state) in enumerate(zip(self.lm.layers, self.state, strict=True)):
+            if not x.is_cuda:
+                h = layer.input_layernorm(x)
             if hasattr(layer, "linear_attn"):
                 h = self._linear(layer.linear_attn, state, h, rows, active)
             else:
                 h = self._full(layer.self_attn, state, h, rows, pos, cos, sin, mask)
-            x = x + h
-            x = x + layer.mlp(layer.post_attention_layernorm(x))
-        return self.lm.norm(x)
+            if x.is_cuda:
+                norm = layer.post_attention_layernorm
+                x, h = add_rms_norm(x, h, self.gains[norm], norm.eps)
+                norm = self.lm.layers[i + 1].input_layernorm if i + 1 < len(self.state) else self.lm.norm
+                x, h = add_rms_norm(x, layer.mlp(h), self.gains[norm], norm.eps)
+            else:
+                x = x + h
+                x = x + layer.mlp(layer.post_attention_layernorm(x))
+        return h if x.is_cuda else self.lm.norm(x)
 
 
 class Codec:
@@ -122,15 +150,27 @@ class Codec:
         self.history = [torch.zeros(slots, *shape, device=device, dtype=torch.bfloat16) for _, _, shape in layers]
 
     def run(self, x, rows, opening, *, encode):
-        from haru.codec_triton.stream import _run
+        from haru.codec_triton import kernels
 
-        state = [s.index_select(0, rows).masked_fill_(opening, 0) for s in self.history]
-        updated = [torch.empty_like(s) for s in state]
-        output = _run(self.layers, x.to(torch.bfloat16).contiguous(), state, updated)
-        for s, new in zip(self.history, updated, strict=True):
+        from .haru_cuda import narrow_block
+
+        x = x.to(torch.bfloat16).contiguous()
+        normed = None
+        for i, ((op, params, _), s) in enumerate(zip(self.layers, self.history, strict=True)):
+            state = s.index_select(0, rows).masked_fill_(opening, 0)
+            new = torch.empty_like(state)
+            following = self.layers[i + 1] if i + 1 < len(self.layers) else None
+            block = following[1] if following and following[0] is kernels.block else None
+            norm = block["norm_w"] if block else None
+            if op is kernels.block:
+                if x.size(-1) in (32, 64) and x.size(1) >= state.size(1):
+                    op = narrow_block
+                x, normed = op(params, x, state, new, normed, norm)
+            else:
+                x, normed = op(params, x, state, new, norm, block["eps"] if block else 0.0, None)
             # The discarded first packet must not enter the microphone history.
             s.index_copy_(0, rows, new.masked_fill_(opening, 0) if encode else new)
-        return output
+        return x
 
 
 class Frames:

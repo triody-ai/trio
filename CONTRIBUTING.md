@@ -50,7 +50,7 @@ reaches only the rows below it.
 | `catalog` | what is served: a row a pipeline, and what each row makes of a checkpoint | `catalog.py`, `assembly.py` | structures, models, engine | `tests/serving/test_catalog.py` |
 | `readings` | what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept | `bench/`, `bench/journals/` | core, structures, engine | `tests/bench/` |
 | `serving` | the servers: the front every one has, the API, calls and their wires.  It needs no model | `front.py`, `server.py`, `api.py`, `calls.py`, `rtc.py`, `amphionlive.py`, `amphion_wire.py`, `amphion_batch.py`, `amphion_delta.py`, `amphion_dit.py`, `amphion_header.py` | structures, engine, catalog, readings | `tests/serving/` |
-| `haru` | Haru-4B frame graphs and the duplex server | `haru.py`, `haru_batch.py` | structures, kernels, engine, serving | `tests/serving/test_haru_server.py` |
+| `haru` | Haru-4B frame graphs and the duplex server | `haru.py`, `haru_batch.py`, `haru_cuda.py` | structures, kernels, engine, serving | `tests/serving/test_haru_server.py` |
 | `videos` | the video servers, MiniMax-H3's and Self-Forcing's, on the same front | `videos.py`, `live.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py`, `tests/serving/test_live.py` |
 | `bench` | `trio bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
 | `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |

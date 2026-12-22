@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from .engine import Engine
+from .engine import Engine, _unstopped
 from .pipeline import Pipeline
 from .recipe import START_STEPPER, Recipe
 from .stepper import Manifest, Stepper
@@ -71,6 +72,9 @@ class Schedule:
             self.engine.append_all(pending, strict=True)
             while self.engine.step():
                 pass
+            if len(self.speech.outputs) != len(requests):
+                # The engine logs a failed step and ends the affected sessions.
+                raise RuntimeError("Haru inference failed to produce all frames")
             return [self.speech.outputs[self.ids[r.slot]] for r in requests]
         finally:
             self.speech.inputs.clear()
@@ -80,6 +84,7 @@ class Schedule:
 class Server:
     def __init__(self, frames, pool, card, wait):
         self.free = list(range(frames.slots))
+        self.batch_limit = max(frames.buckets)
         self.limit = frames.limit
         self.card = card
         self.pool = pool
@@ -93,8 +98,11 @@ class Server:
         loop = asyncio.get_running_loop()
         while True:
             batch = [await self.pending.get()]
-            await asyncio.sleep(self.wait)
-            while not self.pending.empty():
+            # Release one replay at a time. If several graphs are ready the next
+            # starts before the socket handlers serialize the previous outputs.
+            if self.pending.qsize() + 1 < self.batch_limit:
+                await asyncio.sleep(self.wait)
+            while len(batch) < self.batch_limit and not self.pending.empty():
                 batch.append(self.pending.get_nowait())
             try:
                 outputs = await loop.run_in_executor(self.pool, self.schedule.run, [r for r, _ in batch])
@@ -102,6 +110,8 @@ class Server:
                 self.failed = True
                 for peer in list(self.peers):
                     asyncio.create_task(peer.close(1011, "engine failed"))
+                while not self.pending.empty():
+                    batch.append(self.pending.get_nowait())
                 for _, future in batch:
                     future.cancel()
                 raise
@@ -136,6 +146,8 @@ class Server:
                     self.peers.add(ws)
                     await ws.send(orjson.dumps({"type": "session.created", "session": {"id": str(slot)}}), text=True)
                     continue
+                if self.failed:
+                    return
                 if kind != "input_audio_buffer.append" or step >= self.limit:
                     raise ValueError("unexpected event or context exhausted")
                 data = pybase64.b64decode(msg["audio"], validate=True)
@@ -165,6 +177,8 @@ class Server:
                 self.peers.discard(ws)
                 await asyncio.get_running_loop().run_in_executor(self.pool, self.schedule.close, slot)
                 self.free.append(slot)
+                if not self.peers and not gc.isenabled():
+                    gc.collect()
 
 
 @torch.no_grad()
@@ -192,12 +206,14 @@ async def serve(args):
         async with websockets.serve(
             server.handle, args.host, args.port, compression=None, max_size=1 << 16, max_queue=8, ping_interval=None
         ):
-            print(f"Haru ready: {args.slots} slots, {frames.limit} frames", flush=True)
-            await server.drive()
+            # This server ticks Engine.step directly, so enter the same GC
+            # and thread-switching policy as Engine.run after graph capture.
+            with _unstopped():
+                print(f"Haru ready: {args.slots} slots, {frames.limit} frames", flush=True)
+                await server.drive()
 
 
 def parse_args(argv=None):
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="higurashi-ai/Haru-4B")
     parser.add_argument("--host", default="127.0.0.1")
