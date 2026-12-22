@@ -323,3 +323,34 @@ def test_haru_codec_time_tiles_match_upstream_with_and_without_next_norm():
                 assert ref_next is None and next_x is None
             else:
                 torch.testing.assert_close(next_x, ref_next, atol=0.02, rtol=0.01)
+
+
+def test_haru_concurrent_hangups_collect_once_after_the_last_slot_returns(monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    pytest.importorskip("pybase64")
+    pytest.importorskip("orjson")
+    pytest.importorskip("websockets")
+    from trio_engine import haru
+
+    class Peer:
+        async def __aiter__(self):
+            yield '{"type":"session.update","session":{}}'
+            yield '{"type":"session.close"}'
+
+        async def send(self, data, text):
+            pass
+
+    async def play():
+        slots = 16
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            server = haru.Server(SimpleNamespace(slots=slots, buckets=[1, 4], limit=4), pool, "", 0)
+            collected = []
+            gc = SimpleNamespace(isenabled=lambda: False, collect=lambda: collected.append(len(server.free)))
+            monkeypatch.setattr(haru, "gc", gc)
+            await asyncio.gather(*(server.handle(Peer()) for _ in range(slots)))
+            assert collected == [slots]
+
+    asyncio.run(play())

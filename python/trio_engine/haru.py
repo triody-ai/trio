@@ -174,9 +174,11 @@ class Server:
             await ws.send(orjson.dumps({"type": "error", "error": {"message": str(error)}}), text=True)
         finally:
             if slot is not None:
-                self.peers.discard(ws)
                 await asyncio.get_running_loop().run_in_executor(self.pool, self.schedule.close, slot)
+                # Defer removal until the slot returns. Otherwise every concurrent
+                # hang-up can wake up to an empty peer set and force a collection.
                 self.free.append(slot)
+                self.peers.discard(ws)
                 if not self.peers and not gc.isenabled():
                     gc.collect()
 
