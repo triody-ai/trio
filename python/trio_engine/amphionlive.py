@@ -91,7 +91,9 @@ class Scheduled:
 def main():
     from amphionlive1 import batched_server
 
-    class AmphionEngine(Scheduled, batched_server.Engine):
+    from .amphion_batch import Ingress
+
+    class AmphionEngine(Ingress, Scheduled, batched_server.Engine):
         pass
 
     # Upstream builds its own argument parser, checkpoint layout and Talker pool.
