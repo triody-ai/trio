@@ -205,3 +205,42 @@ listening to the question. It is not speech-onset latency. At load 8,
 timeouts during the five-second drain account for missing receipts on
 Trio. Do not interpret the high-load p99 comparison as a speedup of
 complete conversations.
+
+## Synchronized Talker experiment
+
+This separate stress test uses the packed model at cc8b6ba with
+`TRIO_AMPHION_PATCH_CLOCK=1` and `--talker-run-ahead-ms 0`. Keep the
+16-patch warmup. An attempted cold start with zero warmup did not
+initialize Dots' recurrent vocoder weights and never served a call.
+The experimental scheduler can defer a patch by one 80 ms tick, to
+group patches on the 160 ms clock. Interruptions still take precedence.
+
+These runs use the same caller and 45.0 ms common floor. They do not
+cover the low-load end of the grid or have their own serial run, so
+they are excluded from the primary C(B) comparison. SGO's +400 ms
+estimate is 1.06 Erlangs, so 11 Erlangs tests the 10× target directly
+on Trio. There is no matching SGO run at 11.
+
+```bash
+# Run in the same results directory as the previous commands.
+bash "$BENCH/run.sh" trio ws://127.0.0.1:8765/v1/realtime "$MIC" clock 6 8 11 4
+python "$BENCH/audit.py" runs/*
+```
+
+The replay script writes to runs/clock-*. The checked-in files are
+under clock/ to keep the incomplete sweep out of the full curves.
+To audit the checked-in data, run `python audit.py runs/* clock/*`
+and read the per-load rows for clock.
+
+| Erlangs | Measured | Whole | PCM received | +100 | +400 | Median p99 ms | First PCM ms | PCM duration ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 19 | 19 | 19 | 18 | 19 | 117.5 | 4025.6 | 4320.0 |
+| 6 | 36 | 36 | 36 | 16 | 18 | 181.7 | 4138.3 | 4160.0 |
+| 8 | 46 | 46 | 46 | 2 | 20 | 606.1 | 4415.1 | 4160.0 |
+| 11 | 56 | 21 | 56 | 0 | 0 | 6190.3 | 8186.4 | 2720.0 |
+
+At load 8 synchronization improved completeness from 34/46 to 46/46
+but just 20/46 were good at +400 ms. At 6 it reduced median p99 while
+adding 99 ms to the median first PCM time and reducing the +400 ms
+count from 19 to 18. It remains opt-in. At load 11 all calls received
+some audio, but the 99% target was missed by a wide margin.
