@@ -305,6 +305,9 @@ def test_haru_codec_time_tiles_match_upstream_with_and_without_next_norm():
     torch.manual_seed(37)
     for channels, length in ((32, 3200), (64, 1600), (64, 113)):
         params = kernels.block_params(Block(channels, 1e-5).cuda().bfloat16())
+        # The checkpoint loader normally populates these torch.empty parameters.
+        params["dw_w"].normal_(std=0.2)
+        params["dw_b"].zero_()
         params["gamma"].fill_(0.25)
         params["ffn_gamma"].fill_(0.5)
         x = torch.randn(4, length, channels, device="cuda", dtype=torch.bfloat16)
