@@ -110,3 +110,38 @@ which makes these short runs particularly sensitive to individual calls.
 At load 4 the table peaks at 10 overlapping calls including warmup.
 Both systems completed all measured calls. The two Trio refusals occurred
 before the measurement window. No call was removed from the measured set.
+
+### Integrated rerun at ae42949
+
+Use `python -m trio_engine.bench.goodcall --floor 51.7 repeat/* runs/sglang-*`
+to compare the integrated version with the original SGLang-Omni run.
+This reuses the common serial floor from the first experiment. No second
+serial run was made. Start the integrated server as above with
+--warmup-patches 16 in place of 128. The default prompt, weights, ODE steps,
+session limits and arrival tables stayed fixed. All three runs passed the
+client pacing checks. Pickup alignment adds up to 80 ms before audio starts.
+GoodCall checks the 5 s pickup limit separately from decision latency.
+
+| Erlangs | Median call p99 (ms) | +50 ms | +100 ms | +150 ms | +300 ms | +400 ms | +500 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 100.0 | 3/5 | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| 2 | 72.0 | 4/6 | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+| 4 | 233.8 | 1/19 | 4/19 | 8/19 | 17/19 | 19/19 | 19/19 |
+
+At +400 ms the integrated run reached the highest tested load of 4 Erlangs.
+SGLang-Omni passed 8/19 at that load, crossing 99% at approximately 2.0
+Erlangs. At +100 ms both curves cross at approximately 2.0. At +75 ms
+SGLang-Omni retains the advantage. The three measured load points and
+small sample sizes limit the precision of the interpolated crossings.
+
+Every measured random call on both systems returned actual audio, with
+4,234 unit receipts across 30 calls per system. The test does not check
+transcripts or how natural the replies sound. Transformers warned about
+the Dots tokenizer regex on both Trio runs. The upstream tokenizer was
+left unchanged.
+
+The [integrated fixed-concurrency smoke check](sweep-integrated-smoke.json)
+used --max-per-subset 1, with one clean/overlap pair from each subset.
+All eight calls finished. Of 1,292 units, 92 missed the 80 ms deadline
+(7.12%). The p99 was 95.7 ms. This still fails the 1% target. The smaller
+sample cannot be compared directly to either full 32-session sweep.
