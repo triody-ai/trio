@@ -15,7 +15,7 @@ arithmetic.  Three rules, each a bug an earlier driver had:
   microphone is encoded before the start, and an audio packet is counted from its base64 length, not decoded.
 
 A call is dialled at its time, says hello, and its clock starts when the server picks it up: packet k of its
-microphone is sent when it is whole, at pick-up + (k + 1) packets.  A packet is 20 ms, as a browser's
+microphone is sent when it is whole, at pick-up + (k + 1) packets.  AmphionLive uses the reference client's 80 ms packets on both systems. Elsewhere a packet is 20 ms, as a browser's
 microphone gives it (WebRTC's Opus), whatever the model's frame: what a server does with packets that are not
 its frames is its own business.  A model that hands tasks off (`response.output_item.done`, a function call) is
 given each result back `--task` seconds after it asked, as a client that does the task would
@@ -245,6 +245,14 @@ class SglangOmni(Wire):
 RESULT = "The weather in Singapore is sunny and 31 degrees."
 
 
+class SglangAmphion(SglangOmni):
+    def hello(self, voice, persona):
+        session = {"output_modalities": ["audio"], "sglang": {"voice": voice}}
+        if persona:
+            session["instructions"] = persona
+        return [dumps({"type": "session.update", "event_id": "s0", "session": session})]
+
+
 class Kyutai(Wire):
     """kyutai's own Moshi server (`python -m moshi.server`, moshi 0.2.13), as its client speaks it: a call a
     connection on /api/chat, every message binary, a kind byte and then Ogg Opus at 24 kHz both ways (1 audio,
@@ -299,7 +307,10 @@ class Kyutai(Wire):
 
 PERSONAPLEX = dict(rate=24_000, packet=round(24_000 * PACKET_S), paced=True, frame=1920, unit=0.0)
 MINICPM_O = dict(rate=16_000, packet=round(16_000 * PACKET_S), paced=False, frame=0, unit=1.0)
+AMPHION = dict(rate=16_000, packet=1280, paced=False, frame=0, unit=0.080)
 WIRES: dict[str, Wire] = {
+    "trio-amphionlive": SglangAmphion("trio-amphionlive", "", **AMPHION),
+    "sglang-amphionlive": SglangAmphion("sglang-amphionlive", "", **AMPHION),
     "trio": Trio("trio", "", **PERSONAPLEX),
     "trio-moshi": Trio("trio-moshi", "", **PERSONAPLEX),
     "kyutai": Kyutai("kyutai", "", **PERSONAPLEX, text=False, skips=1),
@@ -346,9 +357,25 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
     await asyncio.sleep(max(0.0, plan.start + c.at - time.monotonic()))
     rec["dialled"] = r4(t())
     try:
+        # websockets 15+ otherwise sends even localhost through macOS system proxies.
+        from urllib.parse import urlsplit
+
+        local = urlsplit(plan.url).hostname in ("127.0.0.1", "::1", "localhost")
+        options = {"proxy": None} if local and int(websockets.__version__.split(".")[0]) >= 15 else {}
         async with websockets.connect(
-            plan.url + wire.query, max_size=None, compression=None, ping_interval=None, open_timeout=60, close_timeout=5
+            plan.url + wire.query,
+            max_size=None,
+            compression=None,
+            ping_interval=None,
+            open_timeout=60,
+            close_timeout=5,
+            **options,
         ) as ws:
+            if isinstance(wire, SglangAmphion):
+                greeting = loads(await asyncio.wait_for(ws.recv(), 5))
+                if greeting.get("type") != "session.created":
+                    rec["refused"] = wire.refused(greeting) or "missing session.created"
+                    return
             for m in wire.hello(plan.voice, plan.persona):
                 await ws.send(m, text=True)
             parse = wire.listener()
@@ -496,6 +523,8 @@ def worker(plan: Plan) -> None:
 
 
 def run(a: argparse.Namespace) -> int:
+    if a.wire.endswith("-amphionlive") and a.voice == "NATF2":
+        a.voice = "serena"
     about, calls = arrivals.load(a.table)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

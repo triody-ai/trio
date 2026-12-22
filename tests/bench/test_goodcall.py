@@ -163,7 +163,9 @@ def a_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.mark.parametrize("wire", ["trio", "vllm-omni", "trio-minicpm-o", "sglang-omni"])
+@pytest.mark.parametrize(
+    "wire", ["trio", "vllm-omni", "trio-minicpm-o", "sglang-omni", "trio-amphionlive", "sglang-amphionlive"]
+)
 def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_path):
     pytest.importorskip("websockets")
     pytest.importorskip("uvloop")

@@ -270,7 +270,8 @@ def sound(c: dict) -> bool:
     return c["in"] and c["whole"] and not c["error"] and c["rang"] <= RING_S
 
 
-MODELS = {"trio": "PersonaPlex-7B", "vllm-omni": "PersonaPlex-7B", "trio-minicpm-o": "MiniCPM-o 4.5",
+MODELS = {"trio-amphionlive": "AmphionLive-1.0-9B", "sglang-amphionlive": "AmphionLive-1.0-9B",
+          "trio": "PersonaPlex-7B", "vllm-omni": "PersonaPlex-7B", "trio-minicpm-o": "MiniCPM-o 4.5",
           "sglang-omni": "MiniCPM-o 4.5", "trio-moshi": "Moshi-7B", "kyutai": "Moshi-7B"}  # fmt: skip
 STYLE = {"trio": ("trio", "#d1495b"), "vllm-omni": ("vLLM-Omni", "#00798c"),
          "sglang-omni": ("SGLang-Omni", "#e09f1f"), "kyutai": ("kyutai's moshi.server", "#3d5a80")}  # fmt: skip
