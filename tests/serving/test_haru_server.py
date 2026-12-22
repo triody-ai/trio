@@ -160,3 +160,60 @@ def test_haru_buckets_fit_small_deployments():
     assert parse_args(["--slots", "5"]).buckets == [1, 2, 4, 5]
     with pytest.raises(SystemExit):
         parse_args(["--slots", "5", "--buckets", "8"])
+
+
+def test_haru_realtime_releases_capacity_and_restarts_at_frame_zero():
+    import asyncio
+    import base64
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import suppress
+
+    pytest.importorskip("pybase64")
+    pytest.importorskip("orjson")
+    websockets = pytest.importorskip("websockets", minversion="15")
+    from trio_engine.haru import Server
+
+    class Frames:
+        slots = 1
+        buckets = [1]
+        limit = 2
+
+        def run(self, rows):
+            return [(bytes(6400), row.step) for row in rows]
+
+    async def calls():
+        update = json.dumps({"type": "session.update", "session": {"instructions": "test"}})
+        audio = json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(12800)).decode()})
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            server = Server(Frames(), pool, "test", 0)
+            async with websockets.serve(server.handle, "127.0.0.1", 0) as listener:
+                url = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}/v1/realtime"
+                drive = asyncio.create_task(server.drive())
+                try:
+                    for ending in ("close", "disconnect", "limit"):
+                        async with websockets.connect(url, proxy=None) as client:
+                            await client.send(update)
+                            assert json.loads(await client.recv())["type"] == "session.created"
+                            async with websockets.connect(url, proxy=None) as other:
+                                await other.send(update)
+                                assert "no free" in json.loads(await other.recv())["error"]["message"]
+                            for step in range(2):
+                                await client.send(audio)
+                                event = json.loads(await client.recv())
+                                assert event["token"] == step and len(base64.b64decode(event["delta"])) == 6400
+                            if ending == "close":
+                                await client.send('{"type":"session.close"}')
+                                await client.wait_closed()
+                            elif ending == "limit":
+                                await client.send(audio)
+                                assert "context exhausted" in json.loads(await client.recv())["error"]["message"]
+                        while not server.free:
+                            await asyncio.sleep(0.001)
+                        assert server.free == [0] and not server.schedule.ids
+                finally:
+                    drive.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await drive
+
+    asyncio.run(asyncio.wait_for(calls(), 10))
