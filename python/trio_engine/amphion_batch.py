@@ -51,6 +51,7 @@ class Ingress:
         super().__init__(*args, **kwargs)
         self.wait_s, self.coalesce = self.coalesce, 0.0
         self.pending_audio = {}
+        self.vad_batches = self.vad_rows = 0
         if self.encoder.cuda_graph:
             from amphionlive1.live_encoder import HALF_WINDOW, HOP
 
@@ -58,7 +59,9 @@ class Ingress:
 
     def _admit(self, s):
         super()._admit(s)
-        if s.idle is None and self.long is None:
+        # BatchedServer always installs BatchedLongSessions, even without
+        # ASR. Its continuation checks run after _drain has committed VAD.
+        if s.mode == "qa" and s.idle is None and (self.long is None or self.long.transcriber is None):
 
             def observe(pcm):
                 # Keep a second packet for the same stream strictly sequential.
@@ -84,6 +87,8 @@ class Ingress:
             else:
                 try:
                     speech_batch(group)
+                    self.vad_batches += 1
+                    self.vad_rows += len(group)
                 except Exception as error:  # noqa: BLE001 - isolate the affected cohort
                     for session, _ in group:
                         self._fail(session, error)

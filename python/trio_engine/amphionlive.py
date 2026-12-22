@@ -133,6 +133,7 @@ def main():
 
         def status(self):
             stats = super().status()
+            stats.update(vad_batches=self.vad_batches, vad_rows=self.vad_rows)
             if getattr(self, "header_graph", None) is not None:
                 stats["header_replays"] = self.header_graph.count
             return stats

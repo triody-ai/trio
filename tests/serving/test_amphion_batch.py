@@ -155,3 +155,66 @@ def test_patch_clock_keeps_interrupts_and_never_predicts_a_future_frame():
     assert worker.plan_frame(5) == (None, ["yield"])
     worker.run_ahead_frames = 4
     assert worker.plan_frame(7)[0]["f"] == 7
+
+
+def test_qa_drain_batches_with_upstream_long_sessions(monkeypatch):
+    """Exercise real admission, audio queue, long-session attachment and Silero."""
+    from queue import Queue
+
+    pytest.importorskip("silero_vad")
+    native = pytest.importorskip("amphionlive1.batched_engine")
+    long_session = pytest.importorskip("amphionlive1.long_session")
+
+    from trio_engine.amphion_batch import Ingress
+
+    class Host(native.Engine):
+        def __init__(self):
+            self.encoder = SimpleNamespace(cuda_graph=False)
+            self.thinker = SimpleNamespace(max_len=2048, reset_row=lambda r: None)
+            self.long = long_session.BatchedLongSessions(self)
+            self.model = SimpleNamespace(user_lag=1, pad_id=0, im_start=1, im_end=2, tool_call_ids=(3, 4))
+            self.layout = SimpleNamespace(header_ids=[1, 5], system_ids=lambda *a, **kw: [])
+            self.max_sessions = 4
+            self.prefill_chunk = 64
+            self.header_tail = self.talker = None
+            self.idle_pause = False
+            self.coalesce = 0
+            self.inbox = Queue()
+            self.rows = []
+            self.sessions = {}
+
+        def _best_prefix(self, ids):
+            return None
+
+    class Server(Ingress, Host):
+        pass
+
+    def encoder(*args, **kwargs):
+        packets = []
+        return SimpleNamespace(push=packets.append, packets=packets)
+
+    monkeypatch.setattr(native, "PooledUserEncoder", encoder)
+    server = Server()
+    refs = {}
+
+    def make_session(i):
+        return native.BatchedSession(server, i, mode="qa", system_text="test")
+
+    for i in range(3):
+        server.sessions[i] = make_session(i)
+        refs[i] = make_session(i)
+        server.inbox.put(("open", i))
+    server._drain(0)
+    gen = torch.Generator().manual_seed(5)
+    for group in ((2, 0), (0, 2, 1), (2, 0, 1, 2), (0, 1)):
+        for sid in group:
+            pcm = torch.randn(1280, generator=gen) * 0.06
+            refs[sid].observe_voice(pcm)
+            server.audio(sid, pcm)
+        server._drain(0)
+        for sid, s in server.sessions.items():
+            assert len(s.encoder.packets) == len(s.block_rms)
+            assert s.block_rms == pytest.approx(refs[sid].block_rms, abs=1e-6)
+            assert s.block_prob == pytest.approx(refs[sid].block_prob, abs=1e-5)
+    assert server.vad_batches == 3
+    assert server.vad_rows == 6

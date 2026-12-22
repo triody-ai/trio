@@ -35,6 +35,23 @@ at the start of a response. The AmphionLive release used by Trio keeps
 it. Audio times below count receipt of PCM, including silence. The bridge
 cuts unfinished speech once the microphone decisions drain.
 
+## Scope of the measured commits
+
+The A100 runs predate the QA admission fix. Upstream installs
+`BatchedLongSessions` even when ASR is off. A guard on the existence
+of that manager bypassed Silero batching and its pre-encoder wait in
+**all** recorded Trio runs. The 6 ms flag therefore did not impose a
+6 ms wait. Batched mel processing uses a separate hook. The layer
+timings below benchmark Silero directly and cannot be credited with
+the recorded GoodCall improvement.
+
+Current QA admission checks for an active transcriber instead. With
+idle pause and ASR disabled, check that `vad_batches` and `vad_rows`
+in `/status` increase under overlapping calls. The regression test
+uses the upstream engine queue, long-session manager and real Silero
+with a stub acoustic encoder. This change has no A100 capacity result
+yet. Use the pinned commits below to reproduce the measured curves.
+
 ## What changed
 
 * Trio collects a cohort before voice activity detection, packs independent
@@ -136,7 +153,7 @@ These checks do not measure multi-turn output quality or end-to-end capacity.
 ## Incomplete ablation and excluded run
 
 The [first two exploratory loads](ablation) used ec79521, with batched
-ingress and the upstream Talker, 80 ms pickup alignment and otherwise
+mel extraction and the upstream Talker, 80 ms pickup alignment and otherwise
 the same server settings. At load 4 all 19 measured calls received audio
 and passed +400 ms. At 8, all 46 got their unit receipts but **none got
 audio**. The median call p99 reached 1,253 ms. A decision-only score can
