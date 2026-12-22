@@ -24,12 +24,15 @@ options, WebRTC, or context rollover. Sampling uses temperature 0.7, top-k 25 an
 The first microphone packet is discarded on both engines. Its turnaround counts towards the
 five-second ringing limit. The call clock starts once frame zero arrives.
 
-The scheduler batches ready calls up to the largest `--buckets` size. Each batch replays a graph
+The server hands at most the largest `--buckets` size to the scheduler per pass. When calls
+queue up, the next replay can overlap with WebSocket delivery of the previous batch. Each
+batch replays a graph
 covering audio encoding, Qwen3.5, text sampling, MeanFlow and audio decoding. The session owns a
 fixed row. Changing batches never copies a full recurrent state between sessions. The prefix of
 the configured card is computed at startup. Only its last position and subsequent positions run
 per call. Slots reserve device memory up front, so reduce `--slots`, context and buckets together
-on smaller GPUs.
+on smaller GPUs. During serving, the engine defers cyclic garbage collection until the
+last slot returns. The server should run in a dedicated process.
 
 Use `trio-haru` and `vllm-omni-haru` with the same table, 24 kHz mono PCM16 WAV, and
 `--persona` matching the card. The benchmark uses the same sampling parameters and disables DRY

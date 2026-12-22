@@ -1,17 +1,42 @@
 # Haru-4B on one H200
 
-Trio passed **414/414** calls at 184 Erlangs and **432/460** at 208.
+The `paged` Trio build passed **414/414** calls at 184 Erlangs and **432/460** at 208.
 The stronger vLLM-Omni configuration at a one-frame deadline passed **9/9** at 4 Erlangs
 and **15/16** at 6. Interpolating to 99% good calls gives **187.94 vs 4.32 Erlangs**
 or about **43.5×**. The **100× target was missed**. This is a short, single-seed estimate
 from local measurements of both engines. At the shared 32-Erlang schedule Trio passed
 **86/86** and both vLLM-Omni configurations passed **0/86**.
 
-We also tested the implied **432 Erlang** target directly, giving Trio 640 slots.
-It passed **0/1012**. There were 234 refusals and none of the 778 admitted calls kept
-real time. The median per-call p99 among admitted calls reached 4.18 s. Raising admission
-alone did not resolve the backlog. This additional stress run is outside the matched
-256-slot comparison.
+The follow-up `split` build passed **256/256** simultaneous calls. Both 640-slot builds
+failed the direct **432 Erlang** challenge at **0/1012**. The 43.5× value is for the
+original four-configuration comparison. We have no new capacity estimate for `split`.
+
+## Follow-up on the 100× target
+
+432 Erlangs is 100 times the stronger interpolated reference capacity. Each test used
+one H200 and the same microphone schedule. The follow-up used a second H200 host in the
+same data center with the same driver, 700 W power limit and CPU quota. `wide` uses
+the original paged code with 640 slots. `split` releases each graph's outputs as soon as
+they are ready, caps each scheduling pass at a single replay, applies Trio's garbage
+collection policy, fuses the four-tap Qwen convolution and residual normalization steps,
+and changes time tile sizes on the 32- and 64-channel codec blocks. The graph buckets
+also differ. This test measures the combined change and cannot assign a gain to any
+single optimization.
+
+| 432 Erlangs, 640 slots | wide | split |
+| --- | ---: | ---: |
+| Good / scheduled | 0/1012 | 0/1012 |
+| Admitted / refused | 778 / 234 | 810 / 202 |
+| Median per-call p99 among admitted calls | 4,180.8 ms | 4,144.8 ms |
+| Received audio frames/s during arrival window | 2,094.7 | 2,254.6 |
+| Longest gap between arrivals across all streams | 359.3 ms | 48.1 ms |
+
+The follow-up reduced aggregate gaps but remained below the 3,240 frames/s required
+to sustain 432 live calls. In separate synchronized cohorts, `split` passed 256/256
+(median per-call p99 69.6 ms, worst 107.3 ms) and 0/432 (median 581.3 ms, worst
+629.6 ms). Both cohorts admitted every call. Only the 432-Erlang point was run under
+Poisson arrivals for this build. Releasing slots after concurrent hang-ups now triggers
+one idle collection. That cleanup change was tested locally after these measurements.
 
 ## Fixed per-call deadline of 133.33 ms
 
@@ -95,7 +120,7 @@ per-call p99 fell from 49.6 to 31.3 ms and the worst fell from 69.0 to 36.1 ms.
 The optimized path reads just the live KV prefix from each slot using Trio's paged attention,
 keeps the delta recurrence in place and uses more CUDA graph batch sizes. It also changes
 WebSocket serialization and the batch wait. The runs measure these changes together.
-The two Trio versions share the same fixed prefix policy. Neither shares microphone features,
+All Trio builds use the same fixed prefix policy. No build shares microphone features,
 token decisions or generated audio across calls. The reference accepts a character per session
 and runs with token prefix caching disabled as in its Haru deployment.
 
@@ -103,7 +128,7 @@ and runs with token prefix caching disabled as in its Haru deployment.
 
 One H200 (143771 MiB), driver 595.112.13, Python 3.12, torch 2.14.0+cu130, Triton 3.8.0,
 transformers 5.22.0, websockets 17.4, uvloop 0.24.0, orjson 3.13.0, pybase64 1.5.4.
-The servers ran separately on the same host. Both primary deployments used BF16, 256 slots, 1024 positions,
+Both engines in the main comparison ran separately on one host. Both primary deployments used BF16, 256 slots, 1024 positions,
 temperature 0.7, top-k 25, guidance 1.5, no reference, DRY off, and the same English character.
 Trio caches that character's deterministic prefix. Both draw fresh noise and tokens.
 The load generator and both servers ran on loopback. Startup, model download and graph
@@ -112,7 +137,7 @@ in the five-second ringing gate. After that, 3200 microphone samples every 133.3
 The input is real speech, replayed identically across sessions. These are short timing
 tests and cannot establish long-call stability, intelligibility or dialogue quality.
 
-All 40 runs passed the caller timing checks. No measured records were missing out of 5,802.
+All 43 runs passed the caller timing checks. No measured records were missing out of 7,502.
 The maximum caller p99 and p99.9 lateness across runs were 1.5 and 2.0 ms respectively,
 under the reader's limits of 5 and 20 ms.
 
@@ -129,9 +154,8 @@ Each positive load uses seed 71, 12 s of warmup arrivals, 24 s of measured arriv
 and continuing arrivals for 14 s. Calls are lognormal with median 10 s and log-space
 sigma 0.25, clamped to 7–14 s. Load 0 is three separate 10 s calls. Negative loads dial
 that many simultaneous 10 s calls. Shared loads use the exact same schedule. We concentrated
-the other points around the first failure on each engine. The additional `wide` run gives Trio
-640 slots to allow testing 432 Erlangs without the main configuration's 256-slot ceiling.
-It keeps the paged kernel, batch sizes and context. The reader scores it as its own configuration.
+the other points around the first failure on each engine. The `wide` and `split` tests give
+Trio 640 slots. The reader scores each as a separate configuration.
 
 ## Reproduction
 
@@ -176,7 +200,8 @@ measures lockstep turnaround, which cannot be converted to a GoodCall capacity.
 
 Use the following commands for the Trio runs, one server at a time. For the initial configuration
 (`main` in Trio run metadata), use commit `72c8704`. For `paged` and `wide`, use `95196d1`.
-The test driver recorded an unused default voice name in run.json. Neither wire sends it.
+For `split`, use `b256c38` with the test fixture correction in `7de7378`.
+The earlier driver recorded an unused default voice name in run.json. Neither wire sends it.
 
 ```sh
 python -m trio_engine.haru --slots 256 --context 1024 --buckets 1 4 8 16 32 64 96 128 \
@@ -187,7 +212,15 @@ python -m trio_engine.haru --slots 256 --context 1024 --wait-ms 0.3 \
   --card 'You are Haru, a friendly English speaker.'
 ```
 
-For the separate `wide` test, change only `--slots 256` to `--slots 640` on the second command.
+For `wide`, change only `--slots 256` to `--slots 640` on the second command.
+For `split`, run the following command with the same working directory.
+
+```sh
+python -m trio_engine.haru --slots 640 --context 1024 --wait-ms 0.3 \
+  --buckets 1 4 8 16 24 32 40 48 56 64 72 80 88 96 104 112 120 128 \
+  --card 'You are Haru, a friendly English speaker.'
+```
+
 Before measuring each configuration we checked that a separate call returned 165 PCM frames.
 From the directory containing `jfk.wav`, run the matching group in another shell after each
 server is ready. This assumes `SWEEP` points to this directory's `sweep.py` and Trio's Python
@@ -203,6 +236,7 @@ python "$SWEEP" --root rerun --wire vllm-omni-haru --config sync 6
 python "$SWEEP" --root rerun --wire trio-haru --config main 0 -16 -64 -128 -256 32 96 160 208
 python "$SWEEP" --root rerun --wire trio-haru --config paged 0 -16 -64 -128 -192 -256 32 96 160 208 184
 python "$SWEEP" --root rerun --wire trio-haru --config wide 432
+python "$SWEEP" --root rerun --wire trio-haru --config split 432 -256 -432
 ```
 
 To rescore the checked-in data from the repository root, run the command below. The archive

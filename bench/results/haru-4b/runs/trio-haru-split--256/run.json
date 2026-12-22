@@ -1,0 +1,43 @@
+{
+ "table": {
+  "kind": "cohort",
+  "load": 256,
+  "until": 40.0,
+  "path": "runs/trio-haru-split--256.json",
+  "calls": 256,
+  "measured": 256
+ },
+ "wire": "trio-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:9000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "",
+ "persona": "You are Haru, a friendly English speaker.",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 256,
+ "workers": 15,
+ "note": {
+  "config": "split"
+ },
+ "started": 1797959508.7251842,
+ "exit": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "ended": 1797959520.1511304
+}
