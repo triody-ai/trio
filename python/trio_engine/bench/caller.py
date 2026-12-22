@@ -631,7 +631,7 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     amphion = args.wire.endswith("-amphionlive")
     if args.voice is None:
-        args.voice = "serena" if amphion else "NATF2"
+        args.voice = "" if args.wire.endswith("-haru") else ("serena" if amphion else "NATF2")
     if args.persona is None:
         args.persona = "" if amphion or args.wire.endswith("-haru") else "You are a concise and helpful assistant."
     sys.exit(run(args))

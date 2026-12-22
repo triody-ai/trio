@@ -74,6 +74,24 @@ class Backbone:
         keys, values = state
         keys[rows, pos] = k[:, :, 0]
         values[rows, pos] = a.v_proj(x).view(b, -1, d)
+        if x.is_cuda:
+            from .kernels.paged import attention
+
+            # A slot is one page. Gather only live positions in the attention kernel,
+            # never materialize two full-context copies per call and attention layer.
+            cu = torch.arange(b + 1, device=x.device, dtype=torch.int32)
+            y = attention(
+                q[:, :, 0].contiguous(),
+                keys[None],
+                values[None],
+                cu,
+                (pos + 1).int(),
+                rows[:, None].int(),
+                keys.size(1),
+                a.scaling,
+                1,
+            )
+            return a.o_proj((y * gate.sigmoid()).flatten(1))
         heads = keys.size(2)
         grouped = q.reshape(b, heads, -1, d)
         scores = grouped @ keys.index_select(0, rows).permute(0, 2, 3, 1)

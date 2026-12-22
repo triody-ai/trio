@@ -142,11 +142,16 @@ COMPONENTS = (
             "amphion_delta",
             "amphion_dit",
             "amphion_header",
-            "haru",
-            "haru_batch",
         ),
         ("structures", "engine", "catalog", "readings"),
         ("tests/serving/",),
+    ),
+    Component(
+        "haru",
+        "Haru-4B frame graphs and the duplex server",
+        modules("haru", "haru_batch"),
+        ("structures", "kernels", "engine", "serving"),
+        ("tests/serving/test_haru_server.py",),
     ),
     Component(
         "videos",

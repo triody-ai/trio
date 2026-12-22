@@ -69,3 +69,85 @@ def test_haru_scheduler_keeps_rows_and_releases_hung_up_calls():
     for i in range(5):
         schedule.close(i)
     assert not schedule.ids
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@torch.no_grad()
+def test_haru_paged_attention_and_delta_on_reordered_slots():
+    hf = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
+    from trio_engine.haru_batch import Backbone
+
+    torch.manual_seed(7)
+    config = hf.Qwen3_5TextConfig(
+        hidden_size=256,
+        intermediate_size=512,
+        vocab_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=1,
+        head_dim=256,
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        linear_key_head_dim=128,
+        linear_value_head_dim=128,
+        layer_types=["linear_attention", "full_attention"],
+        rope_parameters={
+            "rope_theta": 10000000.0,
+            "rope_type": "default",
+            "partial_rotary_factor": 0.25,
+            "mrope_section": [11, 11, 10],
+        },
+    )
+    lm = hf.Qwen3_5TextModel(config).eval()
+    ref = Backbone(lm, 5, 128)
+    import copy
+
+    gpu = Backbone(copy.deepcopy(lm).to("cuda", torch.bfloat16), 5, 128)
+    for i in range(36):
+        order = torch.tensor([4, 2, 1] if i % 2 else [1, 4, 2])
+        pos = torch.full_like(order, i)
+        x = torch.randn(3, 256)
+        expected = ref.step(x, order, pos)
+        got = gpu.step(x.cuda().bfloat16(), order.cuda(), pos.cuda()).float().cpu()
+        torch.testing.assert_close(got, expected, atol=0.055, rtol=0.02)
+        assert (torch.nn.functional.cosine_similarity(got, expected) > 0.999).all()
+
+
+def test_haru_close_after_bad_audio_frees_the_only_slot():
+    import asyncio
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    pytest.importorskip("pybase64")
+    pytest.importorskip("orjson")
+    pytest.importorskip("websockets")
+    from trio_engine.haru import Server
+
+    class Frames:
+        slots = 1
+        buckets = [1]
+        limit = 4
+
+    class Peer:
+        def __init__(self):
+            self.sent = []
+
+        async def __aiter__(self):
+            yield '{"type":"session.update","session":{}}'
+            yield '{"type":"input_audio_buffer.append","audio":""}'
+
+        async def send(self, data, text):
+            assert text
+            self.sent.append(json.loads(data)["type"])
+
+    async def calls():
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            server = Server(Frames(), pool, "", 0)
+            for _ in range(3):
+                peer = Peer()
+                await server.handle(peer)
+                assert peer.sent == ["session.created", "error"]
+                assert server.free == [0] and not server.peers
+
+    asyncio.run(calls())

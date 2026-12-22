@@ -7,7 +7,7 @@ Pin the speech package because the frame graph uses its underlying VibeVoice Tri
 ```sh
 git clone https://github.com/higurashi-ai/Haru /tmp/haru-speech
 git -C /tmp/haru-speech checkout 91b2450779f1afdf1a877d7e3ff08c519ab50995
-uv pip install /tmp/haru-speech/haru transformers==5.22.0 websockets uvloop orjson
+uv pip install /tmp/haru-speech/haru transformers==5.22.0 'websockets>=15' uvloop orjson pybase64
 python -m trio_engine.haru --port 9000 --slots 128 --context 1024 \
   --card 'You are Haru, a friendly English speaker.'
 ```

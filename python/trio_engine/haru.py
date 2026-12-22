@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
-import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -112,13 +110,15 @@ class Server:
                     future.set_result(value)
 
     async def handle(self, ws):
+        import orjson
+        import pybase64
         from websockets.exceptions import ConnectionClosed
 
         slot = None
         step = 0
         try:
             async for raw in ws:
-                msg = json.loads(raw)
+                msg = orjson.loads(raw)
                 kind = msg["type"]
                 if kind == "session.close":
                     return
@@ -132,11 +132,11 @@ class Server:
                         raise ValueError("server has a fixed character and no voice reference")
                     slot = self.free.pop()
                     self.peers.add(ws)
-                    await ws.send(json.dumps({"type": "session.created", "session": {"id": str(slot)}}))
+                    await ws.send(orjson.dumps({"type": "session.created", "session": {"id": str(slot)}}), text=True)
                     continue
                 if kind != "input_audio_buffer.append" or step >= self.limit:
                     raise ValueError("unexpected event or context exhausted")
-                data = base64.b64decode(msg["audio"], validate=True)
+                data = pybase64.b64decode(msg["audio"], validate=True)
                 audio = np.frombuffer(data, dtype="<f4")
                 if len(audio) != 3200 or not np.isfinite(audio).all() or (np.abs(audio) > 1).any():
                     raise ValueError("expected 3200 normalized mono float32 samples")
@@ -144,15 +144,20 @@ class Server:
                 self.pending.put_nowait((Frame(slot, step, audio), task))
                 pcm, token = await task
                 await ws.send(
-                    json.dumps(
-                        {"type": "response.output_audio.delta", "token": token, "delta": base64.b64encode(pcm).decode()}
-                    )
+                    orjson.dumps(
+                        {
+                            "type": "response.output_audio.delta",
+                            "token": token,
+                            "delta": pybase64.b64encode(pcm).decode(),
+                        }
+                    ),
+                    text=True,
                 )
                 step += 1
         except ConnectionClosed:
             pass
         except (ValueError, KeyError, TypeError) as error:
-            await ws.send(json.dumps({"type": "error", "error": {"message": str(error)}}))
+            await ws.send(orjson.dumps({"type": "error", "error": {"message": str(error)}}), text=True)
         finally:
             if slot is not None:
                 self.peers.discard(ws)
