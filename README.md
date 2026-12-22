@@ -1,10 +1,10 @@
-<h1 align="center">cesium</h1>
+<h1 align="center">Trio-Engine</h1>
 <h3 align="center">
 The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> |
+| <a href="https://triody-ai.github.io/trio-engine/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> |
 </p>
 
 ---
@@ -15,7 +15,7 @@ keeps talking while the model answers. The camera keeps sending frames.
 Live intelligence is a model that is there the whole time: listening and
 watching, answering on time, interrupted and interrupting.
 
-cesium serves it. Every model of a session, whatever it is (a language
+Trio-Engine serves it. Every model of a session, whatever it is (a language
 model, a codec, a denoiser), is scheduled as one graph by one scheduler,
 each step placed by when its result will be heard. Faster than the clock
 is worth nothing; late is a failure.
@@ -81,7 +81,7 @@ Spoken answers, Qwen3-Omni-30B-A3B on two H100s, against vLLM-Omni 0.32.0
 in its official two-GPU deploy ([every level](bench/results/qwen3-omni/),
 and where vLLM-Omni still leads):
 
-| | cesium | vLLM-Omni | |
+| | Trio-Engine | vLLM-Omni | |
 |---|---:|---:|---|
 | First audio, 16 spoken answers at once | **0.14 s** | 1.19 s | 8.5x sooner |
 | First audio, 32 spoken answers at once | **0.36 s** | 1.49 s | 4.1x sooner |
@@ -89,7 +89,7 @@ and where vLLM-Omni still leads):
 
 Video with sound, MiniMax-H3 on four H200s ([bench/results/h3](bench/results/h3/)):
 
-| | cesium | against |
+| | Trio-Engine | against |
 |---|---:|---|
 | Prompt to mp4, a 5 s video, 50 steps | **73.9 s** | 75.10 s, SGLang's official figure on the same cards |
 | A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in the order they came |
@@ -113,7 +113,7 @@ share of GPU memory, with an orchestrator in front. Nobody sees the whole
 session, so nothing is scheduled for the moment a listener hears the
 answer.
 
-cesium starts from one sentence: the real world is streams with clocks.
+Trio-Engine starts from one sentence: the real world is streams with clocks.
 Four data structures follow, and nothing else.
 
 | | |
@@ -124,7 +124,7 @@ Four data structures follow, and nothing else.
 | **Pipeline** | Which streams a session joins, and through which steppers. It is data: `cesium explain qwen3-omni` prints one. |
 
 <p align="center">
-  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against cesium: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
+  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against Trio-Engine: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
 </p>
 
 The scheduler, memory, execution, kernels and models are separate
