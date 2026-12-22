@@ -130,7 +130,7 @@ COMPONENTS = (
     Component(
         "serving",
         "the servers: the front every one has, the API, calls and their wires.  It needs no model",
-        modules("front", "server", "api", "calls", "rtc"),
+        modules("front", "server", "api", "calls", "rtc", "amphionlive", "amphion_wire"),
         ("structures", "engine", "catalog", "readings"),
         ("tests/serving/",),
     ),

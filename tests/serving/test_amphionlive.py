@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from trio_engine.models.amphionlive import Scheduled
+from trio_engine.amphionlive import Scheduled
 
 
 class Native:

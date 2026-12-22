@@ -7,11 +7,11 @@ move them when a call ends, so bind the session object, never its current row in
 
 from __future__ import annotations
 
-from ..amphion_wire import Realtime
-from ..engine import Engine
-from ..pipeline import Pipeline
-from ..recipe import START_STEPPER, Recipe
-from ..stepper import Manifest, Stepper
+from .amphion_wire import Realtime
+from .engine import Engine
+from .pipeline import Pipeline
+from .recipe import START_STEPPER, Recipe
+from .stepper import Manifest, Stepper
 
 
 class Thinker(Stepper):
