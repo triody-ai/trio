@@ -82,3 +82,31 @@ python -m benchmarks.eval.benchmark_duplex_serving sweep --dataset v1.5 \
   --model-revision 16d183e7e8d4d45f6e35b52343efc8d55fc02f2d \
   --dataset-revision 800e9b2d5493880fdd9e3396e9586344ed707ea8
 ```
+
+## GoodCall pilot
+
+Recompute directly from the checked-in, compressed client traces in this
+directory with `python -m trio_engine.bench.goodcall runs/*`. The traces
+contain timing and sample counts only. Both sides used an eight-session
+limit and a single local client worker. Every run passed the client
+lateness checks. Serial median per-call p99 was 51.7 ms on Trio and 53.3 ms
+on SGLang-Omni, including the latter's first cold call. The common floor
+is therefore 51.7 ms. The columns show good calls at each extra budget B.
+
+| System | Erlangs | Median call p99 (ms) | +50 ms | +100 ms | +150 ms | +300 ms | +500 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Trio initial | 1 | 124.7 | 2/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| SGLang-Omni | 1 | 89.8 | 4/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| Trio initial | 2 | 66.6 | 4/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+| SGLang-Omni | 2 | 77.5 | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+| Trio initial | 4 | 286.1 | 1/19 | 2/19 | 6/19 | 14/19 | 19/19 |
+| SGLang-Omni | 4 | 707.7 | 1/19 | 3/19 | 4/19 | 6/19 | 9/19 |
+
+At +500 ms the reader reports C(B) of **at least 4 Erlangs** for Trio
+and **2.0** for SGLang-Omni (interpolated between 2 and 4, rounded to
+one decimal). At +100 ms both read 2.0. At +75 ms SGLang-Omni reached
+2.0 and Trio fell below 1. Each budget uses the first crossing of 99%,
+which makes these short runs particularly sensitive to individual calls.
+At load 4 the table peaks at 10 overlapping calls including warmup.
+Both systems completed all measured calls. The two Trio refusals occurred
+before the measurement window. No call was removed from the measured set.
