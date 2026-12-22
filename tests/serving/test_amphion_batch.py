@@ -135,3 +135,23 @@ def test_vocoder_stream_state_survives_reorder_and_split():
             assert output.shape == (1, 1, 2)
             assert output.eq(expected[i]).all()
             assert streams[i].lstm[1].eq(seen[i]).all()
+
+
+def test_patch_clock_keeps_interrupts_and_never_predicts_a_future_frame():
+    from trio_engine.amphion_batch import PatchClock
+
+    class Worker:
+        run_ahead_frames = 0
+
+        def plan_frame(self, f, lag=None):
+            return (None, ["yield"]) if f == 5 else ({"f": f, "lag": lag}, [])
+
+    class Clocked(PatchClock, Worker):
+        pass
+
+    worker = Clocked()
+    assert worker.plan_frame(3) == (None, [])
+    assert worker.plan_frame(4, 0.1) == ({"f": 4, "lag": 0.1}, [])
+    assert worker.plan_frame(5) == (None, ["yield"])
+    worker.run_ahead_frames = 4
+    assert worker.plan_frame(7)[0]["f"] == 7

@@ -343,3 +343,17 @@ def batched_vocoder(turn, step):
             super().__init__(llm, vocoder_batch=VocoderFront(vocoder_batch or BatchVocoder()), **kwargs)
 
     return Turn, Step
+
+
+class PatchClock:
+    """Align 160 ms Dots patches to every other 80 ms microphone frame.
+
+    Only for the no-run-ahead worker. Defer a ready patch by at most
+    one tick. Never defer an interruption or issue a future patch.
+    """
+
+    def plan_frame(self, f, lag=None):
+        plan, events = super().plan_frame(f, lag)
+        if plan is not None and not self.run_ahead_frames and f % 2:
+            return None, events
+        return plan, events

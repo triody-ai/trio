@@ -112,7 +112,7 @@ def main():
 
     from amphionlive1 import batched_dit, batched_dots, batched_server, batched_thinker, talker
 
-    from .amphion_batch import Ingress, batched_vocoder, round_worker
+    from .amphion_batch import Ingress, PatchClock, batched_vocoder, round_worker
     from .amphion_delta import delta
     from .amphion_dit import packed_dit
     from .amphion_header import ReplyHeader
@@ -154,10 +154,17 @@ def main():
                 await super().handle(ws)
 
     original = batched_server.Engine, batched_server.BatchedServer
+    original_talker = talker.TalkerWorker
     original_dit = batched_dit.BatchedDiT
     original_dots = batched_dots.BatchedTurn, batched_dots.BatchedDotsStep
     original_delta, original_worker = batched_thinker._COMPILED, talker._pool_body
     try:
+        if os.environ.get("TRIO_AMPHION_PATCH_CLOCK") == "1":
+
+            class ClockedTalker(PatchClock, original_talker):
+                pass
+
+            talker.TalkerWorker = ClockedTalker
         if os.environ.get("TRIO_AMPHION_PACKED_DIT") == "1":
             batched_dit.BatchedDiT = packed_dit(original_dit)
         batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = batched_vocoder(*original_dots)
@@ -166,6 +173,7 @@ def main():
         batched_server.Engine, batched_server.BatchedServer = AmphionEngine, Server
         batched_server.main()
     finally:
+        talker.TalkerWorker = original_talker
         batched_dit.BatchedDiT = original_dit
         batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = original_dots
         batched_thinker._COMPILED, talker._pool_body = original_delta, original_worker
