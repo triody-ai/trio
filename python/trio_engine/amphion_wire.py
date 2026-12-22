@@ -32,9 +32,9 @@ class Realtime:
         self.update_id = hello["event_id"]
         config = hello["session"]
         self.voice = config.get("sglang", {}).get("voice", "serena")
-        return json.dumps(
-            {"type": "session.start", "mode": "qa", "voice": self.voice, "instructions": config.get("instructions", "")}
-        )
+        if config.get("instructions"):
+            raise ValueError("this QA adapter supports only the default prompt")
+        return json.dumps({"type": "session.start", "mode": "qa", "voice": self.voice})
 
     async def close(self, **kw):
         await self.socket.close(**kw)
@@ -137,6 +137,10 @@ class Realtime:
                 supports_server_interrupt=False,
                 supports_resume=False,
             )
+            # Pace admissions to one shared 80 ms clock so live clients that
+            # start capturing on pickup can share encoder and Thinker runs.
+            # This costs at most one frame of extra ringing, once per call.
+            await asyncio.sleep((-asyncio.get_running_loop().time()) % 0.080)
             await self.event(
                 "session.updated",
                 client_event_id=self.update_id,

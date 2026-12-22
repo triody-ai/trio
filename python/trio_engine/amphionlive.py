@@ -96,6 +96,12 @@ def main():
 
     # Upstream builds its own argument parser, checkpoint layout and Talker pool.
     class Server(batched_server.BatchedServer):
+        def __init__(self, args, **kwargs):
+            # Silence after a reply is still real microphone time. Upstream's
+            # idle optimization discards those frames and never receipts them.
+            args.idle_pause = False
+            super().__init__(args, **kwargs)
+
         async def handle(self, ws):
             if ws.request.path.split("?")[0] == "/v1/realtime":
                 wire = Realtime(ws)

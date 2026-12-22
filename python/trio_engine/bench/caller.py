@@ -15,9 +15,9 @@ arithmetic.  Three rules, each a bug an earlier driver had:
   microphone is encoded before the start, and an audio packet is counted from its base64 length, not decoded.
 
 A call is dialled at its time, says hello, and its clock starts when the server picks it up: packet k of its
-microphone is sent when it is whole, at pick-up + (k + 1) packets.  AmphionLive uses the reference client's 80 ms packets on both systems. Elsewhere a packet is 20 ms, as a browser's
-microphone gives it (WebRTC's Opus), whatever the model's frame: what a server does with packets that are not
-its frames is its own business.  A model that hands tasks off (`response.output_item.done`, a function call) is
+microphone is sent when it is whole, at pick-up + (k + 1) packets.  AmphionLive uses 80 ms packets on both systems.
+Other wires use 20 ms packets as in WebRTC's Opus, whatever the model's frame size.
+The server decides how to assemble frames.  A model that hands tasks off (`response.output_item.done`, a function call) is
 given each result back `--task` seconds after it asked, as a client that does the task would
 (`conversation.item.create`), and the server says when the result went in (`conversation.item.created`); with
 `--camera` every call shows the camera's picture once a second (`input_image_buffer.append`), as the vendor's
@@ -523,8 +523,6 @@ def worker(plan: Plan) -> None:
 
 
 def run(a: argparse.Namespace) -> int:
-    if a.wire.endswith("-amphionlive") and a.voice == "NATF2":
-        a.voice = "serena"
     about, calls = arrivals.load(a.table)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -579,8 +577,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--url", required=True, help="ws://host:port/v1/realtime")
     p.add_argument("--table", required=True, help="arrivals.py's table")
     p.add_argument("--clip", required=True, help="the microphone: mono PCM16 wav at the wire's rate, looped")
-    p.add_argument("--voice", default="NATF2")
-    p.add_argument("--persona", default="You are a concise and helpful assistant.")
+    p.add_argument("--voice")
+    p.add_argument("--persona")
     p.add_argument("--drain", type=float, default=5.0, help="seconds a call waits for what it is owed")
     p.add_argument("--task", type=float, help="seconds a task the model hands off takes, its result then given back")
     p.add_argument("--camera", help="an image (a JPEG, a PNG) every call's camera shows, once a second")
@@ -589,7 +587,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--per-worker", type=int, default=24)
     p.add_argument("--lead", type=float, default=3.0, help="seconds from now to the run's second 0")
     p.add_argument("--note", action="append", default=[], metavar="KEY=VALUE")
-    sys.exit(run(p.parse_args(argv)))
+    args = p.parse_args(argv)
+    amphion = args.wire.endswith("-amphionlive")
+    if args.voice is None:
+        args.voice = "serena" if amphion else "NATF2"
+    if args.persona is None:
+        args.persona = "" if amphion else "You are a concise and helpful assistant."
+    sys.exit(run(args))
 
 
 if __name__ == "__main__":
