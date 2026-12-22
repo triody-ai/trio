@@ -151,3 +151,12 @@ def test_haru_close_after_bad_audio_frees_the_only_slot():
                 assert server.free == [0] and not server.peers
 
     asyncio.run(calls())
+
+
+def test_haru_buckets_fit_small_deployments():
+    from trio_engine.haru import parse_args
+
+    assert parse_args(["--slots", "1"]).buckets == [1]
+    assert parse_args(["--slots", "5"]).buckets == [1, 2, 4, 5]
+    with pytest.raises(SystemExit):
+        parse_args(["--slots", "5", "--buckets", "8"])

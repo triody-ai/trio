@@ -128,6 +128,8 @@ class Server:
                     if not self.free or self.failed:
                         raise ValueError("no free Haru slots")
                     session = msg["session"]
+                    if not isinstance(session, dict):
+                        raise ValueError("expected a session object")
                     if session.get("instructions", self.card) != self.card or session.get("ref_audio"):
                         raise ValueError("server has a fixed character and no voice reference")
                     slot = self.free.pop()
@@ -194,8 +196,7 @@ async def serve(args):
             await server.drive()
 
 
-def main():
-    import uvloop
+def parse_args(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="higurashi-ai/Haru-4B")
@@ -203,10 +204,24 @@ def main():
     parser.add_argument("--port", type=int, default=9000)
     parser.add_argument("--slots", type=int, default=128)
     parser.add_argument("--context", type=int, default=1024)
-    parser.add_argument("--buckets", type=int, nargs="+", default=[1, 4, 8, 16, 32, 64])
+    parser.add_argument("--buckets", type=int, nargs="+")
     parser.add_argument("--card", default="")
     parser.add_argument("--wait-ms", type=float, default=1)
-    uvloop.run(serve(parser.parse_args()))
+    args = parser.parse_args(argv)
+    if args.slots < 1 or args.context < 2 or not 0 <= args.wait_ms < 1000:
+        parser.error("expected positive slots, at least two positions and 0 <= wait-ms < 1000")
+    if args.buckets is None:
+        sizes = [1, 2, *range(4, 33, 4), *range(40, 129, 8)]
+        args.buckets = sorted({min(n, args.slots) for n in sizes})
+    if min(args.buckets) < 1 or max(args.buckets) > args.slots:
+        parser.error("bucket sizes must be between 1 and the slot count")
+    return args
+
+
+def main():
+    import uvloop
+
+    uvloop.run(serve(parse_args()))
 
 
 if __name__ == "__main__":
