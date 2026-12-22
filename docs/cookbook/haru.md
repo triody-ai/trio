@@ -35,3 +35,6 @@ Use `trio-haru` and `vllm-omni-haru` with the same table, 24 kHz mono PCM16 WAV,
 `--persona` matching the card. The benchmark uses the same sampling parameters and disables DRY
 on both engines. See `python -m trio_engine.bench.caller --help` and
 `python -m trio_engine.bench.goodcall --help`.
+
+The [H200 measurements and replay instructions](https://github.com/triody-ai/trio-engine/tree/main/bench/results/haru-4b)
+include the single-frame deadline and the full GoodCall curve.

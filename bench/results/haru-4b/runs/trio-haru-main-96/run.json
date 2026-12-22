@@ -1,0 +1,35 @@
+{
+ "table": {
+  "kind": "poisson",
+  "load": 96,
+  "until": 79.167,
+  "path": "runs/trio-haru-main-96.json",
+  "calls": 469,
+  "measured": 197
+ },
+ "wire": "trio-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:9000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "NATF2",
+ "persona": "You are Haru, a friendly English speaker.",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 114,
+ "workers": 7,
+ "note": {
+  "config": "main"
+ },
+ "started": 1797955803.669149,
+ "exit": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "ended": 1797955866.6239395
+}

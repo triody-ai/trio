@@ -1,0 +1,29 @@
+{
+ "table": {
+  "kind": "serial",
+  "until": 62.0,
+  "path": "runs/trio-haru-paged-0.json",
+  "calls": 3,
+  "measured": 3
+ },
+ "wire": "trio-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:9000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "NATF2",
+ "persona": "You are Haru, a friendly English speaker.",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 1,
+ "workers": 2,
+ "note": {
+  "config": "paged"
+ },
+ "started": 1797957800.7648075,
+ "exit": [
+  0,
+  0
+ ],
+ "ended": 1797957832.8217478
+}

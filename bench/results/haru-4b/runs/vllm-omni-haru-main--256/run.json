@@ -1,0 +1,43 @@
+{
+ "table": {
+  "kind": "cohort",
+  "load": 256,
+  "until": 40.0,
+  "path": "runs/vllm-omni-haru-main--256.json",
+  "calls": 256,
+  "measured": 256
+ },
+ "wire": "vllm-omni-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:8000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "NATF2",
+ "persona": "You are Haru, a friendly English speaker.",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 256,
+ "workers": 15,
+ "note": {
+  "config": "main"
+ },
+ "started": 1797956788.3035188,
+ "exit": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "ended": 1797956828.3543053
+}
