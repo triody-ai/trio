@@ -4,6 +4,8 @@ See the [36-slot follow-up](a100/README.md) for the optimized server,
 shared 45 ms floor, full load grid, audio coverage and reproducible
 layer measurements. The results below document earlier commits.
 
+For sustained dialogue, see the [four-voice long-call test](long-calls.md) and the current worker isolation defaults.
+
 ## What ran
 
 This is an experimental QA server. Trio schedules single-step Thinker batches over

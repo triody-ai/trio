@@ -7,6 +7,11 @@ move them when a call ends, so bind the session object, never its current row in
 
 from __future__ import annotations
 
+import asyncio
+import json
+import sys
+from http import HTTPStatus
+
 from .amphion_wire import Realtime
 from .engine import Engine
 from .pipeline import Pipeline
@@ -107,6 +112,59 @@ class Scheduled:
         super()._remove(s, events)
 
 
+def configure_talker(args, argv):
+    """Isolate runtime FX tracing from the encoder, including old short-warmup commands."""
+    if not args.talker_procs or not args.dots_optimize:
+        return
+    explicit = any(arg.split("=", 1)[0] == "--talker-mode" for arg in argv)
+    if args.talker_mode == "thread" and (not explicit or args.warmup_patches < 499):
+        # FX installs process-wide Module.__call__ wrappers. A cache bucket first
+        # reached during a long reply can otherwise trace an unrelated NeMo call.
+        print("[trio] isolating optimized Talker in a process for long calls", flush=True)
+        args.talker_mode = "process"
+
+
+class WorkerHealth:
+    """A dead engine cannot drain its own inbox, even when HTTP still responds."""
+
+    def worker_error(self):
+        if not self.engine.thread or not self.engine.thread.is_alive():
+            return "engine worker stopped"
+        if self.talker and any(not worker.is_alive() for worker in self.talker.processes):
+            return "talker worker stopped"
+        return None
+
+    async def process_request(self, connection, request):
+        error = self.worker_error()
+        if error:
+            body = dict(ready=False, capacity=0, draining=True, error=error)
+            return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, json.dumps(body) + "\n")
+        return await super().process_request(connection, request)
+
+    async def handle(self, ws):
+        # Also cover calls waiting for admission, which have no session.ready
+        # and would otherwise wait forever when the scheduling thread dies.
+        handler = asyncio.create_task(self.serve_call(ws))
+        try:
+            while not handler.done():
+                if error := self.worker_error():
+                    await ws.close(code=1011, reason=error)
+                    return
+                await asyncio.wait([handler], timeout=1)
+            await handler
+        finally:
+            handler.cancel()
+            await asyncio.gather(handler, return_exceptions=True)
+
+    async def serve_call(self, ws):
+        if ws.request.path.split("?")[0] == "/v1/realtime":
+            wire = Realtime(ws)
+            await wire.event("session.created", session={"id": wire.session_id})
+            await super().handle(wire)
+        else:
+            await super().handle(ws)
+
+
 def main():
     import os
 
@@ -139,20 +197,13 @@ def main():
             return stats
 
     # Upstream builds its own argument parser, checkpoint layout and Talker pool.
-    class Server(batched_server.BatchedServer):
+    class Server(WorkerHealth, batched_server.BatchedServer):
         def __init__(self, args, **kwargs):
             # Silence after a reply is still real microphone time. Upstream's
             # idle optimization discards those frames and never receipts them.
             args.idle_pause = False
+            configure_talker(args, sys.argv[1:])
             super().__init__(args, **kwargs)
-
-        async def handle(self, ws):
-            if ws.request.path.split("?")[0] == "/v1/realtime":
-                wire = Realtime(ws)
-                await wire.event("session.created", session={"id": wire.session_id})
-                await super().handle(wire)
-            else:
-                await super().handle(ws)
 
     original = batched_server.Engine, batched_server.BatchedServer
     original_talker = talker.TalkerWorker
