@@ -73,7 +73,7 @@ async def serve(
             while True:
                 await ws.send(await out.get())
 
-        if wire_name != "vllm-omni":
+        if wire_name != "vllm-omni" and not wire_name.endswith("-haru"):
             await ws.send(json.dumps({"type": "session.created", "session": {}}))
         speaking = asyncio.ensure_future(speak())
         picked, heard, unit = False, 0, round(wire.unit * wire.rate)
@@ -90,12 +90,14 @@ async def serve(
                         return
                     open_calls[0] += 1
                     picked = True
-                    if wire_name == "vllm-omni":
+                    if wire_name == "vllm-omni" or wire_name.endswith("-haru"):
                         await ws.send(json.dumps({"type": "session.created", "session": {"id": "1"}}))
                     else:
                         await ws.send(json.dumps({"type": "session.updated", "session": {"id": "1", "voice": "v"}}))
                 elif kind == "input_audio_buffer.append":
-                    n = len(base64.b64decode(ev["audio"])) // (4 if wire_name == "vllm-omni" else 2)
+                    n = len(base64.b64decode(ev["audio"])) // (
+                        4 if wire_name == "vllm-omni" or wire_name.endswith("-haru") else 2
+                    )
                     if wire.paced:
                         pcm = base64.b64encode(bytes(2 * n)).decode()
                         later({"type": "response.output_audio.delta", "delta": pcm})
