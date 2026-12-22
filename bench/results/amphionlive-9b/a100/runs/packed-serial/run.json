@@ -1,0 +1,31 @@
+{
+ "table": {
+  "kind": "serial",
+  "seconds": 10.0,
+  "until": 156.6,
+  "path": "tables/serial.json",
+  "calls": 12,
+  "measured": 12
+ },
+ "wire": "trio-amphionlive",
+ "packet": 1280,
+ "url": "ws://127.0.0.1:8765/v1/realtime",
+ "clip": "/root/mic.wav",
+ "voice": "serena",
+ "persona": "",
+ "drain": 5.0,
+ "task": null,
+ "camera": null,
+ "peak": 1,
+ "workers": 2,
+ "note": {
+  "system": "trio",
+  "config": "packed"
+ },
+ "started": 1797937350.2925134,
+ "exit": [
+  0,
+  0
+ ],
+ "ended": 1797937476.9658296
+}
