@@ -197,7 +197,7 @@ so that whatever restarts processes restarts it.
 ```bash
 docker run --gpus all -p 8000:8000 \
   -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
-  ghcr.io/justkyriecai/trio serve Qwen/Qwen2.5-0.5B-Instruct
+  ghcr.io/triody-ai/trio serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
 The volume keeps downloaded weights between runs. `-e HF_TOKEN` passes

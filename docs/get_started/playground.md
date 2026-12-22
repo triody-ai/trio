@@ -9,7 +9,7 @@ server serves the API and nothing else.
 It is in the repository, not in the wheel:
 
 ```bash
-git clone https://github.com/justkyriecai/trio && cd trio
+git clone https://github.com/triody-ai/trio-engine && cd trio-engine
 pip install -r playground/requirements.txt    # only where trio is not installed
 ```
 

@@ -47,7 +47,7 @@ build-essential`). The Docker image has one.
 docker run --gpus all -p 8000:8000 \
     -v ~/.cache/huggingface:/root/.cache/huggingface \
     -e HF_TOKEN \
-    ghcr.io/justkyriecai/trio serve nvidia/personaplex-7b-v1
+    ghcr.io/triody-ai/trio serve nvidia/personaplex-7b-v1
 ```
 
 What follows the image's name is the `trio` command line. The volume
@@ -67,8 +67,8 @@ For development, or for a change that is not released yet. This needs a
 Rust toolchain ([rustup.rs](https://rustup.rs)).
 
 ```bash
-git clone https://github.com/justkyriecai/trio.git
-cd trio
+git clone https://github.com/triody-ai/trio-engine.git
+cd trio-engine
 pip install maturin
 maturin develop --release        # builds the Rust core into the environment; run it again after a change in core/
 pip install -e '.[dev]'

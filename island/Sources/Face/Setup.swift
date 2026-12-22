@@ -86,7 +86,7 @@ public enum Site: Hashable, Sendable {
         case .moss: URL(string: "https://platform.moss.cn")!
         case .codex: URL(string: "https://developers.openai.com/codex/cli")!
         case .openai: URL(string: "https://platform.openai.com/api-keys")!
-        case .cesium: URL(string: "https://github.com/triody-ai/trio/blob/main/docs/cookbook/realtime-venus.md")!
+        case .cesium: URL(string: "https://github.com/triody-ai/trio-engine/blob/main/docs/cookbook/realtime-venus.md")!
         case .claude: URL(string: "https://claude.com/claude-code")!
         case .deepseek: URL(string: "https://platform.deepseek.com/api_keys")!
         }

@@ -146,7 +146,7 @@ minutes:
 ```yaml
 containers:
   - name: trio
-    image: ghcr.io/justkyriecai/trio
+    image: ghcr.io/triody-ai/trio
     args: ["serve", "nvidia/personaplex-7b-v1", "--sessions", "64", "--shutdown-timeout", "300"]
     ports: [{containerPort: 8000}]
     startupProbe:   {httpGet: {path: /health, port: 8000}, periodSeconds: 5, failureThreshold: 120}
@@ -178,7 +178,7 @@ names, for a client near it; and WebRTC
 ([`/v1/realtime/calls`](api.md#v1realtimecalls)), Opus over UDP, for a
 browser across the internet. A telephone's SIP is a voice framework's,
 and the repository has the piece between trio and one such framework:
-[`integrations/livekit`](https://github.com/justkyriecai/trio/tree/main/integrations/livekit),
+[`integrations/livekit`](https://github.com/triody-ai/trio-engine/tree/main/integrations/livekit),
 a LiveKit realtime model that is a full-duplex model on a trio server.
 The agent needs no speech recognition, turn detection or text-to-speech:
 the model hears and speaks itself.
@@ -205,4 +205,4 @@ This is where vLLM and SGLang draw the line too.
 Four things are what the outside holds a server by: the HTTP API, the
 command line's flags, the names of the metrics, and the events of a
 call. A change to one of them keeps the old for a minor release, says so
-when the old is used, and is in the [changelog](https://github.com/justkyriecai/trio/blob/main/CHANGELOG.md).
+when the old is used, and is in the [changelog](https://github.com/triody-ai/trio-engine/blob/main/CHANGELOG.md).

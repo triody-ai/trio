@@ -1,8 +1,8 @@
-site_name: trio
+site_name: Trio Engine
 site_description: The real-time inference engine for live intelligence
-site_url: https://triody-ai.github.io/trio/
-repo_url: https://github.com/triody-ai/trio
-repo_name: triody-ai/trio
+site_url: https://triody-ai.github.io/trio-engine/
+repo_url: https://github.com/triody-ai/trio-engine
+repo_name: triody-ai/trio-engine
 edit_uri: edit/main/docs/
 site_dir: target/site
 

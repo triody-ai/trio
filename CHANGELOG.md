@@ -32,9 +32,9 @@ the rename are read as they are (`trio_engine.bench.goodcall` reads the
 `cesium` wire as `trio`, and `cesium-moshi` as `trio-moshi`). The entries of
 0.9.0 and before keep the names they were written in.
 
-Docs and links name the repository `triody-ai/trio`
-(https://github.com/triody-ai/trio,
-https://triody-ai.github.io/trio/).
+Docs and links name the repository `triody-ai/trio-engine`
+(https://github.com/triody-ai/trio-engine,
+https://triody-ai.github.io/trio-engine/).
 
 Self-Forcing is served (`trio serve gdhe17/Self-Forcing`): Wan2.1-T2V-1.3B
 distilled to make a video three latent frames at a time, played as it is

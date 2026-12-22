@@ -1,4 +1,4 @@
-# trio
+# Trio Engine
 
 The first realtime-native inference engine for live models: full-duplex speech,
 omni models, TTS, text, images and video, with one scheduler for the whole

@@ -1,7 +1,7 @@
 # trio, ready to serve:
 #
 #   docker run --gpus all -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
-#       ghcr.io/justkyriecai/trio serve nvidia/personaplex-7b-v1
+#       ghcr.io/triody-ai/trio serve nvidia/personaplex-7b-v1
 #
 # What follows the image's name is the `trio` command line.  Built for linux/amd64, where a GPU server is: sphn,
 # which moshi reads audio with, ships no wheel for arm64 (`docker build --platform linux/amd64 .` on a Mac).
