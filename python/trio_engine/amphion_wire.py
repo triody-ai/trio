@@ -137,10 +137,10 @@ class Realtime:
                 supports_server_interrupt=False,
                 supports_resume=False,
             )
-            # Pace admissions to one shared 80 ms clock so live clients that
+            # Pace admissions to one shared two-frame encoder clock so live clients that
             # start capturing on pickup can share encoder and Thinker runs.
-            # This costs at most one frame of extra ringing, once per call.
-            await asyncio.sleep((-asyncio.get_running_loop().time()) % 0.080)
+            # This costs at most 160 ms of extra ringing, once per call.
+            await asyncio.sleep((-asyncio.get_running_loop().time()) % 0.160)
             await self.event(
                 "session.updated",
                 client_event_id=self.update_id,

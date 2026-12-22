@@ -70,3 +70,68 @@ def test_mel_hop_offset_and_scatter():
             assert s.audio_base == 44 * 160
             assert s.audio[0] == 2560 + s.row * 101
             torch.testing.assert_close(s.mel[0, -16:], torch.arange(16).float() + 101 * s.row)
+
+
+def test_interleave_talker_frames_without_reordering_stream_or_crossing_barrier():
+    from queue import Empty, Queue
+
+    from trio_engine.amphion_batch import TalkerRounds
+
+    q = Queue()
+    rounds = TalkerRounds(q)
+    a = [("msg", 1, ("frame", i)) for i in range(3)]
+    b = [("msg", 2, ("frame", i)) for i in range(2)]
+    ping = ("ping", 33)
+    for item in [*a, *b, ping, ("open", 3)]:
+        q.put(item)
+    assert rounds.get() == a[0]
+    assert rounds.get_nowait() == b[0]
+    with pytest.raises(Empty):
+        rounds.get_nowait()
+    assert rounds.get_nowait() == a[1]
+    assert rounds.get_nowait() == b[1]
+    with pytest.raises(Empty):
+        rounds.get_nowait()
+    assert rounds.get() == a[2]
+    assert rounds.get() == ping
+    assert rounds.get() == ("open", 3)
+
+
+def test_talker_releases_abandoned_lanes():
+    from queue import Queue
+
+    from trio_engine.amphion_batch import TalkerRounds
+
+    q = Queue()
+    rounds = TalkerRounds(q)
+    q.put(("msg", 1, ("frame", 0)))
+    q.put(("msg", 1, ("frame", 1)))
+    q.put(("open", 2))
+    assert rounds.get() == ("msg", 1, ("frame", 0))
+    assert rounds.get_nowait() == ("open", 2)
+    q.put(("close", 1))
+    q.put(("msg", 2, ("frame", 0)))
+    assert rounds.get() == ("close", 1)
+    assert rounds.get_nowait() == ("msg", 2, ("frame", 0))
+
+
+def test_vocoder_stream_state_survives_reorder_and_split():
+    from trio_engine.amphion_batch import VocoderFront
+
+    def decode(x, state):
+        h, c = state
+        return x + h.transpose(0, 1), (h + x.transpose(0, 1), c + 1)
+
+    inf = SimpleNamespace(_decode_stream_latents=decode)
+    streams = [SimpleNamespace(inf=inf, lstm=(torch.full((1, 1, 2), float(i)), torch.zeros(1, 1, 2))) for i in range(4)]
+    voc = VocoderFront(SimpleNamespace(BUCKETS=(1, 2), run=lambda data: [y for _, y in data]))
+    expected = [float(i) for i in range(4)]
+    seen = [0] * 4
+    for order in ((0, 2, 1), (1, 0), (3, 1, 2, 0)):
+        result = voc.run([(streams[i], torch.full((1, 2, 1), float(i + 1))) for i in order])
+        for output, i in zip(result, order, strict=True):
+            expected[i] += i + 1
+            seen[i] += 1
+            assert output.shape == (1, 1, 2)
+            assert output.eq(expected[i]).all()
+            assert streams[i].lstm[1].eq(seen[i]).all()

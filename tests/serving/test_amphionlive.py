@@ -76,3 +76,22 @@ def test_encoder_lookahead_cannot_ack_future_microphone_frames():
     assert s.wants_step()
     server._step([s])
     assert s.events == [{"type": "trio.unit.done", "unit": 0}]
+
+
+def test_header_runs_only_forced_text_without_extra_receipts():
+    server = Server()
+    a, b = call(1), call(2)
+    a.tool = {"first_word": True}
+    seen = []
+    a.tool_output = lambda word: seen.append(word) or [word]
+    server._emit = lambda s, events: s.emit(events)
+    server.header_graph = SimpleNamespace(
+        tokens=[11, 12, 13],
+        accepts=lambda s: bool(s.tool),
+        run=lambda rows: [(s, 17) for s in rows],
+    )
+    server._step([a, b])
+    assert server.batches == [[2]]
+    assert seen == [0, 0, 17]
+    assert a.events == [17] and a.f == 0
+    assert b.events == [{"type": "trio.unit.done", "unit": 0}]

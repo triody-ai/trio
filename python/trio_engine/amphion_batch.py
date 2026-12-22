@@ -2,6 +2,8 @@
 
 import copy
 import time
+from collections import deque
+from queue import Empty
 
 import numpy as np
 import torch
@@ -80,7 +82,11 @@ class Ingress:
             if len(group) == 1:
                 self._one_voice(*group[0])
             else:
-                speech_batch(group)
+                try:
+                    speech_batch(group)
+                except Exception as error:  # noqa: BLE001 - isolate the affected cohort
+                    for session, _ in group:
+                        self._fail(session, error)
 
     def _one_voice(self, s, pcm):
         try:
@@ -165,3 +171,175 @@ class MelBatch:
                     s.audio = s.audio[drop:]
                     s.audio_base += drop
         return self.run(sessions)
+
+
+class TalkerRounds:
+    """Let one frame per live stream enter the upstream Dots batch.
+
+    The worker drains until Empty, then publishes its audio. A second frame
+    from the same stream otherwise forces an early GPU flush and all outputs
+    wait for the entire backlog. Never advance past a pool control barrier.
+    """
+
+    def __init__(self, inbox):
+        self.inbox = inbox
+        self.pending = {}
+        self.round = deque()
+        self.barrier = None
+        self.boundary = False
+
+    def _add(self, msg):
+        if msg[0] not in ("open", "msg", "close"):
+            self.barrier = msg
+            return
+        sid = msg[1]
+        lane = self.pending.setdefault(sid, deque())
+        if msg[0] == "close":
+            # The session no longer has a receiver. Still release any GPU row.
+            lane.clear()
+        lane.append(msg)
+
+    def get(self, timeout=0):
+        self.boundary = False
+        if self.round:
+            return self.round.popleft()
+        if not self.pending and self.barrier is None:
+            self._add(self.inbox.get(timeout=timeout))
+        for _ in range(512):
+            if self.barrier is not None:
+                break
+            try:
+                self._add(self.inbox.get_nowait())
+            except Empty:
+                break
+        if not self.pending:
+            msg, self.barrier = self.barrier, None
+            return msg
+        for sid, lane in list(self.pending.items()):
+            while lane:
+                msg = lane.popleft()
+                self.round.append(msg)
+                if msg[0] == "msg" and msg[2][0] == "frame":
+                    break
+            if not lane:
+                del self.pending[sid]
+        self.boundary = True
+        return self.round.popleft()
+
+    def get_nowait(self):
+        if self.round:
+            return self.round.popleft()
+        if self.boundary:
+            self.boundary = False
+            raise Empty
+        return self.get()
+
+
+def round_worker(original):
+    def worker(
+        cfg, checkpoint, voice_ref, eos_threshold, optimize, warmup_patches, inbox, outbox, cpu_threads, device, options
+    ):
+        if options.get("thread") and options.get("batched_dots"):
+            inbox = TalkerRounds(inbox)
+            # The low-priority CUDA stream already yields to the Thinker.
+            # A 200 ms CPU pause per cycle can starve all speakers.
+            options = dict(options, max_pause=0.0)
+        return original(
+            cfg,
+            checkpoint,
+            voice_ref,
+            eos_threshold,
+            optimize,
+            warmup_patches,
+            inbox,
+            outbox,
+            cpu_threads,
+            device,
+            options,
+        )
+
+    return worker
+
+
+class VocoderFront:
+    """Run the Dots streaming LSTM once per batch, before its cached decoder."""
+
+    def __init__(self, decoder):
+        self.decoder = decoder
+        self.BUCKETS = decoder.BUCKETS
+        self.graphs = {}
+
+    @staticmethod
+    def _capture(inf, x, n):
+        pcm = x.new_zeros((n, *x.shape[1:]))
+        state = inf._init_lstm_stream_state(n)
+        side = torch.cuda.Stream(x.device)
+        side.wait_stream(torch.cuda.current_stream(x.device))
+        with torch.cuda.stream(side):
+            for _ in range(2):
+                inf._decode_stream_latents(pcm, state)
+        torch.cuda.current_stream(x.device).wait_stream(side)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=side, capture_error_mode="thread_local"):
+            y, updated = inf._decode_stream_latents(pcm, state)
+        return graph, pcm, state, y, updated
+
+    @torch.no_grad()
+    def run(self, items):
+        decoded = []
+        with torch.autocast(device_type="cuda", enabled=False):
+            for start in range(0, len(items), self.BUCKETS[-1]):
+                block = items[start : start + self.BUCKETS[-1]]
+                streams, patches = zip(*block, strict=True)
+                inf = streams[0].inf
+                x = torch.cat(patches).transpose(1, 2)
+                hidden = tuple(torch.cat(parts, dim=1) for parts in zip(*(s.lstm for s in streams), strict=True))
+                if x.is_cuda:
+                    n = next(n for n in self.BUCKETS if n >= len(block))
+                    if n not in self.graphs:
+                        self.graphs[n] = self._capture(inf, x, n)
+                    graph, buf, state, y, updated = self.graphs[n]
+                    buf[: len(block)].copy_(x)
+                    for dst, src in zip(state, hidden, strict=True):
+                        dst[:, : len(block)].copy_(src)
+                    graph.replay()
+                else:
+                    y, updated = inf._decode_stream_latents(x, hidden)
+                for i, sv in enumerate(streams):
+                    # The next replay can overwrite both output and hidden state.
+                    sv.lstm = tuple(h[:, i : i + 1].clone() for h in updated)
+                    decoded.append((sv, y[i : i + 1].clone()))
+        audio = self.decoder.run(decoded)
+        # The pool immediately converts every patch to flat fp32 on CPU.
+        # Share one synchronization across streams, retaining the patch shapes.
+        if len(audio) > 1 and audio[0].is_cuda and all(x.shape == audio[0].shape for x in audio):
+            return torch.stack(audio).float().cpu().unbind()
+        return audio
+
+
+def batched_vocoder(turn, step):
+    from amphionlive1.stream_vocoder import BatchVocoder
+
+    class Turn(turn):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            # The upstream turn queues front(patch) for its paired stepper.
+            # Pass the raw denormalized patch so the whole batch runs together.
+            self.svoc.front = lambda patch: patch
+
+        def _embed(self, ids):
+            # In cached-prefix mode each text slot is one token. A view of
+            # a frozen embedding avoids a synchronous token upload per reply.
+            if len(ids) == 1 and (self.started or not self.prefix):
+                table = self.dots.core.llm.get_input_embeddings()
+                token = ids[0]
+                if type(table) is torch.nn.Embedding and table.max_norm is None and 0 <= token < table.num_embeddings:
+                    self.started = True
+                    return table.weight[None, token : token + 1]
+            return super()._embed(ids)
+
+    class Step(step):
+        def __init__(self, llm, vocoder_batch=None, **kwargs):
+            super().__init__(llm, vocoder_batch=VocoderFront(vocoder_batch or BatchVocoder()), **kwargs)
+
+    return Turn, Step

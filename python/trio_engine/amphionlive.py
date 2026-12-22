@@ -79,8 +79,27 @@ class Scheduled:
 
     def _step(self, ready):
         if not hasattr(self, "schedule"):
-            self.schedule = Schedule(self.max_sessions, super()._step)
+            self.schedule = Schedule(self.max_sessions, self._advance)
         self.schedule.run(ready)
+
+    def _advance(self, batch):
+        header = getattr(self, "header_graph", None)
+        if header is None:
+            return super()._step(batch)
+        forced, regular = [], []
+        for s in batch:
+            (forced if header.accepts(s) else regular).append(s)
+        if regular:
+            super()._step(regular)
+        for s, word in header.run(forced):
+            try:
+                for _ in header.tokens[:-1]:
+                    s.tool_output(0)  # discarded by upstream for forced slots
+                events = s.tool_output(word)
+            except Exception as error:  # noqa: BLE001 - keep the other rows running
+                self._fail(s, error)
+                continue
+            self._emit(s, events)
 
     def _remove(self, s, events):
         if hasattr(self, "schedule"):
@@ -89,12 +108,31 @@ class Scheduled:
 
 
 def main():
-    from amphionlive1 import batched_server
+    from amphionlive1 import batched_dots, batched_server, batched_thinker, talker
 
-    from .amphion_batch import Ingress
+    from .amphion_batch import Ingress, batched_vocoder, round_worker
+    from .amphion_delta import delta
+    from .amphion_header import ReplyHeader
 
     class AmphionEngine(Ingress, Scheduled, batched_server.Engine):
-        pass
+        def warm_up(self, *args, **kwargs):
+            super().warm_up(*args, **kwargs)
+            if self.decision_with_word and self.thinker.cuda_graph and self.native_listening is None:
+                self.header_graph = ReplyHeader(self.thinker, self.layout.header_ids)
+                self.header_graph.capture()
+                if not self.header_graph.verify(next(iter(self.snapshots.values()))):
+                    self.log("[trio] first-word check failed, falling back to sequential reply headers")
+                    self.header_graph = None
+                    return
+                self.log(
+                    f"[trio] captured {len(self.header_graph.batches)} graphs for {len(self.layout.header_ids)} header tokens"
+                )
+
+        def status(self):
+            stats = super().status()
+            if getattr(self, "header_graph", None) is not None:
+                stats["header_replays"] = self.header_graph.count
+            return stats
 
     # Upstream builds its own argument parser, checkpoint layout and Talker pool.
     class Server(batched_server.BatchedServer):
@@ -113,10 +151,17 @@ def main():
                 await super().handle(ws)
 
     original = batched_server.Engine, batched_server.BatchedServer
+    original_dots = batched_dots.BatchedTurn, batched_dots.BatchedDotsStep
+    original_delta, original_worker = batched_thinker._COMPILED, talker._pool_body
     try:
+        batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = batched_vocoder(*original_dots)
+        batched_thinker._COMPILED = delta
+        talker._pool_body = round_worker(original_worker)
         batched_server.Engine, batched_server.BatchedServer = AmphionEngine, Server
         batched_server.main()
     finally:
+        batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = original_dots
+        batched_thinker._COMPILED, talker._pool_body = original_delta, original_worker
         batched_server.Engine, batched_server.BatchedServer = original
 
 
