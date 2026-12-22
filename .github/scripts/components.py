@@ -176,6 +176,14 @@ COMPONENTS = (
         alone=True,
     ),
     Component(
+        "streaming_asr",
+        "Apple Speech and a screenshot over chat",
+        ("integrations/streaming_asr/",),
+        ("serving",),
+        ("tests/programs/test_streaming_asr.py",),
+        alone=True,
+    ),
+    Component(
         "livekit",
         "the LiveKit realtime model, a program of its own",
         ("integrations/livekit/",),

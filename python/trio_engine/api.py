@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from functools import partial
 
 import numpy as np
+from jinja2 import TemplateError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
@@ -153,6 +154,8 @@ def _media(server: Server, messages: list) -> tuple[list, list]:
                             f"{server.model} takes no clips or images (Qwen2.5-Omni does: trio serve {catalog.BY['qwen-omni'].model})"
                         )
                     if kind == "input_audio":
+                        if server.served.encoder.audio_token is None:
+                            raise ValueError(f"{server.model} takes no audio input")
                         media.append(_clip(server, part.get("input_audio")))
                         part = {"type": "audio"}
                     else:
@@ -261,7 +264,7 @@ async def models(server: Server, _: Request):
         name
         for name, p in (
             ("text", server.served.text_pipeline),
-            ("audio", server.served.media_pipelines),
+            ("audio", server.served.media_pipelines and server.served.encoder.audio_token is not None),
             ("image", server.served.media_pipelines),
         )
         if p
@@ -315,11 +318,15 @@ async def chat(server: Server, request: Request):
             return refuse(f"audio.voice must be one of {server.served.voices}")
         if server.served.system_prompt and not any(m["role"] == "system" for m in messages):
             messages = [{"role": "system", "content": server.served.system_prompt}, *messages]
-    text = server.served.tok.chat(messages, add_generation_prompt=True)
-    prompt = server.served.tok.encode(text)
+    options = body.get("chat_template_kwargs", {})
+    if not isinstance(options, dict) or not isinstance(options.get("enable_thinking", True), bool):
+        return refuse("chat_template_kwargs must be an object with an optional boolean enable_thinking")
+    thinking = {"enable_thinking": options["enable_thinking"]} if "enable_thinking" in options else {}
     try:
+        text = server.served.tok.chat(messages, add_generation_prompt=True, **thinking)
+        prompt = server.served.tok.encode(text)
         submission = _request(server, prompt, body, voice, media)
-    except ValueError as e:
+    except (ValueError, TemplateError) as e:
         return refuse(str(e))
     opened = Session(server, *submission)
     n_prompt = len(opened.prompts[_lm(opened.pipeline)][1])  # with the clips' and images' positions
