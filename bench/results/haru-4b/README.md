@@ -38,6 +38,33 @@ to sustain 432 live calls. In separate synchronized cohorts, `split` passed 256/
 Poisson arrivals for this build. Releasing slots after concurrent hang-ups now triggers
 one idle collection. That cleanup change was tested locally after these measurements.
 
+## Host packing experiment after the GPU runs
+
+A host-only replay checks the CPU work of assembling one microphone tensor from many
+WebSocket frames. On an Apple M2, 972 full batches of 128 frames gave these elapsed
+times for the packing operation alone, including time waiting on the interpreter.
+
+| Packing method | Median (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: |
+| NumPy stack | 8.140 | 9.381 | 9.780 |
+| Join writable bytes and view them as float32 | 0.303 | 1.864 | 3.176 |
+
+Both packers received the same inputs in each batch. Their tensors matched across
+1,795 batches (141,838 frames). With stack first, median times for full batches were
+8.435 and 0.228 ms. With the new packer first they were 7.747 and 0.671 ms respectively.
+Socket traffic and thread scheduling affect the difference. This change has no H200
+measurement. The times cannot be subtracted from the GPU results to predict capacity.
+
+To reproduce, use the 24 kHz WAV prepared below. The probe uses the real WebSocket and
+Trio scheduling paths, five caller processes and the 432-Erlang arrival table. It replaces
+model work with an artificial delay to create queueing and discards the caller logs.
+Only packing time is measured. The run used Python 3.12, NumPy 2.5.5, CPU torch 2.11,
+websockets 17.4 and uvloop 0.23.
+
+```sh
+python bench/results/haru-4b/host_pack.py --clip jfk.wav
+```
+
 ## Fixed per-call deadline of 133.33 ms
 
 Counts are good calls over all measured arrivals. Each column is an independent server configuration.

@@ -354,3 +354,21 @@ def test_haru_concurrent_hangups_collect_once_after_the_last_slot_returns(monkey
             assert collected == [slots]
 
     asyncio.run(play())
+
+
+def test_haru_packs_wire_microphones_in_replay_order_without_aliasing():
+    import numpy as np
+
+    from trio_engine.haru import Frame
+    from trio_engine.haru_batch import pack_microphones
+
+    rng = np.random.default_rng(72)
+    for n in (1, 23, 128):
+        original = rng.uniform(-1, 1, (n, 3200)).astype("<f4")
+        order = rng.permutation(n)
+        requests = [Frame(slot, 1, np.frombuffer(original[slot].tobytes(), dtype="<f4")) for slot in order]
+        batch = pack_microphones(requests)
+        assert batch.is_contiguous() and batch.dtype == torch.float32
+        assert batch.numpy().tobytes() == original[order].tobytes()
+        batch.zero_()
+        assert all(frame.audio.tobytes() == original[frame.slot].tobytes() for frame in requests)

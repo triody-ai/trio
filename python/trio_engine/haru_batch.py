@@ -173,6 +173,15 @@ class Codec:
         return x
 
 
+def pack_microphones(requests):
+    """Pack contiguous 3,200-sample f32 wire frames in scheduled order."""
+    # NumPy stack can yield the GIL once per row to a busy socket thread.
+    # Join the validated buffers in one pass. The tensor owns a reference to
+    # the new writable buffer until the host-to-device copy is finished.
+    data = bytearray().join(r.audio for r in requests)
+    return torch.frombuffer(data, dtype=torch.float32).view(len(requests), 3200)
+
+
 class Frames:
     """One graph from microphone samples to PCM16. Spare rows are never live sessions."""
 
@@ -241,8 +250,6 @@ class Frames:
 
     @torch.no_grad()
     def run(self, requests):
-        import numpy as np
-
         n = len(requests)
         size = next(b for b in self.buckets if b >= n)
         graph, index, mic, output = self.graphs[size]
@@ -252,7 +259,7 @@ class Frames:
         rows = [r.slot for r in requests] + list(range(self.slots, self.slots + size - n))
         steps = [r.step for r in requests] + [0] * (size - n)
         index.copy_(torch.tensor([rows, steps]))
-        mic[:n].copy_(torch.from_numpy(np.stack([r.audio for r in requests])))
+        mic[:n].copy_(pack_microphones(requests))
         graph.replay()
         pcm, tokens = output
         return list(zip(pcm[:n].cpu().numpy(), tokens[:n].tolist(), strict=True))
