@@ -1,0 +1,84 @@
+# AmphionLive 1.0 9B on one A100-SXM4-80GB
+
+## What ran
+
+This is an experimental QA server. Trio schedules single-step Thinker batches over
+the sessions ready at each upstream tick. AmphionLive owns admission, prefill,
+the pooled NeMo encoder, GPU buffers, CUDA graphs and Dots speech synthesis.
+Only readiness crosses the Trio arena. A receipt follows the Thinker advancing
+one microphone frame. A tool step earns no receipt. A receipt says nothing about
+how soon the listener hears speech.
+
+Install Trio from this branch and follow the upstream
+[model_serving setup](https://github.com/AmphionTeam/AmphionLive/tree/6b43961e2940af7b560a617159b0d342f2df7f7b/model_serving)
+at the linked revision. Use its checkpoint layout, NeMo streaming encoder,
+Dots at b65ca71, the shared Talker and the unquantized
+[9B weights](https://huggingface.co/AmphionLive/AmphionLive-1.0-9B/tree/16d183e7e8d4d45f6e35b52343efc8d55fc02f2d).
+From model_serving with Trio installed in that environment, run
+
+```bash
+OMP_NUM_THREADS=2 PYTHONPATH="$PWD:${PYTHONPATH:-}" python -m trio_engine.amphionlive \
+  --checkpoint weights/amphionlive-9b --port 8765 --max-sessions 8 --max-slots 4096 \
+  --talker-procs 1 --talker-mode thread --batched-dots --batched-dit --dit-rows 8 \
+  --talker-cache-prefix --ode-steps 10 --coalesce-ms 3 --warmup-patches 128 \
+  --no-idle-pause --voice-ref voices/serena_en_ref_16k.wav
+```
+
+Use /v1/realtime for the benchmark subset (default prompt, Serena, 16 kHz
+mono PCM16 input, 80 ms units, 48 kHz audio output). At end of input a short
+packet is padded for inference. Any open response is cut when the last decision
+arrives. This bridge does not implement full speech drain, custom prompts,
+delegation or the full SGLang API. The upstream binary endpoint is available at /.
+
+## Replay
+
+Use the [SGLang-Omni cookbook](https://github.com/sgl-project/sglang-omni/blob/main/docs/cookbook/amphionlive.md)
+with SGLang-Omni at 39d219376, the same checkpoint files and the same Serena
+WAV packaged as serena.wav. Serve the exported bundle with
+examples/configs/amphionlive_9b.yaml, --enable-realtime and --max_sessions 8.
+Run one server at a time. Use user_interruption/1/input.wav from
+[Full-Duplex-Bench v1.5](https://huggingface.co/datasets/zhaochenyang20/full-duplex-bench/tree/800e9b2d5493880fdd9e3396e9586344ed707ea8/v1.5).
+Use a fresh directory for the following commands, with BENCH pointing here.
+
+```bash
+bash "$BENCH/run.sh" trio ws://127.0.0.1:8765/v1/realtime "$MIC"
+# Shut down Trio and start SGLang-Omni before continuing.
+bash "$BENCH/run.sh" sglang ws://127.0.0.1:8080/v1/realtime "$MIC"
+python -m trio_engine.bench.goodcall runs/* --json results.json
+```
+
+The first run used the binary endpoint at 04f6803 and a separate loopback
+process on 8787 running legacy_proxy.py with amphion_wire.py from 571326f.
+This incurred an extra WebSocket hop. It used upstream's default idle pause.
+The integrated version at ae42949 disables idle pause and aligns pickup to an
+80 ms clock, adding up to one frame of ringing to improve batching.
+
+Each system receives the same 12 serial 10 s calls and one seed per load,
+20 s warmup and 50 s measured. Call lengths are lognormal with median 10 s,
+clipped to 7–17 s. All calls replay the same clip. This pilot is too small
+to establish a 99% population success rate. Erlangs measure offered load.
+A fixed number of simultaneous streams is a separate experiment.
+
+## Full-Duplex-Bench v1.5
+
+The [first sweep](sweep-initial.json) at fixed concurrency 2 used the SGLang-Omni
+benchmark at 39d219376, profile amphionlive-v1 and four pairs per subset.
+Seven clean sessions timed out waiting for decisions. The scorer charges
+every unit of a failed session, so 1,187 of 5,176 units missed (22.93%).
+The 33.4 / 54.8 / 80.4 ms p50 / p90 / p99 lag covers only 4,031 units
+from successful sessions. SGLang-Omni's published run with a two-session
+limit had 11.592% misses and no failed sessions. Both missed the 1% target.
+The admission limits differ. Response start and end semantics also differ,
+so the audio timings should not be compared directly.
+
+To repeat the fixed sweep, run in the SGLang-Omni checkout with FDB set to
+the extracted dataset root and REV set to the tested Trio revision.
+
+```bash
+python -m benchmarks.eval.benchmark_duplex_serving sweep --dataset v1.5 \
+  --concurrency 2 --output /tmp/duplex -- --url ws://127.0.0.1:8765/v1/realtime \
+  --profile amphionlive-v1 --dataset-root "$FDB" --max-per-subset 4 \
+  --server-revision "$REV" --model AmphionLive/AmphionLive-1.0-9B \
+  --model-revision 16d183e7e8d4d45f6e35b52343efc8d55fc02f2d \
+  --dataset-revision 800e9b2d5493880fdd9e3396e9586344ed707ea8
+```
