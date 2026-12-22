@@ -1,0 +1,97 @@
+"""A healthy HTTP loop alone cannot admit calls after CUDA worker failure."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from trio_engine.amphionlive import WorkerHealth, configure_talker
+
+
+@pytest.mark.parametrize(
+    ("mode", "warmup", "argv", "expected"),
+    [
+        ("thread", 499, [], "process"),
+        ("thread", 16, ["--talker-mode", "thread"], "process"),
+        ("thread", 499, ["--talker-mode=thread"], "thread"),
+        ("process", 16, ["--talker-mode", "process"], "process"),
+    ],
+)
+def test_compiler_isolation(mode, warmup, argv, expected):
+    args = SimpleNamespace(talker_mode=mode, talker_procs=1, dots_optimize=True, warmup_patches=warmup)
+    configure_talker(args, argv)
+    assert args.talker_mode == expected
+
+
+def server():
+    s = WorkerHealth()
+    s.engine = SimpleNamespace(thread=Mock())
+    s.talker = SimpleNamespace(processes=[Mock(), Mock()])
+    return s
+
+
+@pytest.mark.parametrize("failed", ["engine", "talker"])
+def test_dead_workers_refuse_http_and_websocket_admission(failed):
+    s = server()
+    worker = s.engine.thread if failed == "engine" else s.talker.processes[-1]
+    worker.is_alive.return_value = False
+    connection = SimpleNamespace(respond=lambda code, body: (code, json.loads(body)))
+    for path in ("/healthz", "/status", "/", "/v1/realtime"):
+        code, body = asyncio.run(s.process_request(connection, SimpleNamespace(path=path)))
+        assert code == 503
+        assert body["ready"] is False and body["capacity"] == 0 and failed in body["error"]
+
+
+def test_pending_admission_ends_when_worker_exits():
+    async def run():
+        s = server()
+        stopped = asyncio.Event()
+
+        async def pending(ws):
+            s.engine.thread.is_alive.return_value = False
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        s.serve_call = pending
+        ws = SimpleNamespace(close=AsyncMock())
+        await asyncio.wait_for(s.handle(ws), 3)
+        ws.close.assert_awaited_once_with(code=1011, reason="engine worker stopped")
+        assert stopped.is_set()
+
+    asyncio.run(run())
+
+
+def test_normal_call_returns_without_waiting_for_health_poll():
+    s = server()
+    s.talker = None
+    s.serve_call = AsyncMock()
+    ws = SimpleNamespace(close=AsyncMock())
+    asyncio.run(asyncio.wait_for(s.handle(ws), 0.5))
+    s.serve_call.assert_awaited_once_with(ws)
+    ws.close.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/", "/v1/realtime?model=9b"])
+def test_healthy_workers_preserve_native_and_realtime_handshakes(path):
+    class Upstream:
+        async def handle(self, wire):
+            self.wire = wire
+
+    class Live(WorkerHealth, Upstream):
+        pass
+
+    s = Live()
+    s.engine = SimpleNamespace(thread=Mock())
+    s.talker = None
+    ws = SimpleNamespace(request=SimpleNamespace(path=path), send=AsyncMock())
+    asyncio.run(s.handle(ws))
+    if path == "/":
+        assert s.wire is ws
+        ws.send.assert_not_awaited()
+    else:
+        assert s.wire.socket is ws
+        assert json.loads(ws.send.await_args.args[0])["type"] == "session.created"

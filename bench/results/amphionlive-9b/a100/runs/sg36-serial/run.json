@@ -1,0 +1,31 @@
+{
+ "table": {
+  "kind": "serial",
+  "seconds": 10.0,
+  "until": 156.6,
+  "path": "tables/serial.json",
+  "calls": 12,
+  "measured": 12
+ },
+ "wire": "sglang-amphionlive",
+ "packet": 1280,
+ "url": "ws://127.0.0.1:8080/v1/realtime",
+ "clip": "/root/mic.wav",
+ "voice": "serena",
+ "persona": "",
+ "drain": 5.0,
+ "task": null,
+ "camera": null,
+ "peak": 1,
+ "workers": 2,
+ "note": {
+  "system": "sglang",
+  "config": "sg36"
+ },
+ "started": 1797935565.403236,
+ "exit": [
+  0,
+  0
+ ],
+ "ended": 1797935692.1760447
+}

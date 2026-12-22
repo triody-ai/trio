@@ -101,7 +101,7 @@ async def serve(
                         later({"type": "response.output_audio.delta", "delta": pcm})
                     else:
                         for k in range(heard // unit, (heard + n) // unit):
-                            if wire_name == "sglang-omni":
+                            if wire_name == "sglang-omni" or wire_name.endswith("-amphionlive"):
                                 media = {"t_start_ms": 1000 * k * wire.unit, "duration_ms": 1000 * wire.unit}
                                 later({"type": "sglang.unit.done", "sglang": {"media_time": media}})
                             else:

@@ -1,0 +1,40 @@
+{
+ "table": {
+  "kind": "poisson",
+  "load": 1.0,
+  "rate": 0.09034573970845657,
+  "warm": 20.0,
+  "window": 50.0,
+  "seed": 1,
+  "durations": {
+   "median": 10.0,
+   "sigma": 0.6,
+   "shortest": 7.0,
+   "longest": 17.0
+  },
+  "until": 91.242,
+  "path": "tables/1.json",
+  "calls": 13,
+  "measured": 5
+ },
+ "wire": "trio-amphionlive",
+ "packet": 1280,
+ "url": "ws://127.0.0.1:8787/v1/realtime",
+ "clip": "/root/mic.wav",
+ "voice": "serena",
+ "persona": "",
+ "drain": 5.0,
+ "task": null,
+ "camera": null,
+ "peak": 4,
+ "workers": 1,
+ "note": {
+  "system": "trio",
+  "config": "8"
+ },
+ "started": 1797932628.5718915,
+ "exit": [
+  0
+ ],
+ "ended": 1797932710.3305848
+}

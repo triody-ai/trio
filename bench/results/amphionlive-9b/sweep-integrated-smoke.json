@@ -1,0 +1,55 @@
+{
+  "levels": [
+    {
+      "run": "/root/retry/concurrency-2",
+      "profile": "amphionlive-v1",
+      "concurrency": 2,
+      "mean_open_sessions": 1.9849680723538783,
+      "sessions": 8,
+      "sessions_failed": 0,
+      "admission_denials": 0,
+      "sessions_rejected": 0,
+      "sessions_with_admission_events": 0,
+      "sessions_with_admission_rejections": 0,
+      "http_admission_denial_events": 0,
+      "session_admission_rejection_events": 0,
+      "admission_denial_events": 0,
+      "input_pacing_violations": 0,
+      "units_expected": 1292,
+      "units_missed": 92,
+      "unit_miss_rate": 0.07120743034055728,
+      "unit_lag_s": {
+        "count": 1292,
+        "p50": 0.042552447877824306,
+        "p90": 0.06883284267969432,
+        "p99": 0.09567410102114077,
+        "max": 0.10983426915481687
+      },
+      "replies": 11,
+      "replies_with_audio_after_text": 0,
+      "first_audio_latency_s": {
+        "count": 11,
+        "p50": 0.6174707906320691,
+        "p90": 0.6758111733943224,
+        "p99": 0.6759467439725995,
+        "max": 0.6759618073701859
+      },
+      "startup_buffer_needed_s": {
+        "count": 11,
+        "p50": 0.0,
+        "p90": 0.009218420833349228,
+        "p99": 0.05280182706192137,
+        "max": 0.05764442775398493
+      },
+      "playback_reserve_s": 0.08,
+      "replies_with_underrun": 0,
+      "underrun_s": 0.0,
+      "real_time_factor": null,
+      "unmet_targets": [
+        "unit miss rate at most 1%"
+      ]
+    }
+  ],
+  "max_concurrency_meeting_targets": null,
+  "capacity_bounded": true
+}
