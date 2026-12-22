@@ -140,6 +140,7 @@ COMPONENTS = (
             "amphion_wire",
             "amphion_batch",
             "amphion_delta",
+            "amphion_dit",
             "amphion_header",
         ),
         ("structures", "engine", "catalog", "readings"),
