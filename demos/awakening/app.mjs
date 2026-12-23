@@ -1,4 +1,5 @@
-import { Town, jobs, traits, DAY, NIGHT, CYCLE, DAYS } from './world.mjs';
+import { loadReplay, attachDay, listener, lastTurn } from './replay.mjs';
+import { Town, jobs, traits, DAY as previewLength, NIGHT, REVEAL, DAYS } from './world.mjs';
 import { art, draw, place, W, H } from './town.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -45,7 +46,23 @@ const copy = {
     close: 'Stop following',
     dismiss: 'Close',
 };
-let town = new Town(),
+const recording = await loadReplay(new URLSearchParams(location.search).get('recording')).catch((error) => {
+    $('night').hidden = false;
+    $('night').textContent = error.message;
+    throw error;
+});
+const DAY = recording?.seconds ?? previewLength;
+const CYCLE = DAY + NIGHT + REVEAL;
+let audioError = '';
+const listen = recording
+    ? listener((message) => {
+          audioError = message;
+          lastUI = '';
+      })
+    : null;
+const mode = recording ? 'HARU REPLAY' : 'LOCAL PREVIEW';
+$('mode').textContent = mode;
+let town = new Town(recording?.seed),
     time = 0,
     speed = 1,
     running = false,
@@ -62,11 +79,24 @@ const pad = (n, w = 2) => String(n).padStart(w, '0');
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 const nameTag = (p) => p.name.split(' ')[0] + ' #' + pad(p.id, 3);
 const phase = () => (time < DAY ? 'day' : time < DAY + NIGHT ? 'night' : 'reveal');
-const lineNo = () => (time < (town.day === 1 ? 2.8 : 5) ? 0 : time < 8 ? 1 : 2);
+const focused = () => (selected || town.people[0]).pair;
+const lineNo = () =>
+    recording ? lastTurn(focused(), time) : time < (town.day === 1 ? 2.8 : 5) ? 0 : time < 8 ? 1 : 2;
 const opening = () => town.day === 1 && time < 2.7 && !selected && !lens && !exploring;
 const changing = () => town.day > 1 && time < 4 && !lens && (!exploring || !!selected);
 let exploring = false;
-const speaking = (p) => (lineNo() === 1 ? p.pair.b === p : p.pair.a === p);
+const speaking = (p) => {
+    if (!recording) return lineNo() === 1 ? p.pair.b === p : p.pair.a === p;
+    const turn = p.pair.turns[lastTurn(p.pair, time)];
+    return turn && time - turn[0] / 7.5 < 2 && turn[1] === Number(p.pair.b === p);
+};
+function syncAudio() {
+    if (!recording) return;
+    const pair = focused();
+    const playing = running && time < DAY && !document.hidden && !$('dialog').open && !lens;
+    listen(pair.clip, time, speed, playing);
+}
+document.addEventListener('visibilitychange', syncAudio);
 const changed = (p) => p.history.filter((m) => m.before !== m.awake).length;
 const reduced = matchMedia('(prefers-reduced-motion:reduce)').matches;
 
@@ -119,6 +149,10 @@ function viewPerson(p) {
         target.zoom = Math.max(normalZoom(), mobile() ? 3 : 3.7);
         follow();
         $('avatar').replaceChildren(map.actors[p.id]);
+        if (recording && time < DAY) {
+            running = started = true;
+            syncAudio();
+        }
     }
     lastUI = '';
 }
@@ -160,15 +194,25 @@ function story() {
         .forEach((el) => el.classList.toggle('current', el.dataset.action === tab));
     const log = $('story');
     const other = p === a ? b : a;
+    $('listenAgain').hidden = !recording;
     $('partner').textContent = 'Follow ' + other.name + ' →';
-    const entry = (name, msg) => '<p><b>' + name + '</b><br>' + msg + '</p>';
+    const entry = (name, msg) => {
+        const text = document.createElement('span');
+        text.textContent = msg;
+        return '<p><b>' + name + '</b><br>' + text.innerHTML + '</p>';
+    };
     const key = [p.id, p.history.length, tab, dialogue ? lineNo() : 0, town.day].join();
     if (log.dataset.key === key) return;
     const html = dialogue
-        ? lines
-              .slice(0, lineNo() + 1)
-              .map((line, i) => entry((i === 1 ? b : a).name, line))
-              .join('')
+        ? recording
+            ? p.pair.turns
+                  .slice(0, lineNo() + 1)
+                  .map(([, side, text]) => entry((side ? b : a).name, text))
+                  .join('') || '<p>Listening…</p>'
+            : lines
+                  .slice(0, lineNo() + 1)
+                  .map((line, i) => entry((i === 1 ? b : a).name, line))
+                  .join('')
         : [...p.history]
               .reverse()
               .map(
@@ -180,9 +224,17 @@ function story() {
                       (m.awake !== m.before ? ' ✦' : '') +
                       '</summary>' +
                       entry(m.awake ? 'Simulation' : 'Reality', m.reason) +
-                      m.lines
-                          .map((line, i) => entry((m.first === (i !== 1) ? p : town.people[m.other]).name, line))
-                          .join('') +
+                      (recording
+                          ? m.turns
+                                .map(([, side, text]) =>
+                                    entry((m.first === (side === 0) ? p : town.people[m.other]).name, text)
+                                )
+                                .join('')
+                          : m.lines
+                                .map((line, i) =>
+                                    entry((m.first === (i !== 1) ? p : town.people[m.other]).name, line)
+                                )
+                                .join('')) +
                       '</details>'
               )
               .join('') || '<p>Memories form after nightfall.' + '</p>';
@@ -197,11 +249,11 @@ function advance(to) {
     time = to;
     if (wasOpening && !opening()) home();
     if (time >= DAY + NIGHT && town.rounds.length < town.day) {
-        town.resolve();
+        town.resolve(recording?.days[town.day - 1]);
         if (town.count > 128 && !selected) setLens(true);
     }
     if (time >= CYCLE) {
-        if (town.count > 128 || town.day === DAYS) {
+        if (town.count > 128 || town.day === (recording?.days.length ?? DAYS)) {
             time = CYCLE;
             finished = true;
             running = false;
@@ -209,13 +261,15 @@ function advance(to) {
         } else {
             time -= CYCLE;
             town.nextDay();
+            attachDay(town, recording);
         }
     }
-    place(map, town, time, !reduced && !finished);
+    place(map, town, time, !reduced && !finished, CYCLE);
     if (selected) follow();
 }
 function start(seed) {
-    town = new Town(seed);
+    town = new Town(recording?.seed ?? seed);
+    attachDay(town, recording);
     $('story').dataset.key = '';
     started = running = finished = false;
     speed = 1;
@@ -227,6 +281,7 @@ function play() {
     if (finished) return panel('results');
     started = true;
     running = !running;
+    syncAudio();
     lastUI = '';
 }
 function skip() {
@@ -236,26 +291,34 @@ function skip() {
 }
 function panel(kind) {
     const box = $('dialog');
-    let html = '<small>TRIO / LOCAL PREVIEW</small>';
+    let html = '<small>TRIO / ' + mode + '</small>';
     if (kind === 'guide') {
         html +=
             '<h2>One against 255' +
             '</h2><p>Nova believes this world is a simulation. She never changes her mind. Can she convince a majority of the town in 30 days?' +
             '</p><p>By day, residents meet in 128 pairs with a new partner every day. Click anyone to follow their dialogue. At night, beliefs can shift either way. A red eye means awake.' +
             '</p><p>Drag to explore. Scroll to zoom. Space pauses, N skips a phase and V shows today’s pairs. Red trails trace awakenings, blue trails trace reversals. Open the counter for results.' +
-            '</p><p class="mute">Offline preview with scripted lines and weighted random changes favoring awakening. No live AI, audio or API calls.' +
+            '</p><p class="mute">' +
+            (recording
+                ? 'Recorded Haru-4B conversations. Click a resident to hear that pair. Text comes from Haru tokens and may differ from speech. DeepSeek Flash evaluated the nightly changes.'
+                : 'Offline preview with scripted lines and weighted random changes favoring awakening. No live AI, audio or API calls.') +
             '</p>';
     } else if (kind === 'reset') {
-        html +=
-            '<h2>A new timeline?' +
-            '</h2><p>Return to day one with new pairings. This clears all memories.' +
-            '</p>';
+        html += recording
+            ? '<h2>Replay?</h2><p>Return to the first morning.</p>'
+            : '<h2>A new timeline?</h2><p>Return to day one with new pairings. This clears all memories.</p>';
     } else {
         const count = town.count,
             diff = town.rounds.at(-1);
         html +=
             '<h2>' +
-            (finished ? (count > 128 ? 'The town awoke' : 'Reality held') : copy.results) +
+            (finished
+                ? count > 128
+                    ? 'The town awoke'
+                    : recording
+                      ? 'End of recording'
+                      : 'Reality held'
+                : copy.results) +
             '</h2><p>' +
             'Day ' +
             town.day +
@@ -271,7 +334,9 @@ function panel(kind) {
             (diff ? '<p>+' + diff.gained + ' awakened  −' + diff.lost + ' reverted</p>' : '') +
             '<p>Goal · 129 awake by night 30' +
             '</p><p class="mute">' +
-            'Scripted local simulation. Belief changes are weighted toward awakening.</p>';
+            (recording
+                ? 'Haru-4B replay · DeepSeek Flash verdicts.</p>'
+                : 'Scripted local simulation. Belief changes are weighted toward awakening.</p>');
     }
     const reset = kind === 'reset' || (kind === 'results' && finished);
     $('content').innerHTML =
@@ -279,7 +344,7 @@ function panel(kind) {
         '<button class="gold" data-action="' +
         (reset ? 'new' : 'dismiss') +
         '">' +
-        (reset ? copy.reset : 'Back to town') +
+        (reset ? (recording ? 'Replay' : copy.reset) : 'Back to town') +
         '</button>';
     box.showModal();
 }
@@ -306,6 +371,23 @@ const actions = {
         viewPerson(null);
         home();
     },
+    replayPair: () => {
+        // Rebuild the morning snapshot, even after the night's verdict.
+        const day = town.day;
+        const id = selected.id;
+        town = new Town(recording.seed);
+        for (let d = 1; d < day; d++) {
+            attachDay(town, recording);
+            town.resolve(recording.days[d - 1]);
+            town.nextDay();
+        }
+        attachDay(town, recording);
+        time = 0;
+        speed = 1;
+        finished = false;
+        place(map, town, time, false, CYCLE);
+        viewPerson(town.people[id]);
+    },
     partner: () => viewPerson(selected === selected.pair.a ? selected.pair.b : selected.pair.a),
     talk: () => {
         tab = 'talk';
@@ -316,7 +398,7 @@ const actions = {
         lastUI = '';
     },
     speed: () => {
-        speed = speed === 8 ? 1 : speed * 2;
+        speed = speed === (recording ? 2 : 8) ? 1 : speed * 2;
         lastUI = '';
     },
     play,
@@ -335,7 +417,8 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (!e.repeat) actions[action]();
 });
-$('quote').onclick = () => viewPerson((selected || town.people[0]).pair[lineNo() === 1 ? 'b' : 'a']);
+$('quote').onclick = () =>
+    viewPerson(focused()[(recording ? focused().turns[lineNo()]?.[1] === 1 : lineNo() === 1) ? 'b' : 'a']);
 
 function zoom(factor, px = innerWidth / 2, py = innerHeight / 2) {
     exploring = true;
@@ -434,6 +517,17 @@ function updateUI() {
             nameTag(today) +
             '</b>';
     }
+    $('audioStatus').hidden = !recording || lens || !day || (!!selected && !audioError);
+    if (recording) {
+        const { a, b } = focused();
+        $('audioStatus').textContent =
+            audioError ||
+            (running ? 'Listening to ' : 'Play to hear ') +
+                a.name.split(' ')[0] +
+                ' + ' +
+                b.name.split(' ')[0] +
+                ' · Click a pair to switch';
+    }
     $('date').textContent = (day ? 'Day ' : 'Night ') + pad(town.day);
     $('celestial').innerHTML = icon(day ? 'sun' : 'moon');
     $('play').innerHTML =
@@ -447,7 +541,9 @@ function updateUI() {
         const result = town.rounds.at(-1);
         $('night').innerHTML =
             state === 'night'
-                ? 'Nightfall · Reflecting…'
+                ? recording
+                    ? 'Nightfall · DeepSeek Flash'
+                    : 'Nightfall · Reflecting…'
                 : 'Night report<small>+' + result.gained + ' awake  −' + result.lost + ' reverted</small>';
     }
     story();
@@ -455,18 +551,26 @@ function updateUI() {
 
 function bubble() {
     const pair = (selected || town.people[0]).pair;
-    const p = pair[lineNo() === 1 ? 'b' : 'a'];
+    const turn = pair.turns?.[lineNo()];
+    const p = pair[(recording ? turn?.[1] === 1 : lineNo() === 1) ? 'b' : 'a'];
     const box = $('quote'),
         x = screenX(p),
         y = screenY(p) - camera.zoom * 38 - 9;
     box.hidden =
-        lens || phase() !== 'day' || (!selected && camera.zoom < 1.4) || x < 55 || x > innerWidth - 110 || y < 150;
+        (recording && (!turn || time - turn[0] / 7.5 > 3)) ||
+        lens ||
+        phase() !== 'day' ||
+        (!selected && camera.zoom < 1.4) ||
+        x < 55 ||
+        x > innerWidth - 110 ||
+        y < 150;
     if (!box.hidden) {
         const tail = Math.min(x - 12, opening() ? 95 : mobile() ? 80 : 60);
         box.style.setProperty('--tail', tail + 'px');
         box.style.left = x + 'px';
         box.style.top = y + 'px';
-        const text = p.pair.lines[lineNo()];
+        const line = recording ? turn[2] : p.pair.lines[lineNo()];
+        const text = line.length > 90 ? line.slice(0, 87).trimEnd() + '…' : line;
         if (box.textContent !== text) box.textContent = text;
     }
     for (const [id, actor] of [
@@ -530,7 +634,9 @@ function frame(now) {
         burst: phase() === 'reveal' ? Math.max(0, 1 - (time - DAY - NIGHT) / 1.8) : 0,
     });
     updateUI();
+    syncAudio();
     bubble();
 }
-place(map, town, time, !reduced && !finished);
+attachDay(town, recording);
+place(map, town, time, !reduced && !finished, CYCLE);
 requestAnimationFrame(frame);

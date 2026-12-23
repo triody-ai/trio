@@ -13,7 +13,7 @@
     <header>
         <button id="brand" class="box" data-action="guide">
             <i data-icon="eye"></i>
-            <span>AWAKENING<small>TRIO <b>✦</b> <span>LOCAL PREVIEW</span></small></span>
+            <span>AWAKENING<small>TRIO <b>✦</b> <span id="mode">LOCAL PREVIEW</span></small></span>
         </button>
         <div id="clock" class="box">
             <i id="celestial" data-icon="sun"></i>
@@ -44,6 +44,7 @@
             <button data-action="memories">Memories</button>
         </div>
         <div id="story"></div>
+        <button id="listenAgain" data-action="replayPair" hidden>↻ Replay this pair</button>
         <button id="partner" data-action="partner"></button>
     </aside>
     <section id="night" hidden class="box" aria-live="polite"></section>
@@ -53,6 +54,7 @@
         <button data-action="minus"><i data-icon="minus"></i></button>
         <button data-action="home"><i data-icon="focus"></i></button>
     </div>
+    <div id="audioStatus" hidden></div>
     <footer>
         <button id="tally" class="box" data-action="results">
             <span class="row"><i data-icon="eye"></i><span>Awake</span>

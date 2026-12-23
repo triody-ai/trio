@@ -1,4 +1,4 @@
-// Offline preview. No language model, transcript upload or secret in this client.
+// Shared town state. Only the offline preview uses the scripted scenes and conversion odds.
 export const SIZE = 256;
 export const DAYS = 30;
 export const DAY = 12,
@@ -166,7 +166,7 @@ export class Town {
 
     // Resolve from the same morning snapshot. Never use a newly converted
     // resident to influence another decision in the current round.
-    resolve() {
+    resolve(recording) {
         if (this.rounds.length === this.day) return this.rounds.at(-1);
         let gained = 0,
             lost = 0;
@@ -174,12 +174,16 @@ export class Town {
             const mixed = a.awake !== b.awake;
             const strength = (p) => (p.trait === 4 ? 0.12 : 0) + (p.trait === 7 ? 0.06 : 0);
             const openness = (p) => [0.08, -0.15, -0.05, 0.1, 0, -0.12, 0.15, 0.04][p.trait];
-            // Deliberately biased for a short visual demo, not an experiment.
-            const wakes = mixed && this.rng() < 0.76 + strength(a) + openness(b);
-            const sleeps = mixed && a.id !== 0 && this.rng() < 0.16 + strength(b) + openness(a);
+            // The preview favors awakening. A recording uses only the stored verdicts.
+            const changeB = recording
+                ? Object.hasOwn(recording.changes, b.id)
+                : mixed && this.rng() < 0.76 + strength(a) + openness(b);
+            const changeA = recording
+                ? a.id !== 0 && Object.hasOwn(recording.changes, a.id)
+                : mixed && a.id !== 0 && this.rng() < 0.16 + strength(b) + openness(a);
             for (const [p, other, change] of [
-                [a, b, sleeps],
-                [b, a, wakes],
+                [a, b, changeA],
+                [b, a, changeB],
             ]) {
                 const before = p.awake;
                 if (change) p.awake = !before;
@@ -190,7 +194,10 @@ export class Town {
                     before,
                     awake: p.awake,
                     other: other.id,
-                    reason: scenes[topic][p.awake ? 3 : 4],
+                    reason: recording
+                        ? (recording.changes[p.id] ?? (p.id === 0 ? 'Fixed belief.' : 'No clear change.'))
+                        : scenes[topic][p.awake ? 3 : 4],
+                    turns: p.pair.turns,
                     lines: p.pair.lines,
                     first: p === a,
                 });

@@ -728,10 +728,10 @@ export function art() {
     return map;
 }
 
-export function place(map, town, time, animate = true) {
+export function place(map, town, time, animate = true, cycle = CYCLE) {
     // Stage departures on the last stretch of night and arrivals at dawn.
     // Nova stays at the fountain while the other residents change places.
-    const leave = animate && town.count <= 128 ? Math.max(0, 1 - (CYCLE - time) / 1.35) : 0;
+    const leave = animate && town.count <= 128 ? Math.max(0, 1 - (cycle - time) / 1.35) : 0;
     const enter = animate && town.day > 1 ? Math.max(0, 1 - time / 2.2) : 0;
     town.pairs.forEach(({ a, b }, idx) => {
         const [x, y] = map.spots[idx];
