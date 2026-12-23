@@ -86,7 +86,7 @@ def main():
     parser.add_argument("--voice", default="serena")
     parser.add_argument("--instructions", default="")
     parser.add_argument("--language", choices=("en", "zh"), default="en")
-    parser.add_argument("--drain-ms", type=int, default=8000)
+    parser.add_argument("--drain-ms", type=int, default=24000, help="maximum extra input silence in ms (0–30000)")
     args = parser.parse_args()
     if args.wav.resolve() == args.out.resolve():
         parser.error("input and output must be different files")

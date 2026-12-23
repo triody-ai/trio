@@ -116,6 +116,12 @@ def configure_talker(args, argv):
     """Isolate runtime FX tracing from the encoder, including old short-warmup commands."""
     if not args.talker_procs or not args.dots_optimize:
         return
+    if args.warmup_patches < 499:
+        print(
+            "[trio] short Talker warmup can trigger live compilation during long replies. "
+            "Use --warmup-patches 499 for sustained calls.",
+            flush=True,
+        )
     explicit = any(arg.split("=", 1)[0] == "--talker-mode" for arg in argv)
     if args.talker_mode == "thread" and (not explicit or args.warmup_patches < 499):
         # FX installs process-wide Module.__call__ wrappers. A cache bucket first

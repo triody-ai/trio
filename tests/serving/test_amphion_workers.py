@@ -25,6 +25,13 @@ def test_compiler_isolation(mode, warmup, argv, expected):
     assert args.talker_mode == expected
 
 
+def test_short_warmup_warns_even_with_isolated_workers(capsys):
+    args = SimpleNamespace(talker_mode="process", talker_procs=1, dots_optimize=True, warmup_patches=16)
+    configure_talker(args, [])
+    assert "--warmup-patches 499" in capsys.readouterr().out
+    assert args.warmup_patches == 16
+
+
 def server():
     s = WorkerHealth()
     s.engine = SimpleNamespace(thread=Mock())

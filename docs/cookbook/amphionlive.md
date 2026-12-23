@@ -26,9 +26,14 @@ TRIO_AMPHION_PACKED_DIT=1 python -m trio_engine.amphionlive \
   --max-sessions 36 --max-slots 4096 --no-idle-pause \
   --talker-procs 1 --talker-mode process --batched-dots --batched-dit \
   --dit-rows 32 --dit-patches 64 --talker-cache-prefix --ode-steps 10 \
-  --coalesce-ms 3 --cpu-threads 1 --warmup-patches 16 \
+  --coalesce-ms 3 --cpu-threads 1 --warmup-patches 499 \
   --talker-trim-lead-ms 160 --voice-ref voices/serena_en_ref_16k.wav
 ```
+
+Keep the full 499-patch warmup for conversations. Short warmups can
+leave Dots compiling new cache sizes mid-reply. On an A100 we observed
+a Talker CUDA failure during a four-voice test with 16 warmup patches.
+Process isolation alone did not prevent that failure under CUDA MPS.
 
 The 36 slots limit admission. They do not guarantee 36 simultaneous
 realtime calls. Start with fewer slots on smaller cards. Leave the server
@@ -44,7 +49,9 @@ python examples/amphionlive.py question.wav --out reply.wav \
 
 The example needs Python 3.11+ and `websockets>=14`. Give it a mono 16 kHz
 PCM16 WAV. It prints the transcript and checks that every input packet
-gets exactly one decision. The output WAV concatenates received speech
+gets exactly one decision. The client allows up to 24 seconds of additional
+model time to finish a reply. Use `--drain-ms 0` to hang up after the last
+microphone decision. The output WAV concatenates received speech
 patches. It omits gaps and cannot retract a patch already written to disk.
 
 ## Choose a client
