@@ -27,14 +27,14 @@ test('recorded beliefs bypass preview odds, protect #000 and feed tomorrow’s c
     assert.deepEqual(town.resolve(round), { gained: 1, lost: 0, count: 2 });
     assert.equal(a.awake, true);
     assert.equal(b.awake, true);
-    assert.match(before, /is real/);
+    assert.doesNotMatch(before, /simulat|virtual|computer|real world/i);
     town.nextDay();
     const next = b.pair.a === b ? b.pair.b : b.pair.a;
     assert.notEqual(next, a);
     const after = card(b, next, true);
     assert.match(after, /is a computer simulation/);
-    assert.ok(after.includes(next.name));
-    assert.match(after, /This town is simulated/);
+    assert.ok(after.includes(next.name.split(' ')[0]));
+    assert.match(after, /Persuade your friend/);
 });
 
 test('a recording must bind to the right pair and transcript clock', () => {
@@ -50,6 +50,7 @@ test('a recording must bind to the right pair and transcript clock', () => {
 test('night judge skips incomplete exchanges and sends only compact batches', async () => {
     const { town } = sample();
     const pairs = town.pairs.slice(0, 34);
+    for (const pair of pairs) pair.a.awake = true;
     pairs[1].turns.pop();
     let calls = 0;
     const result = await judge(pairs, 'test', async (url, options) => {
@@ -59,7 +60,8 @@ test('night judge skips incomplete exchanges and sends only compact batches', as
         assert.ok(!options.body.includes('Nova Reed'));
         const rows = JSON.parse(payload.messages[1].content);
         assert.equal(rows.length, calls === 1 ? 32 : 1);
-        const changes =
+        assert.ok(rows.every((row) => row.length === 2));
+        const stances =
             calls === 1
                 ? [
                       [0, 'A', 'R', 'This town is simulated.'],
@@ -67,7 +69,7 @@ test('night judge skips incomplete exchanges and sends only compact batches', as
                   ]
                 : [];
         return Response.json({
-            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ changes }) } }],
+            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ stances }) } }],
             usage: { prompt_tokens: 90, completion_tokens: 10 },
         });
     });
@@ -82,9 +84,9 @@ test('night judge skips incomplete exchanges and sends only compact batches', as
         [0, 'B', 'S', 'Invented evidence'],
         [0, 'A', 'R', 'This town is simulated.'],
     ]) {
-        assert.equal(decisions(rows, { changes: [entry] }, pairs).size, 0);
+        assert.equal(decisions(rows, { stances: [entry] }, pairs).size, 0);
     }
-    for (const changes of [
+    for (const stances of [
         [[1, 'B', 'S', 'skipped']],
         [[0, 'C', 'S', 'wrong']],
         [
@@ -92,6 +94,65 @@ test('night judge skips incomplete exchanges and sends only compact batches', as
             [0, 'B', 'S', 'You convinced me.'],
         ],
     ]) {
-        assert.throws(() => decisions(rows, { changes }, pairs));
+        assert.throws(() => decisions(rows, { stances }, pairs));
     }
+});
+
+test('a mundane pair never receives the premise or sends a transcript for judgment', async () => {
+    const { town } = sample();
+    const ordinary = town.pairs.slice(1);
+    const openings = new Set();
+    for (const { a, b } of ordinary) {
+        const first = card(a, b, true);
+        const second = card(b, a, false);
+        assert.doesNotMatch(first + second, /simulat|computer|virtual|proof|belief|reality/i);
+        assert.match(first, /You open with the question/);
+        openings.add(first.split('[Situation]')[1]);
+    }
+    assert.ok(openings.size >= 20);
+    assert.equal(evidence(town.pairs).length, 1);
+    const result = await judge(ordinary, 'unused', () => assert.fail('ordinary conversations must stay local'));
+    assert.equal(result.usage.requests, 0);
+    assert.deepEqual(result.changes, {});
+    // Even a forged response cannot change two ordinary residents.
+    assert.equal(decisions([[0]], { stances: [[0, 'B', 'S', 'You convinced me.']] }, ordinary).size, 0);
+});
+
+test('one speaker can persuade the other and later change their own mind', () => {
+    const { town, round } = sample();
+    const first = town.pairs[0];
+    round.changes[first.b.id] = 'You convinced me.';
+    town.resolve(round);
+    town.nextDay();
+    const { a, b } = first.b.pair;
+    assert.equal(a, first.b);
+    assert.match(card(a, b, true), /Our town is a simulation/);
+    assert.doesNotMatch(card(b, a, false), /simulat|virtual|computer/i);
+    assert.match(card(b, a, false), /Listen to your friend first/);
+    a.pair.turns = [
+        [1, 0, 'I believe the town is real.'],
+        [32, 1, 'I agree.'],
+    ];
+    const pairs = [a.pair];
+    const changes = Object.fromEntries(
+        decisions(evidence(pairs), { stances: [[0, 'A', 'R', 'I believe the town is real.']] }, pairs)
+    );
+    assert.deepEqual(town.resolve({ changes }), { count: 1, gained: 0, lost: 1 });
+    assert.doesNotMatch(card(a, b, true), /simulat|virtual|computer/i);
+});
+
+test('an explicit answer can carry a belief without repeating the question', () => {
+    const { town } = sample();
+    const pair = town.pairs[0];
+    pair.turns = [
+        [2, 0, 'Our town is a simulation. Do you believe me?'],
+        [25, 1, 'Yes, I believe you.'],
+    ];
+    const rows = evidence([pair]);
+    assert.deepEqual(rows, [[0, 'A:Our town is a simulation. Do you believe me? B:Yes, I believe you.']]);
+    const reply = { stances: [[0, 'B', 'S', 'Yes, I believe you.']] };
+    assert.equal(decisions(rows, reply, [pair]).get(pair.b.id), 'Yes, I believe you.');
+    pair.b.awake = true;
+    assert.equal(decisions(rows, reply, [pair]).size, 0);
+    assert.equal(decisions(rows, { stances: [] }, [pair]).size, 0);
 });

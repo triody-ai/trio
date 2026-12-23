@@ -58,7 +58,7 @@ async function capture(cards) {
 const town = new Town();
 const manifest = { seed: 42, seconds: 24, days: [] };
 
-// Retry only missed exchanges and the featured pair's slow opening.
+// Check the audio on every pair. Text can precede speech or arrive at the cutoff.
 // Never select a take based on its verdict.
 function speakers(turns) {
     return new Set(turns.filter((t) => /[a-z]/i.test(t[2])).map((t) => t[1])).size;
@@ -67,13 +67,21 @@ function speakers(turns) {
 function coverage(row) {
     return Math.min(6, ...row.active);
 }
+function excess(row) {
+    // 7.5 frames per second. Prefer a quick start and short mutual pauses.
+    return Math.max(0, row.lead - 11) + Math.max(0, row.gap - 21);
+}
+function retry(row) {
+    return speakers(row.turns) < 2 || coverage(row) < 6 || excess(row) > 0;
+}
 function better(take, old) {
     if (!old.turns.length) return true;
-    const diff = speakers(take.turns) - speakers(old.turns) || coverage(take) - coverage(old);
+    const diff =
+        speakers(take.turns) - speakers(old.turns) || coverage(take) - coverage(old) || excess(old) - excess(take);
     return diff > 0 || (diff === 0 && take.turns.length && take.turns[0][0] < old.turns[0][0]);
 }
 // Bump when judge instructions or validation rules change.
-const judgeVersion = 2;
+const judgeVersion = 5;
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 async function record(day, pairs) {
@@ -83,17 +91,22 @@ async function record(day, pairs) {
         const key = hash(cards[i]);
         const previous = cache?.days[day - 1]?.records[i];
         const row = { ids: [a.id, b.id], key, turns: [], active: [0, 0] };
-        if (previous?.active && previous.key === key && previous.ids[0] === a.id && previous.ids[1] === b.id) {
+        if (
+            previous?.gap != null &&
+            previous.key === key &&
+            previous.ids[0] === a.id &&
+            previous.ids[1] === b.id
+        ) {
             await copyFile(reuse + '/' + day + '-' + i + '.ogg', out + '/' + day + '-' + i + '.ogg');
             row.turns = previous.turns;
             row.active = previous.active;
+            row.gap = previous.gap;
+            row.lead = previous.lead;
         }
         records.push(row);
     }
     for (let pass = 0; pass < attempts; pass++) {
-        const pending = records.flatMap((row, i) =>
-            speakers(row.turns) < 2 || coverage(row) < 6 || (i === 0 && row.turns[0][0] > 15) ? [i] : []
-        );
+        const pending = records.flatMap((row, i) => (retry(row) ? [i] : []));
         if (!pending.length) break;
         console.log('Day', day, 'pass', pass + 1, 'recording', pending.length, 'pairs.');
         for (let start = 0; start < pending.length; start += group) {
@@ -108,13 +121,15 @@ async function record(day, pairs) {
                 await writeFile(out + '/' + day + '-' + i + '.ogg', audio);
                 records[i].turns = turns;
                 records[i].active = active;
+                records[i].lead = take.lead;
+                records[i].gap = take.gap;
             }
         }
     }
-    const incomplete = records.filter((r) => speakers(r.turns) < 2 || coverage(r) < 6);
+    const incomplete = records.filter(retry);
     if (incomplete.length)
         console.warn(
-            'Short or one-sided exchanges after retries:',
+            'Quiet or one-sided exchanges after retries:',
             incomplete.map((r) => r.ids)
         );
     records.forEach((r, i) => (pairs[i].turns = r.turns));

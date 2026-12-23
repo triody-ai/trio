@@ -18,6 +18,26 @@ RATE = 24000
 SAMPLES = 3200
 SILENT = {248076, 248071}  # Haru-4B PAD/EOP
 OPENING = bytes(SAMPLES * 2)
+CLIP_FRAMES = 180
+EXTRA_FRAMES = 45
+
+
+def keep_frames(quiet):
+    """Cut common pauses from a longer exchange without cutting words or changing speed."""
+    # Retain a little room tone on each side of a cut. Use extra material
+    # only to compensate for silence, never drop one speaker independently.
+    edges = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
+    gaps = [(int(a), int(b)) for a, b in edges if a < CLIP_FRAMES + EXTRA_FRAMES]
+    keep = np.ones(len(quiet), dtype=bool)
+    budget = len(quiet) - CLIP_FRAMES
+    # Opening silence has priority, followed by the longest mutual pauses.
+    for start, stop in sorted(gaps, key=lambda g: (g[0] != 0, g[0] - g[1])):
+        trim = min(budget, stop - start - (2 if start == 0 else 8))
+        if trim > 0:
+            cut = start if start == 0 else start + (stop - start - trim) // 2
+            keep[cut : cut + trim] = False
+            budget -= trim
+    return np.flatnonzero(keep)[:CLIP_FRAMES]
 
 
 async def exchange(ws, message, expected):
@@ -39,11 +59,21 @@ async def frame(ws, pcm):
 
 
 def encode(tracks, tokenizer):
-    # Keep the frame timestamp and speaker of each contiguous text run.
+    channels = [np.frombuffer(b"".join(pcm for pcm, _ in track), dtype="<i2") for track in tracks]
+    stereo = np.stack(channels, axis=1).astype(np.float32).reshape(-1, SAMPLES, 2) / 32768
+    power = np.mean(stereo**2, axis=1)
+    silent = np.array([all(token in SILENT for _, token in pair) for pair in zip(*tracks, strict=True)])
+    indices = keep_frames(silent & (power.max(axis=1) < 0.000025))
+    stereo = stereo[indices].reshape(-1, 2)
+    active = power[indices] > 0.0001
+    voiced = np.flatnonzero(active.any(axis=1))
+    lead = int(voiced[0]) if voiced.size else CLIP_FRAMES
+    gap = int(np.diff(np.r_[-1, voiced, CLIP_FRAMES]).max()) - 1
+
+    # Apply the same frame map to captions and both channels.
     turns = []
-    channels = []
-    for side, track in enumerate(tracks):
-        channels.append(np.frombuffer(b"".join(pcm for pcm, _ in track), dtype="<i2"))
+    for side, original in enumerate(tracks):
+        track = [original[i] for i in indices]
         tokens = []
         for index, (_, token) in enumerate([*track, (None, None)]):
             if token is not None and token not in SILENT:
@@ -54,13 +84,16 @@ def encode(tracks, tokenizer):
                     turns.append([index - len(tokens), side, text])
                 tokens.clear()
     # Keep the two voices separate, with some crossfeed for headphone users.
-    stereo = np.stack(channels, axis=1).astype(np.float32) / 32768
-    # Text tokens can arrive at the cutoff before any corresponding speech.
-    power = np.mean(stereo.reshape(-1, SAMPLES, 2) ** 2, axis=1)
-    active = (power > 0.0001).sum(axis=0).tolist()
+    active = active.sum(axis=0).tolist()
     out = io.BytesIO()
     soundfile.write(out, 0.78 * stereo + 0.22 * stereo[:, ::-1], RATE, format="OGG", subtype="VORBIS")
-    return {"turns": sorted(turns), "active": active, "ogg": base64.b64encode(out.getvalue()).decode()}
+    return {
+        "turns": sorted(turns),
+        "active": active,
+        "lead": lead,
+        "gap": gap,
+        "ogg": base64.b64encode(out.getvalue()).decode(),
+    }
 
 
 async def conversation(args, cards, tokenizer):
@@ -77,7 +110,7 @@ async def conversation(args, cards, tokenizer):
         )
         tracks = ([], [])
         left = right = OPENING
-        for _ in range(180):
+        for _ in range(CLIP_FRAMES + EXTRA_FRAMES):
             # Both consume the opposite side's *previous* frame. No turn taking or microphone.
             a, b = await asyncio.gather(frame(sockets[0], right), frame(sockets[1], left))
             left, right = a[0], b[0]

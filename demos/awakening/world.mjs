@@ -107,11 +107,22 @@ const scenes = [
     ],
 ];
 
+const errands = [
+    ['Have you seen my orange cat?', 'Try the bakery window.', 'Of course. He loves that warm ledge.'],
+    ['What should we bring to the picnic?', 'Lemonade and a blanket.', 'I have a giant blue one.'],
+    ['Should I enter the talent show?', 'Can you still juggle?', 'Only with soft fruit.'],
+    ['What is growing in your garden?', 'Way too many tomatoes.', 'I can make soup!'],
+    ['Who makes the best coffee here?', 'The little cart by the bridge.', 'Let’s go before it rains.'],
+    ['Have you tried the new ice cream?', 'The peach flavor sold out.', 'I’ll get there early tomorrow.'],
+    ['What should I name my new puppy?', 'Does he have spots?', 'Just one. Right on his nose.'],
+    ['Should we go fishing?', 'I can get a boat.', 'I’ll bring breakfast.'],
+];
+
 function dialogue(topic, first, second) {
     const [question, reply, evidence] = scenes[topic];
     if (first.awake && !second.awake) return [question, reply, evidence];
     if (first.awake) return [question, 'I noticed that too. Tell me more.', evidence];
-    return [question, reply, 'You’re right. I’m overthinking it.'];
+    return errands[topic];
 }
 
 export class Town {
@@ -172,6 +183,7 @@ export class Town {
             lost = 0;
         for (const { a, b, topic } of this.pairs) {
             const mixed = a.awake !== b.awake;
+            const everyday = !a.awake && !b.awake;
             const strength = (p) => (p.trait === 4 ? 0.12 : 0) + (p.trait === 7 ? 0.06 : 0);
             const openness = (p) => [0.08, -0.15, -0.05, 0.1, 0, -0.12, 0.15, 0.04][p.trait];
             // The preview favors awakening. A recording uses only the stored verdicts.
@@ -196,7 +208,9 @@ export class Town {
                     other: other.id,
                     reason: recording
                         ? (recording.changes[p.id] ?? (p.id === 0 ? 'Fixed belief.' : 'No clear change.'))
-                        : scenes[topic][p.awake ? 3 : 4],
+                        : everyday
+                          ? 'Just catching up.'
+                          : scenes[topic][p.awake ? 3 : 4],
                     turns: p.pair.turns,
                     lines: p.pair.lines,
                     first: p === a,
