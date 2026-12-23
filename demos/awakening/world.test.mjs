@@ -60,3 +60,16 @@ test('the same seed replays the same meetings and outcomes', () => {
     assert.deepEqual(run(42), run(42));
     assert.notDeepEqual(run(42)[0], run(43)[0]);
 });
+
+test('every resident meets 30 different partners across multiple timelines', () => {
+    for (const seed of [0, 1, 42, 431, 65535]) {
+        const town = new Town(seed);
+        for (let i = 0; i < DAYS; ++i) {
+            town.resolve();
+            town.nextDay();
+        }
+        for (const p of town.people) {
+            assert.equal(new Set(p.history.map((m) => m.other)).size, DAYS, p.name);
+        }
+    }
+});

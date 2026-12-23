@@ -1,6 +1,6 @@
 // A small pixel-art atlas drawn once at map resolution. Coordinates are in
 // world pixels. Buildings use the midpoint of the front step as their origin.
-import { random } from './world.mjs';
+import { random, CYCLE } from './world.mjs';
 
 export const W = 1760,
     H = 1250;
@@ -728,19 +728,24 @@ export function art() {
     return map;
 }
 
-export function place(map, town, time) {
-    const approach = Math.max(0, 1 - time / 3);
+export function place(map, town, time, animate = true) {
+    // Stage departures on the last stretch of night and arrivals at dawn.
+    // Nova stays at the fountain while the other residents change places.
+    const leave = animate && town.count <= 128 ? Math.max(0, 1 - (CYCLE - time) / 1.35) : 0;
+    const enter = animate && town.day > 1 ? Math.max(0, 1 - time / 2.2) : 0;
     town.pairs.forEach(({ a, b }, idx) => {
         const [x, y] = map.spots[idx];
         for (const [p, side] of [
             [a, -1],
             [b, 1],
         ]) {
-            const stride = idx === 0 ? 0 : Math.round(approach * (3 + (p.id % 5)));
+            const distance = p.id === 0 ? 0 : Math.max(leave, enter);
+            const stride = Math.round(distance * (idx === 0 ? 34 : 9 + (p.id % 6)));
             p.x = x + side * (13 + stride);
-            p.y = y + Math.round(stride * 0.4);
-            p.walking = stride > 0;
+            p.y = y + Math.round(stride * (idx === 0 ? 0.24 : leave > 0 ? 0.18 : -0.12));
+            p.walking = distance > 0;
             p.side = side;
+            p.departing = leave > 0 && p.id !== 0;
         }
     });
 }
@@ -797,8 +802,9 @@ export function draw(ctx, map, town, view) {
         for (const { a, b } of town.pairs) {
             if (!visible(a.x, a.y)) continue;
             const awake = a.awake || b.awake;
-            rect(a.x, a.y - 10, b.x - a.x, overview ? 3 : 1, awake ? '#ff5949' : '#c9eade99');
-            rect(a.x + (((t + a.id) * 15) % 26), a.y - 11, 3, 3, awake ? '#ffeb96' : 'white');
+            line(a.x, a.y - 10, b.x, b.y - 10, awake ? '#ff5949' : '#c9eade99', overview ? 3 : 1);
+            const u = (t * 0.65 + a.id) % 1;
+            rect(a.x + (b.x - a.x) * u, a.y - 11 + (b.y - a.y) * u, 3, 3, awake ? '#ffeb96' : 'white');
         }
     }
     for (const p of town.people) {
@@ -823,7 +829,7 @@ export function draw(ctx, map, town, view) {
         }
         c.save();
         c.translate(x, y);
-        c.scale(-p.side, 1);
+        c.scale(p.departing ? p.side : -p.side, 1);
         c.globalAlpha = 1 - night * (p.awake ? 0 : 0.19);
         c.drawImage(map.actors[p.id], -10, -23);
         c.restore();

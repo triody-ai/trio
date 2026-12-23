@@ -1,8 +1,8 @@
 // Offline preview. No language model, transcript upload or secret in this client.
 export const SIZE = 256;
 export const DAYS = 30;
-export const DAY = 18,
-    NIGHT = 6,
+export const DAY = 12,
+    NIGHT = 4,
     REVEAL = 3;
 export const CYCLE = DAY + NIGHT + REVEAL;
 
@@ -50,11 +50,11 @@ export const traits = [
 // A scene has a question, an ordinary explanation and two possible readings.
 const scenes = [
     [
-        ['What if none of this is real?', '如果这一切都不是真的呢？'],
-        ['You fixed my watch. I saw you do it.', '你修好了我的表。我亲眼看见的。'],
+        ['We live in a simulation.', '我们活在模拟世界里。'],
+        ['Prove it.', '你怎么证明？'],
         ['Look. Every watch skipped the same second.', '你看，每一块表都跳过了同一秒。'],
         ['The clocks skipped a second together.', '所有的表同时跳过了一秒。'],
-        ['I remember the watch being repaired.', '我还记得那块表被修好的过程。'],
+        ['The clocks share a time signal.', '所有钟表都接收同一个报时信号。'],
     ],
     [
         ['Do you remember arriving here?', '你还记得自己怎么来到这里的吗？'],
@@ -139,6 +139,19 @@ export class Town {
         }
         // Keep the clockmaker in the square. Shuffle everyone else, including the partner.
         pool.unshift(this.people[0]);
+        // Repair repeats without retrying the whole shuffle. Each member rules
+        // out at most 29 other pairs, leaving plenty of valid swaps among 127.
+        const met = (a, b) => a.history.some((m) => m.other === b.id);
+        for (let i = 0; i < SIZE; i += 2) {
+            const a = pool[i],
+                b = pool[i + 1];
+            if (!met(a, b)) continue;
+            for (let j = 0; j < SIZE; j += 2) {
+                if (i === j || met(a, pool[j + 1]) || met(b, pool[j])) continue;
+                [pool[i + 1], pool[j + 1]] = [pool[j + 1], b];
+                break;
+            }
+        }
         this.pairs = [];
         for (let i = 0; i < SIZE; i += 2) {
             let a = pool[i],

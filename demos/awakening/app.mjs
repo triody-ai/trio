@@ -66,8 +66,12 @@ const tr = (en, zh) => (lang ? zh : en);
 const str = (key) => copy[key][lang];
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
+const nameTag = (p) => p.name.split(' ')[0] + ' #' + pad(p.id, 3);
 const phase = () => (time < DAY ? 'day' : time < DAY + NIGHT ? 'night' : 'reveal');
-const lineNo = () => Math.min(2, Math.floor(time / (DAY / 3)));
+const lineNo = () => (time < (town.day === 1 ? 2.8 : 5) ? 0 : time < 8 ? 1 : 2);
+const opening = () => town.day === 1 && time < 2.7 && !selected && !lens && !exploring;
+const changing = () => town.day > 1 && time < 4 && !lens && (!exploring || !!selected);
+let exploring = false;
 const speaking = (p) => (lineNo() === 1 ? p.pair.b === p : p.pair.a === p);
 const changed = (p) => p.history.filter((m) => m.before !== m.awake).length;
 const reduced = matchMedia('(prefers-reduced-motion:reduce)').matches;
@@ -87,6 +91,14 @@ function constrain(v) {
     v.y = dy > H / 2 ? H / 2 : clamp(v.y, dy, H - dy);
 }
 function home() {
+    if (opening()) {
+        const [x, y] = map.spots[0];
+        target.zoom = clamp(innerHeight / 183, 2.4, mobile() ? 3.5 : 5);
+        target.x = x;
+        target.y = y - (innerHeight * 0.18) / target.zoom;
+        constrain(target);
+        return;
+    }
     target.zoom = normalZoom();
     target.x = W / 2;
     target.y = H / 2 - (mobile() ? 5 : 31);
@@ -96,6 +108,11 @@ home();
 Object.assign(camera, target);
 function setLanguage() {
     document.documentElement.lang = tr('en', 'zh');
+    $('hook').innerHTML = tr(
+        '<em>256</em> AIs. Only <strong>one</strong> knows.',
+        '<em>256</em> 个 AI，只有<strong>她</strong>知道真相'
+    );
+    $('challenge').textContent = tr('Can she wake the majority?', '她能唤醒超过半数的居民吗？');
     $('lang').textContent = tr('中', 'EN');
     for (const el of document.querySelectorAll('[data-t]')) el.textContent = str(el.dataset.t);
     for (const el of document.querySelectorAll('[data-action]')) {
@@ -115,6 +132,7 @@ setLanguage();
 
 function viewPerson(p) {
     if (p && lens) setLens(false);
+    if (p) exploring = false;
     selected = p;
     hover = null;
     tab = 'talk';
@@ -133,6 +151,7 @@ function follow() {
     constrain(target);
 }
 function setLens(on) {
+    exploring = false;
     lens = on;
     document.body.classList.toggle('truth', on);
     $('lens').setAttribute('aria-pressed', String(on));
@@ -199,7 +218,9 @@ function story() {
 
 function advance(to) {
     if (finished) return;
+    const wasOpening = opening();
     time = to;
+    if (wasOpening && !opening()) home();
     if (time >= DAY + NIGHT && town.rounds.length < town.day) {
         town.resolve();
         if (town.count > 128 && !selected) setLens(true);
@@ -215,7 +236,7 @@ function advance(to) {
             town.nextDay();
         }
     }
-    place(map, town, time);
+    place(map, town, time, !reduced && !finished);
     if (selected) follow();
 }
 function start(seed) {
@@ -353,6 +374,7 @@ const actions = {
     minus: () => zoom(1 / 1.35),
     lens: () => setLens(!lens),
     close: () => {
+        exploring = false;
         viewPerson(null);
         home();
     },
@@ -388,6 +410,7 @@ document.addEventListener('keydown', (e) => {
 $('quote').onclick = () => viewPerson((selected || town.people[0]).pair[lineNo() === 1 ? 'b' : 'a']);
 
 function zoom(factor, px = innerWidth / 2, py = innerHeight / 2) {
+    exploring = true;
     const old = target.zoom;
     target.zoom *= factor;
     constrain(target);
@@ -428,6 +451,7 @@ scene.onpointermove = (e) => {
         dy = e.clientY - drag.y;
     if (Math.hypot(dx, dy) > 4) drag.moved = true;
     if (!drag.moved) return;
+    exploring = true;
     if (selected) viewPerson(null);
     hover = null;
     scene.style.cursor = 'grabbing';
@@ -439,7 +463,11 @@ scene.onpointermove = (e) => {
 scene.onpointerleave = () => (hover = null);
 scene.onpointercancel = () => (drag = null);
 scene.onpointerup = (e) => {
-    if (drag && !drag.moved) viewPerson(hit(e.clientX, e.clientY));
+    if (drag && !drag.moved) {
+        const person = hit(e.clientX, e.clientY);
+        if (!person && selected) exploring = true;
+        viewPerson(person);
+    }
     drag = null;
     scene.style.cursor = 'grab';
 };
@@ -454,13 +482,31 @@ const clockMinutes = () =>
 function updateUI() {
     const state = phase(),
         day = state === 'day',
-        key = [state, town.day, lang, lineNo(), running, started, speed, finished].join();
+        key = [state, town.day, lang, lineNo(), running, started, speed, finished, opening(), changing()].join();
     const minutes = clockMinutes();
     const clock = pad(Math.floor(minutes / 60)) + ':' + pad(minutes % 60);
     if ($('hour').textContent !== clock) $('hour').textContent = clock;
     $('track').firstChild.style.width = (day ? time / DAY : (time - DAY) / (CYCLE - DAY)) * 100 + '%';
     if (lastUI === key) return;
     lastUI = key;
+    $('opening').hidden = !opening();
+    document.body.classList.toggle('intro', opening());
+    $('change').hidden = !changing();
+    if (changing()) {
+        const focus = selected || town.people[0];
+        const today = focus.pair.a === focus ? focus.pair.b : focus.pair.a;
+        const yesterday = town.people[focus.history.at(-1).other];
+        $('change').innerHTML =
+            '<small>' +
+            focus.name +
+            tr(' · New partner', ' · 更换搭档') +
+            '</small>' +
+            '<span>' +
+            nameTag(yesterday) +
+            '</span> → <b>' +
+            nameTag(today) +
+            '</b>';
+    }
     $('legend').innerHTML =
         '<b>' +
         tr('128 pairs', '128 组对话') +
@@ -508,19 +554,30 @@ function bubble() {
         x = screenX(p),
         y = screenY(p) - camera.zoom * 38 - 9;
     box.hidden =
-        lens ||
-        phase() !== 'day' ||
-        (!selected && town.day > 1 && (!running || camera.zoom < 1.4)) ||
-        x < 55 ||
-        x > innerWidth - 110 ||
-        y < 150;
+        lens || phase() !== 'day' || (!selected && camera.zoom < 1.4) || x < 55 || x > innerWidth - 110 || y < 150;
     if (!box.hidden) {
-        const tail = Math.min(x - 12, mobile() ? 80 : 60);
+        const tail = Math.min(x - 12, opening() ? 95 : mobile() ? 80 : 60);
         box.style.setProperty('--tail', tail + 'px');
         box.style.left = x + 'px';
         box.style.top = y + 'px';
         const text = p.pair.lines[lineNo()][lang];
         if (box.textContent !== text) box.textContent = text;
+    }
+    for (const [id, actor] of [
+        ['leftName', pair.a],
+        ['rightName', pair.b],
+    ]) {
+        const tag = $(id);
+        const pos = screenX(actor) + (actor === pair.a ? -1 : 1) * Math.max(0, 48 - camera.zoom * 13);
+        tag.hidden =
+            lens || camera.zoom < 1.35 || pos < 40 || pos > innerWidth - 40 || screenY(actor) > innerHeight - 100;
+        if (!tag.hidden) {
+            tag.style.left = pos + 'px';
+            tag.style.top = screenY(actor) + 7 + 'px';
+            tag.classList.toggle('awakened', actor.awake);
+            const name = nameTag(actor);
+            if (tag.textContent !== name) tag.textContent = name;
+        }
     }
     const label = $('label');
     label.hidden = !hover || !!drag;
@@ -569,5 +626,5 @@ function frame(now) {
     updateUI();
     bubble();
 }
-place(map, town, time);
+place(map, town, time, !reduced && !finished);
 requestAnimationFrame(frame);

@@ -9,8 +9,10 @@ python3 -m http.server 8764 --bind 127.0.0.1 --directory demos/awakening
 ```
 
 Nova (#000) believes the town is simulated and never changes her mind. Each day the 256
-residents form 128 pairs. Click a resident to follow both sides of a conversation. At night,
-the whole town updates together. Open Memories for the lines and rationale from each night.
+residents form 128 random pairs. Nobody meets the same partner twice in 30 days.
+At dawn, follow the nameplates or compare yesterday’s partner with today’s.
+Click a resident to follow both sides of a conversation. At night, the whole town updates
+together. Open Memories for the lines and rationale from each night.
 The run ends at 129 believers or after 30 nights.
 
 - Drag and zoom to explore. The focus button returns to Nova.
