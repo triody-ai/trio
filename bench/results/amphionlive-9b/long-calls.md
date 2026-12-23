@@ -15,9 +15,9 @@ the legacy shared process use explicit `--talker-mode thread` with full
 warmup. New graphs in that mode still share the encoder's process.
 Use the pinned historical commits to reproduce the original GoodCall runs.
 
-Process mode uses upstream's spawned Dots worker, without the parent
-process's thread-only scheduling and kernel overrides. This costs CUDA
-context memory and can change throughput. If the engine thread or a
+Process mode now installs Trio's Dots batching and vocoder inside each
+spawned worker. The packed DiT and patch clock switches also reach that
+worker. Separate CUDA contexts still cost memory and can change throughput. If the engine thread or a
 Talker worker dies, the server rejects new requests with HTTP 503,
 reports zero capacity and closes existing sockets with code 1011.
 Restart the failed server before admitting new calls.

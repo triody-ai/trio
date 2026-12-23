@@ -95,3 +95,20 @@ def test_healthy_workers_preserve_native_and_realtime_handshakes(path):
     else:
         assert s.wire.socket is ws
         assert json.loads(ws.send.await_args.args[0])["type"] == "session.created"
+
+
+@pytest.mark.parametrize("thread", [False, True])
+def test_batched_talker_groups_frames_in_both_worker_modes(thread):
+    from trio_engine.amphion_batch import TalkerRounds, round_worker
+
+    def inspect(*args):
+        return args[6], args[-1]
+
+    inbox = object()
+    worker = round_worker(inspect)
+    options = {"thread": thread, "batched_dots": True}
+    messages, settings = worker(None, "", "", 0.8, True, 16, inbox, None, 1, "cuda", options)
+    assert isinstance(messages, TalkerRounds) and messages.inbox is inbox
+    assert settings["max_pause"] == 0 and "max_pause" not in options
+    plain, _ = worker(None, "", "", 0.8, True, 16, inbox, None, 1, "cuda", {})
+    assert plain is inbox
