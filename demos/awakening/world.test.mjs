@@ -17,7 +17,7 @@ test('each day is 128 disjoint pairs with one decision per resident at night', (
         for (const { a, b, lines } of town.pairs) {
             assert.equal(a.pair, b.pair);
             assert.equal(lines.length, 3);
-            assert.ok(lines.every((line) => line.length === 2));
+            assert.ok(lines.every((line) => typeof line === 'string' && line.length > 0));
         }
         const result = town.resolve();
         assert.equal(town.resolve(), result);

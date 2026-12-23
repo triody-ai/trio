@@ -8,27 +8,27 @@
     <link rel="stylesheet" href="./town.css">
 </head>
 <body>
-    <canvas id="scene" aria-label="Town map"></canvas>
+    <canvas id="scene" aria-label="Town map. Drag to move, scroll to zoom."></canvas>
     <div id="shade"></div>
     <header>
         <button id="brand" class="box" data-action="guide">
             <i data-icon="eye"></i>
-            <span>AWAKENING<small>TRIO <b>✦</b> <span data-t="preview"></span></small></span>
+            <span>AWAKENING<small>TRIO <b>✦</b> <span>LOCAL PREVIEW</span></small></span>
         </button>
         <div id="clock" class="box">
             <i id="celestial" data-icon="sun"></i>
             <div><strong id="date"></strong><span id="hour"></span><div id="track"><div></div></div></div>
         </div>
         <div id="tools" class="row">
-            <button id="lang" data-action="lang"></button>
             <button data-action="guide"><i data-icon="help"></i></button>
             <button data-action="reset"><i data-icon="reset"></i></button>
             <button data-action="full"><i data-icon="full"></i></button>
         </div>
     </header>
     <div id="opening" hidden>
-        <h1 id="hook"></h1>
-        <div id="challenge"></div>
+        <div id="inspiration">Inspired by <cite>The Truman Show</cite></div>
+        <h1 id="hook"><em>256</em> AIs. Only <strong>one</strong> knows.</h1>
+        <div id="challenge">Can Nova convince 128 more?</div>
     </div>
     <div id="change" class="box" hidden aria-live="polite"></div>
     <div id="leftName" class="nameplate" hidden></div>
@@ -40,14 +40,14 @@
         <div id="profile"><div id="avatar"></div><div><small id="identity"></small><h2 id="who"></h2><div id="details"></div></div></div>
         <div id="belief"></div>
         <div class="row tabs">
-            <button data-action="talk" data-t="talk"></button>
-            <button data-action="memories" data-t="memories"></button>
+            <button data-action="talk">Dialogue</button>
+            <button data-action="memories">Memories</button>
         </div>
         <div id="story"></div>
         <button id="partner" data-action="partner"></button>
     </aside>
     <section id="night" hidden class="box" aria-live="polite"></section>
-    <section class="box" id="legend"></section>
+    <section class="box" id="legend"><b>128 pairs</b><p>Awakened</p><p>Reverted</p></section>
     <div id="camera">
         <button data-action="plus"><i data-icon="plus"></i></button>
         <button data-action="minus"><i data-icon="minus"></i></button>
@@ -55,7 +55,7 @@
     </div>
     <footer>
         <button id="tally" class="box" data-action="results">
-            <span class="row"><i data-icon="eye"></i><span data-t="awake"></span>
+            <span class="row"><i data-icon="eye"></i><span>Awake</span>
                 <span class="numbers"><strong id="count"></strong> / 256</span>
             </span>
             <span id="bar"><span></span></span>
@@ -66,7 +66,7 @@
             <button data-action="skip"><i data-icon="skip"></i></button>
         </div>
         <button id="lens" data-action="lens" aria-pressed="false">
-            <i data-icon="lens"></i><span data-t="lens"></span><kbd>V</kbd>
+            <i data-icon="lens"></i><span>Truth view</span><kbd>V</kbd>
         </button>
     </footer>
     <dialog class="box" id="dialog">

@@ -1,14 +1,15 @@
 # Awakening
 
-A local, silent pixel town for trying out the day/night interaction before connecting models.
-Start a static server from the repository root and open [the town](http://127.0.0.1:8764/)
-or [the Chinese version](http://127.0.0.1:8764/?lang=zh) in Chrome.
+Inspired by *The Truman Show*, this silent pixel town follows Nova, a clockmaker who
+believes her world is a simulation. Can she convince a majority in 30 days?
+
+Start a static server from the repository root and open [the town](http://127.0.0.1:8764/) in Chrome.
 
 ```sh
 python3 -m http.server 8764 --bind 127.0.0.1 --directory demos/awakening
 ```
 
-Nova (#000) believes the town is simulated and never changes her mind. Each day the 256
+Nova (#000) never changes her mind. Each day the 256
 residents form 128 random pairs. Nobody meets the same partner twice in 30 days.
 At dawn, follow the nameplates or compare yesterday’s partner with today’s.
 Click a resident to follow both sides of a conversation. At night, the whole town updates

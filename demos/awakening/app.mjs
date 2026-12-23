@@ -28,28 +28,24 @@ const icon = (k) =>
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
 
 const copy = {
-    preview: ['LOCAL PREVIEW', '本地模拟'],
-    awake: ['Awake', '已觉醒'],
-    lens: ['Truth view', '真相视角'],
-    lang: ['切换为中文', 'Switch to English'],
-    guide: ['Field guide', '玩法说明'],
-    reset: ['New world', '新世界'],
-    full: ['Full screen', '全屏'],
-    plus: ['Zoom in', '放大'],
-    minus: ['Zoom out', '缩小'],
-    home: ['Find Nova', '找到初醒者'],
-    results: ['Belief history', '信仰变化'],
-    play: ['Play / pause · Space', '播放 / 暂停 · 空格'],
-    speed: ['Change speed', '调整速度'],
-    skip: ['Next phase · N', '下一阶段 · N'],
-    talk: ['Dialogue', '对话'],
-    memories: ['Memories', '记忆'],
-    partner: ['Meet partner', '查看对方'],
-    close: ['Stop following', '取消跟随'],
-    dismiss: ['Close', '关闭'],
+    lens: 'Truth view',
+    guide: 'Field guide',
+    reset: 'New world',
+    full: 'Full screen',
+    plus: 'Zoom in',
+    minus: 'Zoom out',
+    home: 'Find Nova',
+    results: 'Belief history',
+    play: 'Play / pause · Space',
+    speed: 'Change speed',
+    skip: 'Next phase · N',
+    talk: 'Dialogue',
+    memories: 'Memories',
+    partner: 'Meet partner',
+    close: 'Stop following',
+    dismiss: 'Close',
 };
-let lang = Number(new URLSearchParams(location.search).get('lang') === 'zh'),
-    town = new Town(),
+let town = new Town(),
     time = 0,
     speed = 1,
     running = false,
@@ -62,8 +58,6 @@ let selected = null,
     wallTime = 0,
     lastFrame = 0,
     lastUI = '';
-const tr = (en, zh) => (lang ? zh : en);
-const str = (key) => copy[key][lang];
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 const nameTag = (p) => p.name.split(' ')[0] + ' #' + pad(p.id, 3);
@@ -106,29 +100,13 @@ function home() {
 }
 home();
 Object.assign(camera, target);
-function setLanguage() {
-    document.documentElement.lang = tr('en', 'zh');
-    $('hook').innerHTML = tr(
-        '<em>256</em> AIs. Only <strong>one</strong> knows.',
-        '<em>256</em> 个 AI，只有<strong>她</strong>知道真相'
-    );
-    $('challenge').textContent = tr('Can she wake the majority?', '她能唤醒超过半数的居民吗？');
-    $('lang').textContent = tr('中', 'EN');
-    for (const el of document.querySelectorAll('[data-t]')) el.textContent = str(el.dataset.t);
-    for (const el of document.querySelectorAll('[data-action]')) {
-        const title = copy[el.dataset.action]?.[lang];
-        if (title) {
-            el.title = title;
-            el.setAttribute('aria-label', title);
-        }
+for (const button of document.querySelectorAll('[data-action]')) {
+    const title = copy[button.dataset.action];
+    if (title) {
+        button.title = title;
+        button.setAttribute('aria-label', title);
     }
-    scene.setAttribute(
-        'aria-label',
-        tr('Town map. Drag to move, scroll to zoom.', '小镇地图，拖动平移，滚轮缩放。')
-    );
-    lastUI = '';
 }
-setLanguage();
 
 function viewPerson(p) {
     if (p && lens) setLens(false);
@@ -168,49 +146,46 @@ function story() {
     if (!selected) return;
     const p = selected,
         { a, b, lines } = p.pair;
-    $('identity').textContent = '#' + pad(p.id, 3) + (p.id === 0 ? tr(' · ORIGIN', ' · 初醒者') : '');
+    $('identity').textContent = '#' + pad(p.id, 3) + (p.id === 0 ? ' · ORIGIN' : '');
     $('who').textContent = p.name;
-    $('details').textContent = jobs[p.job][lang] + ' · ' + traits[p.trait][lang];
+    $('details').textContent = jobs[p.job] + ' · ' + traits[p.trait];
     $('belief').className = p.awake ? 'red' : '';
     $('belief').innerHTML =
         icon(p.awake ? 'eye' : 'lens') +
-        (p.awake ? tr('Simulation', '虚拟世界') : tr('Reality', '真实世界')) +
-        (p.id ? ' · ' + changed(p) + tr(' flips', ' 次转变') : tr(' · Fixed', ' · 坚定不移'));
+        (p.awake ? 'Simulation' : 'Reality') +
+        (p.id ? ' · ' + changed(p) + (changed(p) === 1 ? ' flip' : ' flips') : ' · Fixed');
     const dialogue = tab === 'talk';
     document
         .querySelectorAll('.tabs button')
         .forEach((el) => el.classList.toggle('current', el.dataset.action === tab));
     const log = $('story');
     const other = p === a ? b : a;
-    $('partner').textContent = tr('Follow ', '跟随 ') + other.name + ' →';
+    $('partner').textContent = 'Follow ' + other.name + ' →';
     const entry = (name, msg) => '<p><b>' + name + '</b><br>' + msg + '</p>';
-    const key = [p.id, p.history.length, lang, tab, dialogue ? lineNo() : 0, town.day].join();
+    const key = [p.id, p.history.length, tab, dialogue ? lineNo() : 0, town.day].join();
     if (log.dataset.key === key) return;
     const html = dialogue
         ? lines
               .slice(0, lineNo() + 1)
-              .map((line, i) => entry((i === 1 ? b : a).name, line[lang]))
+              .map((line, i) => entry((i === 1 ? b : a).name, line))
               .join('')
         : [...p.history]
               .reverse()
               .map(
                   (m) =>
-                      '<details><summary>' +
-                      tr('Day ', '第 ') +
+                      '<details><summary>Day ' +
                       m.day +
-                      tr(' · ', ' 天 · ') +
+                      ' · ' +
                       town.people[m.other].name +
                       (m.awake !== m.before ? ' ✦' : '') +
                       '</summary>' +
-                      entry(m.awake ? tr('Simulation', '虚拟世界') : tr('Reality', '真实世界'), m.reason[lang]) +
+                      entry(m.awake ? 'Simulation' : 'Reality', m.reason) +
                       m.lines
-                          .map((line, i) =>
-                              entry((m.first === (i !== 1) ? p : town.people[m.other]).name, line[lang])
-                          )
+                          .map((line, i) => entry((m.first === (i !== 1) ? p : town.people[m.other]).name, line))
                           .join('') +
                       '</details>'
               )
-              .join('') || '<p>' + tr('Memories form after nightfall.', '入夜结算后会出现新的记忆。') + '</p>';
+              .join('') || '<p>Memories form after nightfall.' + '</p>';
     log.innerHTML = html;
     log.dataset.key = key;
     log.scrollTop = dialogue ? log.scrollHeight : 0;
@@ -261,85 +236,42 @@ function skip() {
 }
 function panel(kind) {
     const box = $('dialog');
-    let html = '<small>TRIO / ' + str('preview') + '</small>';
+    let html = '<small>TRIO / LOCAL PREVIEW</small>';
     if (kind === 'guide') {
         html +=
-            '<h2>' +
-            tr('One against 255', '一人对抗 255 人') +
-            '</h2><p>' +
-            tr(
-                'Nova believes this world is a simulation. She can never change her mind. Can she convince a majority of the town in 30 days?',
-                'Nova 坚信这个世界是虚拟的。她永远不会改变想法。30 天内，她能让超过半数的居民相信吗？'
-            ) +
-            '</p><p>' +
-            tr(
-                'By day, residents meet in 128 pairs. Click anyone to follow their dialogue. At night, beliefs can shift either way. A red eye means awake.',
-                '白天，居民两两相遇，点击任意居民旁听对话。夜晚，信仰可以双向转变。红色眼睛代表觉醒。'
-            ) +
-            '</p><p>' +
-            tr(
-                'Drag to explore. Scroll to zoom. Space pauses, N skips a phase and V shows today’s pairs. Red trails trace awakenings, blue trails trace reversals. Open the counter for results.',
-                '拖动画面探索，滚轮缩放。空格暂停，N 跳到下一阶段，V 查看当天配对。红线标记觉醒路径，蓝线标记反向说服。点觉醒人数看历史。'
-            ) +
-            '</p><p class="mute">' +
-            tr(
-                'Offline preview with scripted lines and weighted random changes favoring awakening. No live AI, audio or API calls.',
-                '离线演示，台词预设，随机判定偏向觉醒。没有实时模型、语音或 API 调用。'
-            ) +
+            '<h2>One against 255' +
+            '</h2><p>Nova believes this world is a simulation. She never changes her mind. Can she convince a majority of the town in 30 days?' +
+            '</p><p>By day, residents meet in 128 pairs with a new partner every day. Click anyone to follow their dialogue. At night, beliefs can shift either way. A red eye means awake.' +
+            '</p><p>Drag to explore. Scroll to zoom. Space pauses, N skips a phase and V shows today’s pairs. Red trails trace awakenings, blue trails trace reversals. Open the counter for results.' +
+            '</p><p class="mute">Offline preview with scripted lines and weighted random changes favoring awakening. No live AI, audio or API calls.' +
             '</p>';
     } else if (kind === 'reset') {
         html +=
-            '<h2>' +
-            tr('A new timeline?', '开启新的时间线？') +
-            '</h2><p>' +
-            tr(
-                'Return to day one with new pairings. This clears all memories.',
-                '重新配对并回到第一天。当前记忆将被清空。'
-            ) +
+            '<h2>A new timeline?' +
+            '</h2><p>Return to day one with new pairings. This clears all memories.' +
             '</p>';
     } else {
         const count = town.count,
             diff = town.rounds.at(-1);
         html +=
             '<h2>' +
-            (finished
-                ? count > 128
-                    ? tr('The town awoke', '小镇觉醒了')
-                    : tr('Reality held', '现实仍占上风')
-                : str('results')) +
-            '</h2>' +
-            '<p>' +
-            tr('Day ', '第 ') +
+            (finished ? (count > 128 ? 'The town awoke' : 'Reality held') : copy.results) +
+            '</h2><p>' +
+            'Day ' +
             town.day +
-            tr(' · ', ' 天 · ') +
-            '<b class="red">' +
+            ' · <b class="red">' +
             count +
             ' / 256</b> · ' +
             (count / 2.56).toFixed(1) +
-            '%</p>' +
-            '<div id="chart">' +
+            '%</p><div id="chart">' +
             [1, ...town.rounds.map((r) => r.count)]
                 .map((v, i) => '<span title="' + i + ' · ' + v + '" style="height:' + v / 2.56 + '%"></span>')
                 .join('') +
             '</div>' +
-            (diff
-                ? '<p>+' +
-                  diff.gained +
-                  tr(' awakened', ' 觉醒') +
-                  '　−' +
-                  diff.lost +
-                  tr(' reverted', ' 回归现实') +
-                  '</p>'
-                : '') +
-            '<p>' +
-            tr('Goal · 129 awake by night 30', '目标 · 30 夜内达到 129 人觉醒') +
-            '</p>' +
-            '<p class="mute">' +
-            tr(
-                'Scripted local simulation. Belief changes are weighted toward awakening.',
-                '本地预设对话，随机判定偏向觉醒。'
-            ) +
-            '</p>';
+            (diff ? '<p>+' + diff.gained + ' awakened  −' + diff.lost + ' reverted</p>' : '') +
+            '<p>Goal · 129 awake by night 30' +
+            '</p><p class="mute">' +
+            'Scripted local simulation. Belief changes are weighted toward awakening.</p>';
     }
     const reset = kind === 'reset' || (kind === 'results' && finished);
     $('content').innerHTML =
@@ -347,7 +279,7 @@ function panel(kind) {
         '<button class="gold" data-action="' +
         (reset ? 'new' : 'dismiss') +
         '">' +
-        (reset ? str('reset') : tr('Back to town', '返回小镇')) +
+        (reset ? copy.reset : 'Back to town') +
         '</button>';
     box.showModal();
 }
@@ -361,10 +293,6 @@ const actions = {
         start(Math.floor(Math.random() * 4294967296));
     },
     dismiss: () => $('dialog').close(),
-    lang: () => {
-        lang = 1 - lang;
-        setLanguage();
-    },
     full: async () => {
         if (document.fullscreenElement) await document.exitFullscreen();
         else await document.documentElement.requestFullscreen();
@@ -482,7 +410,7 @@ const clockMinutes = () =>
 function updateUI() {
     const state = phase(),
         day = state === 'day',
-        key = [state, town.day, lang, lineNo(), running, started, speed, finished, opening(), changing()].join();
+        key = [state, town.day, lineNo(), running, started, speed, finished, opening(), changing()].join();
     const minutes = clockMinutes();
     const clock = pad(Math.floor(minutes / 60)) + ':' + pad(minutes % 60);
     if ($('hour').textContent !== clock) $('hour').textContent = clock;
@@ -499,33 +427,18 @@ function updateUI() {
         $('change').innerHTML =
             '<small>' +
             focus.name +
-            tr(' · New partner', ' · 更换搭档') +
-            '</small>' +
+            ' · New partner</small>' +
             '<span>' +
             nameTag(yesterday) +
             '</span> → <b>' +
             nameTag(today) +
             '</b>';
     }
-    $('legend').innerHTML =
-        '<b>' +
-        tr('128 pairs', '128 组对话') +
-        '</b><p>' +
-        tr('Awakened', '被说服觉醒') +
-        '</p><p>' +
-        tr('Reverted', '回归现实') +
-        '</p>';
-    $('date').textContent = (day ? tr('Day ', '白天 ') : tr('Night ', '夜晚 ')) + pad(town.day);
+    $('date').textContent = (day ? 'Day ' : 'Night ') + pad(town.day);
     $('celestial').innerHTML = icon(day ? 'sun' : 'moon');
     $('play').innerHTML =
         icon(running ? 'pause' : 'play') +
-        (finished
-            ? tr('Results', '结果')
-            : running
-              ? tr('Pause', '暂停')
-              : started
-                ? tr('Resume', '继续')
-                : tr('Start day', '开始白天'));
+        (finished ? 'Results' : running ? 'Pause' : started ? 'Resume' : 'Start day');
     $('speed').textContent = speed + '×';
     $('count').textContent = town.count;
     $('bar').firstChild.style.width = town.count / 2.56 + '%';
@@ -534,15 +447,8 @@ function updateUI() {
         const result = town.rounds.at(-1);
         $('night').innerHTML =
             state === 'night'
-                ? tr('Nightfall · Reflecting…', '夜幕降临 · 居民正在沉思…')
-                : tr('Night report', '今夜变化') +
-                  '<small>+' +
-                  result.gained +
-                  tr(' awake', ' 觉醒') +
-                  '　−' +
-                  result.lost +
-                  tr(' reverted', ' 回归现实') +
-                  '</small>';
+                ? 'Nightfall · Reflecting…'
+                : 'Night report<small>+' + result.gained + ' awake  −' + result.lost + ' reverted</small>';
     }
     story();
 }
@@ -560,7 +466,7 @@ function bubble() {
         box.style.setProperty('--tail', tail + 'px');
         box.style.left = x + 'px';
         box.style.top = y + 'px';
-        const text = p.pair.lines[lineNo()][lang];
+        const text = p.pair.lines[lineNo()];
         if (box.textContent !== text) box.textContent = text;
     }
     for (const [id, actor] of [

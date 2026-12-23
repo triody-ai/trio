@@ -187,9 +187,6 @@ footer {
     height: 100%;
     background: var(--gold);
 }
-#lang {
-    font: 700 16px system-ui;
-}
 #camera {
     position: fixed;
     right: var(--pad);
@@ -518,16 +515,6 @@ dialog p.mute {
     flex: 1;
     min-height: 2px;
 }
-:lang(zh) button {
-    font-family: system-ui;
-    font-weight: 700;
-}
-:lang(zh) #brand {
-    font-family: Arcade;
-}
-:lang(zh) #play {
-    font-size: 18px;
-}
 @media (max-width: 930px), (max-height: 600px) {
     :root {
         --pad: 12px;
@@ -791,10 +778,21 @@ dialog p.mute {
         radial-gradient(ellipse at 50% 60%, transparent 18%, #14112738 70%);
     pointer-events: none;
     text-align: center;
-    padding-top: max(108px, 15vh);
+    padding-top: max(100px, 13vh);
     text-shadow:
         0 3px #161322,
         0 5px 14px #161322cc;
+}
+#inspiration {
+    font:
+        700 clamp(14px, 1.4vw, 20px) system-ui,
+        sans-serif;
+    letter-spacing: 0.04em;
+    margin-bottom: 3px;
+}
+#inspiration cite {
+    color: var(--gold);
+    font-style: normal;
 }
 #hook {
     margin: 0;
@@ -805,10 +803,6 @@ dialog p.mute {
     color: #fff7e3;
     -webkit-text-stroke: 0.07em #171124;
     paint-order: stroke fill;
-}
-#hook:lang(zh) {
-    font-family: system-ui;
-    font-weight: 950;
 }
 #hook strong {
     color: #ff6757;
