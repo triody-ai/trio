@@ -2,13 +2,8 @@ import pytest
 import torch
 
 
-@torch.no_grad()
-def test_haru_decode_tracks_independent_qwen_caches_and_slot_reuse():
-    hf = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
-    from trio_engine.haru_batch import Backbone
-
-    torch.manual_seed(91)
-    config = hf.Qwen3_5TextConfig(
+def tiny_qwen_config():
+    return dict(
         hidden_size=64,
         intermediate_size=64,
         vocab_size=128,
@@ -28,6 +23,15 @@ def test_haru_decode_tracks_independent_qwen_caches_and_slot_reuse():
             "mrope_section": [6, 5, 5],
         },
     )
+
+
+@torch.no_grad()
+def test_haru_decode_tracks_independent_qwen_caches_and_slot_reuse():
+    hf = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
+    from trio_engine.haru_batch import Backbone
+
+    torch.manual_seed(91)
+    config = hf.Qwen3_5TextConfig(**tiny_qwen_config())
     lm = hf.Qwen3_5TextModel(config).eval()
     batch = Backbone(lm, 3, 16)
     inputs = torch.randn(3, 6, 64)
@@ -48,6 +52,99 @@ def test_haru_decode_tracks_independent_qwen_caches_and_slot_reuse():
         if order == [2]:
             counts[0] = 0
             batch.reset(torch.tensor([0]))
+
+
+@torch.no_grad()
+def test_haru_mixed_prompts_match_independent_native_calls_and_reused_slots(monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    pytest.importorskip("haru")
+    from haru import HaruConfig, HaruModel
+    from haru.config import CodecConfig, HeadConfig
+    from haru.prompt import build_prompt
+
+    from trio_engine.haru import Frame
+    from trio_engine.haru_batch import Frames
+
+    torch.manual_seed(125)
+    config = HaruConfig(
+        lm=tiny_qwen_config(),
+        head=HeadConfig(hidden_size=64, num_layers=1),
+        codec=CodecConfig(base_channels=2, encoder_depths=(0,) * 7, decoder_depths=(0,) * 7, latent_std=0),
+        pad_token_id=0,
+        eop_token_id=1,
+    )
+    model = HaruModel(config).eval()
+    model.tokenizer = SimpleNamespace(encode=lambda text, **kwargs: SimpleNamespace(ids=list(text.encode())))
+    for p in model.codec.parameters():
+        p.normal_(std=0.12)
+
+    # Execute the actual frame code on CPU, replacing CUDA replay and just the
+    # streaming audio I/O. The reference encoder and both Qwen layer types are real.
+    observed = []
+    model.lm.norm.register_forward_hook(lambda module, args, output: observed.append(output))
+
+    def capture(frames, capacity):
+        size = frames.buckets[0]
+        index = torch.zeros(2, size, dtype=torch.long)
+        mic = torch.zeros(size, 3200)
+        frames.encoder = SimpleNamespace(run=lambda *a, **kw: torch.zeros(size, 1, config.latent_dim))
+        frames.decoder = SimpleNamespace(run=lambda *a, **kw: mic)
+        pcm = torch.empty(size, 3200, dtype=torch.int16)
+        tokens = torch.empty(size, dtype=torch.long)
+
+        def replay():
+            audio, text = frames.forward(index, mic)
+            pcm.copy_(audio)
+            tokens.copy_(text)
+
+        frames.graphs = {size: (SimpleNamespace(replay=replay), index, mic, (pcm, tokens))}
+
+    monkeypatch.setattr(Frames, "_capture", capture)
+    default = Frames(model, 4, 96, "shared", [4])
+    assert default.prompts is None
+    default.run([Frame(2, 0, np.zeros(3200, dtype="<f4"))])
+    shared = observed[-1][0]
+    frames = Frames(model, 4, 96, "shared", [4], session_prompts=True)
+    history = {}
+
+    def start(slot, card="shared", ref=None):
+        frames.prompts.release(slot)
+        p = build_prompt(config, model.codec, model.tokenizer, card, ref)
+        history[slot] = model.embed(p.tokens, p.model_latents, p.user_latents, p.model_mask, p.user_mask)
+        if card != "shared" or ref is not None:
+            assert frames.prompts.prepare(slot, card, ref) == 96 - p.length + 1
+
+    def check(rows, steps):
+        for slot, step in zip(rows, steps, strict=True):
+            if step:
+                x = model.embed(frames.tokens[[slot]], frames.latents[[slot]], torch.zeros(1, config.latent_dim))
+                history[slot] = torch.cat((history[slot], x))
+        frames.run([Frame(i, t, np.zeros(3200, dtype="<f4")) for i, t in zip(rows, steps, strict=True)])
+        got = observed[-1]
+        for i, slot in enumerate(rows):
+            expected = model(history[slot][None], model.new_cache())[0, -1]
+            torch.testing.assert_close(got[i], expected, atol=3e-5, rtol=2e-5)
+        return got
+
+    start(0, "Alice", torch.randn(6401))
+    start(1, "Alice", torch.randn(6401))
+    start(2)
+    start(3, "Bob")
+    first = check([1, 0, 3, 2], [0, 0, 0, 0])
+    torch.testing.assert_close(first[3], shared)
+    assert not torch.allclose(first[0], first[1])
+    check([3, 0, 1], [1, 1, 1])
+    start(0)  # A previously voiced slot returns to the original shared snapshot.
+    start(1, "", torch.randn(3200))  # One-position prompt, no prefix to copy.
+    start(3, "shared", torch.randn(3201))
+    check([2, 1, 0, 3], [1, 0, 0, 0])
+    check([0, 2, 1], [1, 2, 1])
+    with pytest.raises(ValueError, match="exceeds context"):
+        frames.prompts.prepare(2, "x" * 100, None)
+    check([2], [3])
 
 
 def test_haru_scheduler_keeps_rows_and_releases_hung_up_calls():
@@ -156,10 +253,135 @@ def test_haru_close_after_bad_audio_frees_the_only_slot():
 def test_haru_buckets_fit_small_deployments():
     from trio_engine.haru import parse_args
 
+    assert not parse_args([]).session_prompts
+    assert parse_args(["--session-prompts"]).session_prompts
     assert parse_args(["--slots", "1"]).buckets == [1]
     assert parse_args(["--slots", "5"]).buckets == [1, 2, 4, 5]
     with pytest.raises(SystemExit):
         parse_args(["--slots", "5", "--buckets", "8"])
+
+
+def test_haru_voice_upload_is_bounded_and_resampled():
+    import base64
+    import io
+
+    import numpy as np
+
+    sf = pytest.importorskip("soundfile")
+    pytest.importorskip("haru")
+    pytest.importorskip("pybase64")
+    from trio_engine.haru import decode_reference
+
+    def wav(samples):
+        with io.BytesIO() as buf:
+            sf.write(buf, samples, 16000, format="WAV", subtype="FLOAT")
+            return "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    stereo = np.zeros((16000, 2), dtype=np.float32)
+    stereo[:, 1] = 0.5
+    ref = decode_reference(wav(stereo))
+    assert ref.shape == (24000,) and ref.dtype == torch.float32
+    assert ref[100:-100].mean().item() == pytest.approx(0.25, abs=0.001)
+    for bad in (
+        "https://example.com/not-a-file.wav",
+        "data:audio/wav;base64,!",
+        "data:audio/wav;base64,YWJj",
+        wav(np.zeros(3200)),
+        wav(np.full(3200, np.nan)),
+        wav(np.ones(30 * 16000 + 1)),
+    ):
+        with pytest.raises(ValueError, match="ref_audio"):
+            decode_reference(bad)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_haru_custom_sessions_are_opt_in_and_release_even_before_frame_zero(monkeypatch, enabled):
+    import asyncio
+    import base64
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import suppress
+
+    pytest.importorskip("pybase64")
+    pytest.importorskip("orjson")
+    websockets = pytest.importorskip("websockets", minversion="15")
+    from trio_engine import haru
+
+    class Prompts:
+        def __init__(self):
+            self.active = {}
+            self.calls = []
+
+        def prepare(self, slot, card, ref):
+            self.calls.append((card, ref))
+            if card == "long":
+                raise ValueError("session prompt exceeds context")
+            self.active[slot] = card, ref
+            return 1
+
+        def release(self, slot):
+            self.active.pop(slot, None)
+
+    class Frames:
+        slots = 1
+        buckets = [1]
+        limit = 2
+
+        def run(self, rows):
+            return [(bytes(6400), row.step) for row in rows]
+
+    monkeypatch.setattr(haru, "decode_reference", lambda uri: len(uri))
+    audio = json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(12800)).decode()})
+
+    async def calls():
+        prompts = Prompts()
+        frames = Frames()
+        frames.prompts = prompts if enabled else None
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            server = haru.Server(frames, pool, "default", 0)
+            async with websockets.serve(server.handle, "127.0.0.1", 0) as listener:
+                url = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}"
+
+                async def call(session, count=0, error=None):
+                    async with websockets.connect(url, proxy=None) as client:
+                        await client.send(json.dumps({"type": "session.update", "session": session}))
+                        event = json.loads(await client.recv())
+                        if error:
+                            assert error in event["error"]["message"]
+                        else:
+                            assert event["type"] == "session.created"
+                            for i in range(count):
+                                await client.send(audio)
+                                assert json.loads(await client.recv())["token"] == i
+                            if count:
+                                await client.send(audio)
+                                assert "context exhausted" in json.loads(await client.recv())["error"]["message"]
+                    while not server.free:
+                        await asyncio.sleep(0.001)
+                    assert server.free == [0] and not prompts.active and not server.schedule.ids
+
+                drive = asyncio.create_task(server.drive())
+                try:
+                    if not enabled:
+                        await call({"instructions": "Alice"}, error="--session-prompts")
+                        await call({"ref_audio": "a"}, error="--session-prompts")
+                        assert not prompts.calls
+                        return
+                    await call({"instructions": []}, error="instructions")
+                    await call({"ref_audio": 4}, error="ref_audio")
+                    await call({"instructions": "long"}, error="context")
+                    await call({"instructions": "Alice"})
+                    await call({"ref_audio": "a"}, 1)
+                    await call({"instructions": "Bob", "ref_audio": "bb"}, 1)
+                    await call({}, 2)
+                    await call({"instructions": "default"}, 2)
+                finally:
+                    drive.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await drive
+        assert prompts.calls == [("long", None), ("Alice", None), ("default", 1), ("Bob", 2)]
+
+    asyncio.run(asyncio.wait_for(calls(), 10))
 
 
 def test_haru_realtime_releases_capacity_and_restarts_at_frame_zero():

@@ -12,17 +12,64 @@ python -m trio_engine.haru --port 9000 --slots 128 --context 1024 \
   --card 'You are Haru, a friendly English speaker.'
 ```
 
-The server runs one fixed character per process. Send a `session.update` with the same instructions
-and wait for `session.created`. Send a silent opening `input_audio_buffer.append` to get frame zero.
+By default every call uses the shared prefill of `--card`. Send a `session.update` with an empty
+`session` object or matching `instructions` and wait for `session.created`. Send a silent opening
+`input_audio_buffer.append` to get frame zero.
 Each subsequent append supplies 3,200 normalized mono float32 samples at 24 kHz, little endian,
 base64 encoded in `audio`. Each `response.output_audio.delta` returns 3,200 PCM16 samples in
 `delta` and the sampled text token ID. Send `session.close` or disconnect to release the slot.
 
 The context includes the character prompt and one position per 133.33 ms. Reaching the limit ends
-the call with an explicit error. This server has no voice reference, DRY penalty, arbitrary sampling
+the call with an explicit error. This server has no DRY penalty, arbitrary sampling
 options, WebRTC, or context rollover. Sampling uses temperature 0.7, top-k 25 and guidance 1.5.
 The first microphone packet is discarded on both engines. Its turnaround counts towards the
 five-second ringing limit. The call clock starts once frame zero arrives.
+
+## Optional per-call characters and voices
+
+Start the same command with `--session-prompts` to allow either or both fields in the initial
+`session.update`. Without the flag, the server rejects a different character or a voice reference.
+
+| Initial session fields | Character | Voice reference | Prefill |
+| --- | --- | --- | --- |
+| Neither | Server card | None | Shared |
+| Different `instructions` | Caller card | None | Per call |
+| `ref_audio` | Server card | Caller clip | Per call |
+| Both | Caller card | Caller clip | Per call |
+
+Omitting `instructions` inherits `--card`. An explicit empty string clears it. A matching card
+without a reference always takes the shared path. To change either field, close and open a new call.
+
+For example, with a connected Python WebSocket client `ws` and a voice clip you may use,
+send the following before the first microphone packet.
+
+```python
+import base64
+import json
+from pathlib import Path
+
+wav = base64.b64encode(Path("voice.wav").read_bytes()).decode("ascii")
+session = {
+    "instructions": "You are Sora, a patient Japanese tutor.",
+    "ref_audio": "data:audio/wav;base64," + wav,
+}
+await ws.send(json.dumps({"type": "session.update", "session": session}))
+reply = json.loads(await ws.recv())
+if reply["type"] != "session.created":
+    raise RuntimeError(reply)
+```
+
+Use a mono or stereo WAV at 8–48 kHz, up to 30 seconds. The whole message including base64
+must fit in 4 MiB. Mono PCM16 at 24 kHz fits for the full 30 seconds. The server mixes down
+and resamples to 24 kHz, trims silence, and rejects silent clips. It accepts inline data only.
+Each 3,200 samples of trimmed audio (rounded up) costs one context position in addition to
+the tokenized character. Leave room for the call when setting `--context`.
+
+Custom calls prefill on the same GPU before `session.created`. Their initial latency depends on
+the prompt length and other calls. The published 256-call H200 result uses the default mode.
+Keep the flag off to use that graph without per-slot prompt lookups.
+
+## Scheduling and benchmarking
 
 The server hands at most the largest `--buckets` size to the scheduler per pass. When calls
 queue up, the next replay can overlap with WebSocket delivery of the previous batch. Each

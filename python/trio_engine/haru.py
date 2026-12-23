@@ -17,6 +17,41 @@ from .recipe import START_STEPPER, Recipe
 from .stepper import Manifest, Stepper
 
 
+def decode_reference(uri):
+    """Decode a bounded WAV data URI in memory. Never resolve paths, URLs or playlists."""
+    import io
+    import math
+
+    import pybase64
+    import soundfile as sf
+    from haru.audio import SAMPLE_RATE, prepare_reference
+
+    header, _, data = uri.partition(",")
+    if header not in ("data:audio/wav;base64", "data:audio/x-wav;base64") or not data:
+        raise ValueError("ref_audio must be a base64 WAV data URI")
+    try:
+        with sf.SoundFile(io.BytesIO(pybase64.b64decode(data, validate=True))) as clip:
+            rate = clip.samplerate
+            if clip.format not in ("WAV", "WAVEX") or clip.channels > 2 or not 8000 <= rate <= 48000:
+                raise ValueError("expected mono or stereo WAV at 8–48 kHz")
+            if not 0 < len(clip) <= 30 * rate:
+                raise ValueError("expected up to 30 seconds of reference audio")
+            audio = clip.read(dtype="float32", always_2d=True).mean(axis=1)
+    except (sf.SoundFileError, ValueError) as error:
+        raise ValueError(f"invalid ref_audio: {error}") from error
+    if not np.isfinite(audio).all() or (np.abs(audio) > 1).any():
+        raise ValueError("expected normalized ref_audio samples")
+    if rate != SAMPLE_RATE:
+        from scipy.signal import resample_poly
+
+        divisor = math.gcd(rate, SAMPLE_RATE)
+        audio = resample_poly(audio, SAMPLE_RATE // divisor, rate // divisor)
+    audio = prepare_reference(audio)
+    if not len(audio):
+        raise ValueError("ref_audio contains only silence")
+    return torch.from_numpy(audio)
+
+
 @dataclass
 class Frame:
     slot: int
@@ -49,6 +84,7 @@ class Schedule:
 
     def __init__(self, frames):
         self.speech = Speech(frames)
+        self.prompts = getattr(frames, "prompts", None)
         self.pipe = Pipeline()
         self.pipe.output(self.pipe.add("haru", self.pipe.input("frame", 2), outputs=("done",)))
         recipe = Recipe("haru", "", frames.slots, {"haru": dict(START_STEPPER, release="greedy")})
@@ -59,6 +95,8 @@ class Schedule:
     def close(self, slot):
         if slot in self.ids:
             self.engine.abort(self.ids.pop(slot))
+        if self.prompts is not None:
+            self.prompts.release(slot)
 
     def run(self, requests):
         pending = []
@@ -90,6 +128,7 @@ class Server:
         self.pool = pool
         self.wait = wait
         self.schedule = Schedule(frames)
+        self.prefill = asyncio.Lock()
         self.pending = asyncio.Queue()
         self.failed = False
         self.peers = set()
@@ -119,6 +158,22 @@ class Server:
                 if not future.done():
                     future.set_result(value)
 
+    async def configure(self, slot, session, ws):
+        card = session.get("instructions", self.card)
+        ref = session.get("ref_audio")
+        if not isinstance(card, str) or (ref is not None and not isinstance(ref, str)):
+            raise ValueError("expected text instructions and a ref_audio data URI")
+        if card == self.card and not ref:
+            return self.limit
+        prompts = self.schedule.prompts
+        reference = await asyncio.to_thread(decode_reference, ref) if ref else None
+        # Keep at most one prefill in the inference executor so a burst of new
+        # sessions cannot queue all its GPU work ahead of the next live batch.
+        async with self.prefill:
+            if ws.close_code is not None or self.failed:
+                return None
+            return await asyncio.get_running_loop().run_in_executor(self.pool, prompts.prepare, slot, card, reference)
+
     async def handle(self, ws):
         import orjson
         import pybase64
@@ -126,6 +181,7 @@ class Server:
 
         slot = None
         step = 0
+        limit = self.limit
         try:
             async for raw in ws:
                 msg = orjson.loads(raw)
@@ -140,15 +196,25 @@ class Server:
                     session = msg["session"]
                     if not isinstance(session, dict):
                         raise ValueError("expected a session object")
-                    if session.get("instructions", self.card) != self.card or session.get("ref_audio"):
-                        raise ValueError("server has a fixed character and no voice reference")
+                    if self.schedule.prompts is None and (
+                        session.get("instructions", self.card) != self.card or session.get("ref_audio")
+                    ):
+                        raise ValueError(
+                            "server has a fixed character and no voice reference (enable --session-prompts)"
+                        )
+                    # Reserve before yielding, including while decoding a voice reference.
                     slot = self.free.pop()
                     self.peers.add(ws)
+                    if self.schedule.prompts is not None:
+                        limit = await self.configure(slot, session, ws)
+                        del session, raw, msg
+                        if limit is None:
+                            return
                     await ws.send(orjson.dumps({"type": "session.created", "session": {"id": str(slot)}}), text=True)
                     continue
                 if self.failed:
                     return
-                if kind != "input_audio_buffer.append" or step >= self.limit:
+                if kind != "input_audio_buffer.append" or step >= limit:
                     raise ValueError("unexpected event or context exhausted")
                 data = pybase64.b64decode(msg["audio"], validate=True)
                 audio = np.frombuffer(data, dtype="<f4")
@@ -194,7 +260,7 @@ def load(args):
         raise ValueError("expected Haru-4B")
     with torch.cuda.stream(torch.cuda.Stream()):
         torch.cuda.synchronize()
-        frames = Frames(model, args.slots, args.context, args.card, args.buckets)
+        frames = Frames(model, args.slots, args.context, args.card, args.buckets, session_prompts=args.session_prompts)
         torch.cuda.synchronize()
     return frames
 
@@ -205,8 +271,9 @@ async def serve(args):
     with ThreadPoolExecutor(max_workers=1) as pool:
         frames = await asyncio.get_running_loop().run_in_executor(pool, load, args)
         server = Server(frames, pool, args.card, args.wait_ms / 1000)
+        max_size = 4 << 20 if args.session_prompts else 1 << 16
         async with websockets.serve(
-            server.handle, args.host, args.port, compression=None, max_size=1 << 16, max_queue=8, ping_interval=None
+            server.handle, args.host, args.port, compression=None, max_size=max_size, max_queue=8, ping_interval=None
         ):
             # This server ticks Engine.step directly, so enter the same GC
             # and thread-switching policy as Engine.run after graph capture.
@@ -224,6 +291,9 @@ def parse_args(argv=None):
     parser.add_argument("--context", type=int, default=1024)
     parser.add_argument("--buckets", type=int, nargs="+")
     parser.add_argument("--card", default="")
+    parser.add_argument(
+        "--session-prompts", action="store_true", help="allow per-call instructions and WAV voice references"
+    )
     parser.add_argument("--wait-ms", type=float, default=1)
     args = parser.parse_args(argv)
     if args.slots < 1 or args.context < 2 or not 0 <= args.wait_ms < 1000:

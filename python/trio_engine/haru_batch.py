@@ -43,6 +43,25 @@ class Backbone:
         for view, saved in self.prefix:
             view.index_copy_(0, rows, saved.expand(len(rows), *saved.shape[1:]))
 
+    def install_prefix(self, slot, cache, n):
+        """Transfer one native Haru prefill into a reserved row, leaving the shared snapshot intact."""
+        for i, (layer, state) in enumerate(zip(self.lm.layers, self.state, strict=True)):
+            if hasattr(layer, "linear_attn"):
+                conv, rec = state
+                # A one-position prompt runs entirely in the opening replay.
+                if not n:
+                    conv[slot].zero_()
+                    rec[slot].zero_()
+                else:
+                    # HF stores a full convolution window. Decode needs only the preceding taps.
+                    conv[slot].copy_(cache.get_conv_state(i)[0, :, -conv.size(-1) :])
+                    rec[slot].copy_(cache.get_recurrent_state(i)[0])
+            elif n:
+                # HF stores [heads, time, dim]. The paged kernel reads [time, heads, dim].
+                keys, values = state
+                keys[slot, :n].copy_(cache.layers[i].keys[0].transpose(0, 1))
+                values[slot, :n].copy_(cache.layers[i].values[0].transpose(0, 1))
+
     def _linear(self, a, state, x, rows, active):
         conv, rec = state
         projected = a.in_proj_qkv(x)
@@ -182,11 +201,57 @@ def pack_microphones(requests):
     return torch.frombuffer(data, dtype=torch.float32).view(len(requests), 3200)
 
 
+class SessionPrompts:
+    """Optional slot-local opening embeddings and positions, stable across graph replays."""
+
+    def __init__(self, model, lm, capacity, offset, last):
+        self.model = model
+        self.lm = lm
+        self.offset = offset
+        self.last = last
+        self.offsets = torch.full((capacity,), offset, device=last.device, dtype=torch.long)
+        self.openings = last.expand(capacity, -1).clone()
+        self.custom = set()
+
+    @torch.no_grad()
+    def prepare(self, slot, card, reference):
+        from haru.prompt import build_prompt, prompt_length
+
+        model = self.model
+        samples = 0 if reference is None else len(reference)
+        length = len(self.lm.timeline)
+        n = prompt_length(model.tokenizer, card, samples, False, model.config.frame_samples)
+        if n >= length:
+            raise ValueError("session prompt exceeds context")
+        prompt = build_prompt(model.config, model.codec, model.tokenizer, card, reference)
+        if prompt.length != n:
+            raise ValueError("unexpected Haru prompt length")
+        inputs = model.embed(
+            prompt.tokens, prompt.model_latents, prompt.user_latents, prompt.model_mask, prompt.user_mask
+        )
+        # Process the prefix as a sequence, without running the audio decoder or
+        # sampling text. The last position produces frame zero in the usual batch.
+        offset = n - 1
+        cache = model.new_cache()
+        if offset:
+            model(inputs[None, :-1], cache)
+        self.lm.install_prefix(slot, cache, offset)
+        self.openings[slot].copy_(inputs[-1])
+        self.offsets[slot] = offset
+        self.custom.add(slot)
+        return length - offset
+
+    def release(self, slot):
+        if slot in self.custom:
+            self.custom.remove(slot)
+            self.openings[slot].copy_(self.last[0])
+            self.offsets[slot] = self.offset
+
+
 class Frames:
     """One graph from microphone samples to PCM16. Spare rows are never live sessions."""
 
-    def __init__(self, model, slots, length, card, buckets):
-        from haru.codec_triton.stream import _codec_layers
+    def __init__(self, model, slots, length, card, buckets, *, session_prompts=False):
         from haru.prompt import build_prompt
 
         self.model = model
@@ -196,7 +261,6 @@ class Frames:
             raise ValueError("invalid graph buckets")
         capacity = slots + max(b - (a + 1) for a, b in zip([0] + self.buckets, self.buckets))
         self.lm = Backbone(model.lm, capacity, length)
-        self.encoder, self.decoder = (Codec(layers, capacity, model.device) for layers in _codec_layers(model.codec))
         self.tokens = torch.zeros(capacity, device=model.device, dtype=torch.long)
         self.latents = torch.zeros(capacity, model.config.latent_dim, device=model.device)
         self.stream_ids = self.tokens.new_tensor([model.config.pad_token_id, model.config.eop_token_id])
@@ -204,7 +268,7 @@ class Frames:
         inputs = model.embed(
             prompt.tokens, prompt.model_latents, prompt.user_latents, prompt.model_mask, prompt.user_mask
         )
-        # A deployment serves a fixed character. Its deterministic prefix is shared; the
+        # The default character's deterministic prefix is shared. The
         # last position, noise, token sampling and all subsequent state are per caller.
         self.offset = prompt.length - 1
         self.limit = length - self.offset
@@ -214,6 +278,14 @@ class Frames:
         for i in range(self.offset):
             self.lm.step(inputs[i : i + 1], self.tokens[:1], self.tokens.new_tensor([i]))
         self.lm.save_prefix(self.offset)
+        self.prompts = SessionPrompts(model, self.lm, capacity, self.offset, self.last) if session_prompts else None
+        self._capture(capacity)
+
+    def _capture(self, capacity):
+        from haru.codec_triton.stream import _codec_layers
+
+        model = self.model
+        self.encoder, self.decoder = (Codec(layers, capacity, model.device) for layers in _codec_layers(model.codec))
         self.graphs = {}
         pool = torch.cuda.graph_pool_handle()
         for b in self.buckets:
@@ -233,8 +305,13 @@ class Frames:
         mean = self.encoder.run(mic.unsqueeze(-1), rows, opening, encode=True)
         user = model.codec.sample(mean).float()
         x = model.embed(self.tokens.index_select(0, rows), self.latents.index_select(0, rows), user[:, 0])
-        x = torch.where(opening[:, 0], self.last, x)
-        h = self.lm.step(x, rows, steps + self.offset)
+        # This branch is resolved at capture. The default graph has no per-slot gathers here.
+        last, offset = self.last, self.offset
+        if self.prompts is not None:
+            last = self.prompts.openings.index_select(0, rows)
+            offset = self.prompts.offsets.index_select(0, rows)
+        x = torch.where(opening[:, 0], last, x)
+        h = self.lm.step(x, rows, steps + offset)
         logits = model.logits(h)
         logits[:, self.stream_ids] = model.logits_fp32(h, self.stream_ids)
         values, ids = torch.topk(logits, 25, dim=-1)
@@ -255,7 +332,10 @@ class Frames:
         graph, index, mic, output = self.graphs[size]
         first = [r.slot for r in requests if r.step == 0]
         if first:
-            self.lm.reset(self.tokens.new_tensor(first))
+            if self.prompts is not None:
+                first = [slot for slot in first if slot not in self.prompts.custom]
+            if first:
+                self.lm.reset(self.tokens.new_tensor(first))
         rows = [r.slot for r in requests] + list(range(self.slots, self.slots + size - n))
         steps = [r.step for r in requests] + [0] * (size - n)
         index.copy_(torch.tensor([rows, steps]))
