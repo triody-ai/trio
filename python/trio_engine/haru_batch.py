@@ -168,7 +168,7 @@ class Codec:
         self.layers = layers
         self.history = [torch.zeros(slots, *shape, device=device, dtype=torch.bfloat16) for _, _, shape in layers]
 
-    def run(self, x, rows, opening, *, encode):
+    def run(self, x, rows, opening, *, encode, samples=None):
         from haru.codec_triton import kernels
 
         from .haru_cuda import narrow_block
@@ -186,6 +186,10 @@ class Codec:
                     op = narrow_block
                 x, normed = op(params, x, state, new, normed, norm)
             else:
+                if samples is not None and params["stride"] > 1:
+                    from .haru_prefill import clip_tail
+
+                    x, samples = clip_tail(x, samples, params["stride"])
                 x, normed = op(params, x, state, new, norm, block["eps"] if block else 0.0, None)
             # The discarded first packet must not enter the microphone history.
             s.index_copy_(0, rows, new.masked_fill_(opening, 0) if encode else new)
@@ -212,6 +216,27 @@ class SessionPrompts:
         self.offsets = torch.full((capacity,), offset, device=last.device, dtype=torch.long)
         self.openings = last.expand(capacity, -1).clone()
         self.custom = set()
+        self.batch = None
+
+    def capture(self, encoder, size, scratch):
+        from .haru_prefill import PromptBatch
+
+        self.stream = torch.cuda.Stream()
+        self.batch = PromptBatch(self, size, scratch, Codec(encoder.layers, size, self.model.device))
+        # Warmup uses the first physical rows before the listener starts.
+        self.openings[:size].copy_(self.last.expand(size, -1))
+        self.offsets[:size].fill_(self.offset)
+
+    @torch.no_grad()
+    def prepare_batch(self, requests):
+        with torch.cuda.stream(self.stream):
+            # A recycled row may still have a reset queued on the decode stream.
+            self.stream.wait_stream(self.decode_stream)
+            try:
+                return self.batch.run(requests)
+            finally:
+                # Publish only fully installed rows, including on cancellation or error.
+                self.stream.synchronize()
 
     @torch.no_grad()
     def prepare(self, slot, card, reference):
@@ -260,7 +285,9 @@ class Frames:
         if not self.buckets or self.buckets[0] < 1 or self.buckets[-1] > slots:
             raise ValueError("invalid graph buckets")
         capacity = slots + max(b - (a + 1) for a, b in zip([0] + self.buckets, self.buckets))
-        self.lm = Backbone(model.lm, capacity, length)
+        self.prompt_batch = min(16, slots) if session_prompts else 0
+        total = capacity + max(0, self.prompt_batch - 1)
+        self.lm = Backbone(model.lm, total, length)
         self.tokens = torch.zeros(capacity, device=model.device, dtype=torch.long)
         self.latents = torch.zeros(capacity, model.config.latent_dim, device=model.device)
         self.stream_ids = self.tokens.new_tensor([model.config.pad_token_id, model.config.eop_token_id])
@@ -278,7 +305,7 @@ class Frames:
         for i in range(self.offset):
             self.lm.step(inputs[i : i + 1], self.tokens[:1], self.tokens.new_tensor([i]))
         self.lm.save_prefix(self.offset)
-        self.prompts = SessionPrompts(model, self.lm, capacity, self.offset, self.last) if session_prompts else None
+        self.prompts = SessionPrompts(model, self.lm, total, self.offset, self.last) if session_prompts else None
         self._capture(capacity)
 
     def _capture(self, capacity):
@@ -297,6 +324,8 @@ class Frames:
             with torch.cuda.graph(graph, pool=pool):
                 output = self.forward(index, mic)
             self.graphs[b] = graph, index, mic, output
+        if self.prompts is not None:
+            self.prompts.capture(self.encoder, self.prompt_batch, capacity)
 
     def forward(self, index, mic):
         model = self.model

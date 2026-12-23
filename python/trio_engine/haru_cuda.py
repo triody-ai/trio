@@ -6,6 +6,52 @@ import triton.language as tl
 
 
 @triton.jit
+def _prefix_delta(State, Q, K, V, G, Beta, Rows, Lengths, Out, T: tl.constexpr, H: tl.constexpr, D: tl.constexpr):
+    # One stripe of a fresh recurrent state per program. Stop at this row's
+    # actual length, before the opening embedding or any right padding.
+    bh = tl.program_id(1)
+    b = bh // H
+    slot = tl.load(Rows + b)
+    dk = tl.arange(0, D)
+    dv = tl.program_id(0) * 16 + tl.arange(0, 16)
+    state = tl.full((D, 16), 0, tl.float32)
+    for i in range(0, tl.load(Lengths + b)):
+        p = (b * T + i) * H + bh % H
+        q = tl.load(Q + p * D + dk).to(tl.float32)
+        k = tl.load(K + p * D + dk).to(tl.float32)
+        v = tl.load(V + p * D + dv).to(tl.float32)
+        q *= tl.rsqrt(tl.sum(q * q, 0) + 1.0e-6) * (1.0 / tl.sqrt(float(D)))
+        k *= tl.rsqrt(tl.sum(k * k, 0) + 1.0e-6)
+        state *= tl.exp(tl.load(G + p).to(tl.float32))
+        diff = (v - tl.sum(state * k[:, None], 0)) * tl.load(Beta + p).to(tl.float32)
+        state += k[:, None] * diff[None, :]
+        tl.store(Out + p * D + dv, tl.sum(state * q[:, None], 0))
+    off = ((slot * H + bh % H) * D + dk[:, None]) * D + dv[None, :]
+    tl.store(State + off, state)
+
+
+def prefix_delta(state, q, k, v, g, beta, rows, lengths):
+    b, t, h, d = q.shape
+    assert d == 128 and v.shape == q.shape and state.is_contiguous()
+    out = v.new_zeros(v.shape)
+    _prefix_delta[(d // 16, b * h)](
+        state,
+        q.contiguous(),
+        k.contiguous(),
+        v.contiguous(),
+        g.contiguous(),
+        beta.contiguous(),
+        rows.contiguous(),
+        lengths.contiguous(),
+        out,
+        t,
+        h,
+        d,
+    )
+    return out
+
+
+@triton.jit
 def _causal_conv(X, State, W, Rows, Y, C: tl.constexpr, TILE: tl.constexpr):
     b = tl.program_id(1)
     c = tl.program_id(0) * TILE + tl.arange(0, TILE)

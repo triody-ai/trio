@@ -67,6 +67,7 @@ def test_haru_mixed_prompts_match_independent_native_calls_and_reused_slots(monk
 
     from trio_engine.haru import Frame
     from trio_engine.haru_batch import Frames
+    from trio_engine.haru_prefill import PromptBatch
 
     torch.manual_seed(125)
     config = HaruConfig(
@@ -108,16 +109,27 @@ def test_haru_mixed_prompts_match_independent_native_calls_and_reused_slots(monk
     default.run([Frame(2, 0, np.zeros(3200, dtype="<f4"))])
     shared = observed[-1][0]
     frames = Frames(model, 4, 96, "shared", [4], session_prompts=True)
+    prompts = PromptBatch(frames.prompts, 4, len(frames.tokens))
     history = {}
+    queued = []
 
     def start(slot, card="shared", ref=None):
         frames.prompts.release(slot)
         p = build_prompt(config, model.codec, model.tokenizer, card, ref)
         history[slot] = model.embed(p.tokens, p.model_latents, p.user_latents, p.model_mask, p.user_mask)
         if card != "shared" or ref is not None:
-            assert frames.prompts.prepare(slot, card, ref) == 96 - p.length + 1
+            queued.append((slot, card, ref))
 
     def check(rows, steps):
+        if queued:
+            limits = prompts.run(queued)
+            for request, limit in zip(queued, limits, strict=True):
+                length = len(history[request[0]])
+                if length > prompts.width + 1:
+                    assert limit is None
+                    limit = frames.prompts.prepare(*request)
+                assert limit == 97 - length
+            queued.clear()
         for slot, step in zip(rows, steps, strict=True):
             if step:
                 x = model.embed(frames.tokens[[slot]], frames.latents[[slot]], torch.zeros(1, config.latent_dim))
@@ -142,9 +154,13 @@ def test_haru_mixed_prompts_match_independent_native_calls_and_reused_slots(monk
     start(3, "shared", torch.randn(3201))
     check([2, 1, 0, 3], [1, 0, 0, 0])
     check([0, 2, 1], [1, 2, 1])
-    with pytest.raises(ValueError, match="exceeds context"):
-        frames.prompts.prepare(2, "x" * 100, None)
-    check([2], [3])
+    start(0, "A longer card that takes the native path")
+    start(3, "Alice", torch.randn(3200 * 25))
+    check([3, 2, 0], [0, 3, 0])
+    frames.prompts.release(1)
+    invalid, valid = prompts.run([(2, "x" * 100, None), (1, "Bob", None)])
+    assert isinstance(invalid, ValueError) and valid > 1
+    check([2], [4])
 
 
 def test_haru_scheduler_keeps_rows_and_releases_hung_up_calls():
@@ -174,6 +190,7 @@ def test_haru_scheduler_keeps_rows_and_releases_hung_up_calls():
 def test_haru_paged_attention_and_delta_on_reordered_slots():
     hf = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
     from trio_engine.haru_batch import Backbone
+    from trio_engine.haru_prefill import prefill
 
     torch.manual_seed(7)
     config = hf.Qwen3_5TextConfig(
@@ -201,6 +218,21 @@ def test_haru_paged_attention_and_delta_on_reordered_slots():
     import copy
 
     gpu = Backbone(copy.deepcopy(lm).to("cuda", torch.bfloat16), 5, 128)
+    prompt = torch.randn(3, 48, 256)
+    rows = torch.tensor([3, 0, 4])
+    lengths = torch.tensor([37, 0, 48])
+    prefill(ref, prompt, rows, lengths)
+    prefill(gpu, prompt.cuda().bfloat16(), rows.cuda(), lengths.cuda())
+    for index in range(2):
+        x = torch.randn(3, 256)
+        expected = ref.step(x, rows, lengths + index)
+        got = gpu.step(x.cuda().bfloat16(), rows.cuda(), (lengths + index).cuda()).float().cpu()
+        torch.testing.assert_close(got, expected, atol=0.055, rtol=0.02)
+        assert (torch.nn.functional.cosine_similarity(got, expected) > 0.999).all()
+    for batch in (ref, gpu):
+        for pair in batch.state:
+            for tensor in pair:
+                tensor.zero_()
     for i in range(36):
         order = torch.tensor([4, 2, 1] if i % 2 else [1, 4, 2])
         pos = torch.full_like(order, i)
@@ -301,6 +333,7 @@ def test_haru_custom_sessions_are_opt_in_and_release_even_before_frame_zero(monk
     import json
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import suppress
+    from types import SimpleNamespace
 
     pytest.importorskip("pybase64")
     pytest.importorskip("orjson")
@@ -308,14 +341,24 @@ def test_haru_custom_sessions_are_opt_in_and_release_even_before_frame_zero(monk
     from trio_engine import haru
 
     class Prompts:
+        batch = SimpleNamespace(batch_size=1)
+
         def __init__(self):
             self.active = {}
             self.calls = []
 
-        def prepare(self, slot, card, ref):
+        def prepare_batch(self, requests):
+            [(slot, card, ref)] = requests
+            if card == "native":
+                return [None]
             self.calls.append((card, ref))
             if card == "long":
-                raise ValueError("session prompt exceeds context")
+                return [ValueError("session prompt exceeds context")]
+            self.active[slot] = card, ref
+            return [1]
+
+        def prepare(self, slot, card, ref):
+            assert card == "native"
             self.active[slot] = card, ref
             return 1
 
@@ -371,6 +414,7 @@ def test_haru_custom_sessions_are_opt_in_and_release_even_before_frame_zero(monk
                     await call({"ref_audio": 4}, error="ref_audio")
                     await call({"instructions": "long"}, error="context")
                     await call({"instructions": "Alice"})
+                    await call({"instructions": "native"}, 1)
                     await call({"ref_audio": "a"}, 1)
                     await call({"instructions": "Bob", "ref_audio": "bb"}, 1)
                     await call({}, 2)
@@ -382,6 +426,89 @@ def test_haru_custom_sessions_are_opt_in_and_release_even_before_frame_zero(monk
         assert prompts.calls == [("long", None), ("Alice", None), ("default", 1), ("Bob", 2)]
 
     asyncio.run(asyncio.wait_for(calls(), 10))
+
+
+def test_haru_admission_yields_to_frames_and_holds_cancelled_slots_until_release():
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import suppress
+    from types import SimpleNamespace
+
+    pytest.importorskip("orjson")
+    pytest.importorskip("pybase64")
+    pytest.importorskip("websockets")
+    from trio_engine.haru import Frame, Server
+
+    started, resume = threading.Event(), threading.Event()
+    batches = []
+
+    class Prompts:
+        batch = SimpleNamespace(batch_size=2)
+
+        def prepare_batch(self, requests):
+            batches.append([item[1] for item in requests])
+            started.set()
+            assert resume.wait(5)
+            return [3, ValueError("too long")]
+
+        def release(self, slot):
+            assert resume.is_set()
+
+    class Peer:
+        close_code = None
+
+        def __init__(self, name):
+            self.name = name
+            self.sent = []
+
+        async def __aiter__(self):
+            yield '{"type":"session.update","session":{"instructions":"' + self.name + '"}}'
+
+        async def send(self, data, text):
+            self.sent.append(data)
+
+    async def run():
+        def replay(rows):
+            batches.append(["frame"])
+            return [42]
+
+        frames = SimpleNamespace(slots=5, buckets=[1, 2], limit=8, prompts=Prompts(), run=replay)
+        with ThreadPoolExecutor(1) as live:
+            server = Server(frames, live, "", 0)
+            drive = asyncio.create_task(server.drive())
+            a, b = Peer("first"), Peer("second")
+            first = asyncio.create_task(server.handle(a))
+            second = asyncio.create_task(server.handle(b))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                first.cancel()
+                third = asyncio.create_task(server.handle(Peer("third")))
+                fourth = asyncio.create_task(server.handle(Peer("fourth")))
+                result = asyncio.get_running_loop().create_future()
+                server.pending.put_nowait((Frame(0, 0, None), result))
+                # Let the handlers enqueue both admissions and the frame while
+                # the first prefill is still holding the only worker.
+                while server.admissions.qsize() < 2 or not server.pending.empty():
+                    await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert not result.done()
+                assert server.free == [0]
+                resume.set()
+                assert await asyncio.wait_for(result, 2) == 42
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+                await asyncio.gather(second, third, fourth)
+                assert batches == [["first", "second"], ["frame"], ["third", "fourth"]]
+                assert not a.sent and b"too long" in b.sent[0]
+                assert sorted(server.free) == [0, 1, 2, 3, 4]
+            finally:
+                resume.set()
+                drive.cancel()
+                with suppress(asyncio.CancelledError):
+                    await drive
+
+    asyncio.run(asyncio.wait_for(run(), 10))
 
 
 def test_haru_realtime_releases_capacity_and_restarts_at_frame_zero():

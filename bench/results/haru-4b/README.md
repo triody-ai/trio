@@ -11,6 +11,14 @@ The follow-up `split` build passed **256/256** simultaneous calls. Both 640-slot
 failed the direct **432 Erlang** challenge at **0/1012**. The 43.5× value is for the
 original four-configuration comparison. We have no new capacity estimate for `split`.
 
+## Independent characters and voices
+
+With `--session-prompts` on a single H200, **256/256** calls passed with a different card
+and a different speaker reference for every call. Groups of 16 started every 266.67 ms.
+All 256 were connected for 12.02 seconds. The worst per-call p99 was 52.4 ms against
+133.33 ms. See the [schedule, records and replay instructions](session-prompts/).
+This separate test is excluded from the fixed-character comparison and capacity estimates below.
+
 ## Follow-up on the 100× target
 
 432 Erlangs is 100 times the stronger interpolated reference capacity. Each test used
@@ -147,7 +155,7 @@ per-call p99 fell from 49.6 to 31.3 ms and the worst fell from 69.0 to 36.1 ms.
 The optimized path reads just the live KV prefix from each slot using Trio's paged attention,
 keeps the delta recurrence in place and uses more CUDA graph batch sizes. It also changes
 WebSocket serialization and the batch wait. The runs measure these changes together.
-All Trio builds use the same fixed prefix policy. No build shares microphone features,
+All Trio builds in the original comparison use the same fixed prefix policy. No build shares microphone features,
 token decisions or generated audio across calls. The reference accepts a character per session
 and runs with token prefix caching disabled as in its Haru deployment.
 

@@ -120,7 +120,7 @@ class Schedule:
 
 
 class Server:
-    def __init__(self, frames, pool, card, wait):
+    def __init__(self, frames, pool, card, wait, *, prompt_wait=0.012):
         self.free = list(range(frames.slots))
         self.batch_limit = max(frames.buckets)
         self.limit = frames.limit
@@ -128,7 +128,9 @@ class Server:
         self.pool = pool
         self.wait = wait
         self.schedule = Schedule(frames)
-        self.prefill = asyncio.Lock()
+        self.prompt_wait = prompt_wait
+        self.admissions = asyncio.Queue()
+        self.admitting = None
         self.pending = asyncio.Queue()
         self.failed = False
         self.peers = set()
@@ -158,6 +160,55 @@ class Server:
                 if not future.done():
                     future.set_result(value)
 
+    async def admit(self):
+        """Keep the admission backlog out of the single frame worker's FIFO."""
+        prompts = self.schedule.prompts
+        size = prompts.batch.batch_size
+        loop = asyncio.get_running_loop()
+        while not self.admissions.empty():
+            if self.admissions.qsize() < size:
+                await asyncio.sleep(self.prompt_wait)
+            requests, futures = [], []
+            while len(requests) < size and not self.admissions.empty():
+                ws, request, future = self.admissions.get_nowait()
+                if future.cancelled():
+                    continue
+                if ws.close_code is not None or self.failed:
+                    future.set_result(None)
+                    continue
+                requests.append(request)
+                futures.append(future)
+            if not requests:
+                continue
+            try:
+                # A second prompt batch can only be submitted after this one returns.
+                # A frame replay queued in the meantime always goes first.
+                limits = await loop.run_in_executor(self.pool, prompts.prepare_batch, requests)
+            except Exception as error:  # noqa: BLE001 - deliver worker failures to every waiting handler
+                for future in futures:
+                    if not future.done():
+                        future.set_exception(error)
+                continue
+            for future, limit in zip(futures, limits, strict=True):
+                if future.done() or limit is None:
+                    continue
+                if isinstance(limit, ValueError):
+                    future.set_exception(limit)
+                else:
+                    future.set_result(limit)
+            # An outlier must not hold back short calls or put multiple native
+            # prefills ahead of live frames. Submit one, then yield to the queue.
+            for request, future, limit in zip(requests, futures, limits, strict=True):
+                if limit is None and not future.done():
+                    try:
+                        result = await loop.run_in_executor(self.pool, prompts.prepare, *request)
+                    except Exception as error:  # noqa: BLE001 - propagate this call's worker failure
+                        if not future.done():
+                            future.set_exception(error)
+                    else:
+                        if not future.done():
+                            future.set_result(result)
+
     async def configure(self, slot, session, ws):
         card = session.get("instructions", self.card)
         ref = session.get("ref_audio")
@@ -165,14 +216,15 @@ class Server:
             raise ValueError("expected text instructions and a ref_audio data URI")
         if card == self.card and not ref:
             return self.limit
-        prompts = self.schedule.prompts
         reference = await asyncio.to_thread(decode_reference, ref) if ref else None
-        # Keep at most one prefill in the inference executor so a burst of new
-        # sessions cannot queue all its GPU work ahead of the next live batch.
-        async with self.prefill:
-            if ws.close_code is not None or self.failed:
-                return None
-            return await asyncio.get_running_loop().run_in_executor(self.pool, prompts.prepare, slot, card, reference)
+        loop = asyncio.get_running_loop()
+        ready = loop.create_future()
+        self.admissions.put_nowait((ws, (slot, card, reference), ready))
+        if self.admitting is None or self.admitting.done():
+            self.admitting = asyncio.create_task(self.admit())
+        # Cancellation skips queued requests. For an in-flight batch, handle's
+        # finally block submits release to the same worker, after its GPU fence.
+        return await ready
 
     async def handle(self, ws):
         import orjson
@@ -262,6 +314,10 @@ def load(args):
         torch.cuda.synchronize()
         frames = Frames(model, args.slots, args.context, args.card, args.buckets, session_prompts=args.session_prompts)
         torch.cuda.synchronize()
+    if args.session_prompts:
+        # This worker owns both streams, including slot releases.
+        frames.prompts.decode_stream = torch.cuda.Stream(priority=-1)
+        torch.cuda.set_stream(frames.prompts.decode_stream)
     return frames
 
 

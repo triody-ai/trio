@@ -65,9 +65,19 @@ and resamples to 24 kHz, trims silence, and rejects silent clips. It accepts inl
 Each 3,200 samples of trimmed audio (rounded up) costs one context position in addition to
 the tokenized character. Leave room for the call when setting `--context`.
 
-Custom calls prefill on the same GPU before `session.created`. Their initial latency depends on
-the prompt length and other calls. The published 256-call H200 result uses the default mode.
-Keep the flag off to use that graph without per-slot prompt lookups.
+Custom calls prefill on the same GPU before `session.created`. A separate admission queue
+groups up to 16 requests, waiting 12 ms when a group is incomplete. The prompt graph
+accepts up to 49 positions including the opening, with at most 24 frames (3.2 seconds)
+of trimmed reference audio. Longer prompts that fit the context use Haru's native prefill
+one call at a time. The server never truncates them to fit the graph.
+
+The frame and prompt queues share one GPU worker. Only one prefill job can be outstanding,
+so a queued frame batch runs before the next prefill. A long native prefill can still delay
+frames. Leave the flag off to avoid allocating the prompt graph and its extra state.
+
+On one H200, 256 calls with distinct characters and three-second references passed GoodCall
+when started in groups of 16 every 267 ms. All calls overlapped for 12 seconds. The earlier
+256-call test with simultaneous starts used the shared character.
 
 ## Scheduling and benchmarking
 
