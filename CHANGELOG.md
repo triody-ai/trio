@@ -8,6 +8,9 @@ transcripts, switch voices, stop playback on interruption and finish speech
 after microphone input ends. See `GET /v1/realtime/capabilities`.
 Spawned Talker workers now use Trio's batching optimizations.
 
+The benchmark caller also accepts a directory for `--clip`. Each call
+uses `<index>.wav` by its zero-based position in the arrival table.
+
 Qwen models share image preprocessing, page layout and grid positions.
 
 Use `--pipeline qwen3-thinker` with Qwen3-Omni Instruct to read images
