@@ -12,7 +12,7 @@ import json
 import sys
 from http import HTTPStatus
 
-from .amphion_wire import Realtime
+from .amphion_wire import InvalidHandshake, Realtime, capabilities
 from .engine import Engine
 from .pipeline import Pipeline
 from .recipe import START_STEPPER, Recipe
@@ -139,6 +139,12 @@ class WorkerHealth:
         if error:
             body = dict(ready=False, capacity=0, draining=True, error=error)
             return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, json.dumps(body) + "\n")
+        if request.path.split("?")[0] == "/v1/realtime/capabilities":
+            body = capabilities(["audio", "text"])
+            response = connection.respond(HTTPStatus.OK, json.dumps(body) + "\n")
+            del response.headers["Content-Type"]
+            response.headers["Content-Type"] = "application/json"
+            return response
         return await super().process_request(connection, request)
 
     async def handle(self, ws):
@@ -160,7 +166,10 @@ class WorkerHealth:
         if ws.request.path.split("?")[0] == "/v1/realtime":
             wire = Realtime(ws)
             await wire.event("session.created", session={"id": wire.session_id})
-            await super().handle(wire)
+            try:
+                await super().handle(wire)
+            except InvalidHandshake:
+                return
         else:
             await super().handle(ws)
 

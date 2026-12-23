@@ -112,3 +112,37 @@ def test_batched_talker_groups_frames_in_both_worker_modes(thread):
     assert settings["max_pause"] == 0 and "max_pause" not in options
     plain, _ = worker(None, "", "", 0.8, True, 16, inbox, None, 1, "cuda", {})
     assert plain is inbox
+
+
+def test_capabilities_are_available_before_opening_a_session():
+    s = server()
+    conn = SimpleNamespace(
+        respond=lambda code, body: SimpleNamespace(
+            code=code, body=json.loads(body), headers={"Content-Type": "text/plain"}
+        )
+    )
+    response = asyncio.run(s.process_request(conn, SimpleNamespace(path="/v1/realtime/capabilities")))
+    assert response.headers["Content-Type"] == "application/json"
+    assert response.code == 200 and response.body["native_unit_ms"] == 80
+    assert response.body["output_modalities"] == ["audio", "text"]
+
+
+def test_bad_handshake_closes_before_native_admission():
+    class Upstream:
+        async def handle(self, wire):
+            await wire.recv()
+            raise AssertionError("bad handshake reached admission")
+
+    class Live(WorkerHealth, Upstream):
+        pass
+
+    s = Live()
+    ws = SimpleNamespace(
+        request=SimpleNamespace(path="/v1/realtime"),
+        send=AsyncMock(),
+        close=AsyncMock(),
+        recv=AsyncMock(return_value='{"type":"session.close"}'),
+    )
+    asyncio.run(s.serve_call(ws))
+    assert json.loads(ws.send.await_args.args[0])["sglang"]["fatal"] is True
+    assert ws.close.await_args.kwargs["code"] == 1008

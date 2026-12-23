@@ -43,6 +43,7 @@ nav:
       - API reference: serving/api.md
       - Troubleshooting: serving/troubleshooting.md
   - Cookbook:
+      - AmphionLive 1.0 9B, full duplex with tools: cookbook/amphionlive.md
       - PersonaPlex, full duplex: cookbook/personaplex.md
       - Moshi, full duplex: cookbook/moshi.md
       - Hibiki-Zero, translation: cookbook/hibiki-zero.md

@@ -96,6 +96,10 @@ has the other extras, the Docker image and building from source.
 
 ## Models
 
+[AmphionLive 1.0 9B](docs/cookbook/amphionlive.md) has a dedicated server
+for the native AmphionLive clients and `/v1/realtime`. It streams speech,
+transcripts and tool calls. [Try it with a WAV](examples/amphionlive.py).
+
 Each row is one `trio serve` away and has a page in the
 [cookbook](docs/cookbook/): what it needs, how to call it, and what a
 machine was measured to keep.
