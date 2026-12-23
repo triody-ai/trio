@@ -1,5 +1,10 @@
 # AmphionLive 1.0 9B on one A100-SXM4-80GB
 
+For the current process-mode server, see the
+[matched A100 comparison](stream/README.md). It includes the upstream
+batched server, SGLang-Omni, a different recording per call, a second
+arrival seed, a working tool round trip and a four-voice stress test.
+
 See the [36-slot follow-up](a100/README.md) for the optimized server,
 shared 45 ms floor, full load grid, audio coverage and reproducible
 layer measurements. The results below document earlier commits.
