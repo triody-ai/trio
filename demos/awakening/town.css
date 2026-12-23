@@ -164,8 +164,8 @@ footer {
 }
 #clock strong {
     font:
-        700 19px Pixel,
-        system-ui;
+        800 18px system-ui,
+        sans-serif;
     margin-right: 19px;
     text-transform: uppercase;
 }
@@ -263,7 +263,10 @@ button.gold {
     padding: 7px 15px 12px;
 }
 #tally .row {
-    font-size: 19px;
+    font:
+        750 18px system-ui,
+        sans-serif;
+    font-variant-numeric: tabular-nums;
     gap: 7px;
 }
 #tally svg {
@@ -277,7 +280,8 @@ button.gold {
 }
 .numbers strong {
     color: var(--red);
-    font-size: 24px;
+    font-size: 26px;
+    font-weight: 900;
 }
 #bar {
     margin-top: 6px;
@@ -310,8 +314,10 @@ button.gold {
     padding: 10px 15px 12px;
     text-align: left;
     white-space: normal;
-    line-height: 1.2;
-    font-size: 18px;
+    font:
+        700 20px/1.25 system-ui,
+        sans-serif;
+    text-wrap: pretty;
     box-shadow:
         inset 0 -3px #e9c18e,
         0 3px #261d3260;
@@ -351,6 +357,9 @@ button.gold {
     }
 }
 #night {
+    font:
+        800 20px/1.25 system-ui,
+        sans-serif;
     position: fixed;
     left: 50%;
     translate: -50%;
@@ -358,7 +367,6 @@ button.gold {
     padding: 12px 22px 16px;
     text-align: center;
     pointer-events: none;
-    font-size: 18px;
     color: var(--gold);
 }
 #night small {
@@ -756,7 +764,7 @@ dialog p.mute {
 }
 @media (min-width: 721px) {
     #quote {
-        max-width: 290px;
+        max-width: 320px;
     }
 }
 @media (max-width: 720px) {
@@ -769,62 +777,62 @@ dialog p.mute {
     }
 }
 
-/* The opening shot also acts as a sound-off title frame. */
+/* The first frame must explain the challenge with the sound off. */
+.intro header {
+    z-index: 1;
+}
 #opening {
     position: fixed;
     inset: 0;
     background:
-        linear-gradient(#100d20ac, #13122699 26%, transparent 53%),
+        linear-gradient(#100d20ab, #100e22db 22%, #100e22b8 31%, transparent 51%),
         radial-gradient(ellipse at 50% 60%, transparent 18%, #14112738 70%);
     pointer-events: none;
     text-align: center;
-    padding-top: max(100px, 13vh);
-    text-shadow:
-        0 3px #161322,
-        0 5px 14px #161322cc;
+    padding-top: max(104px, 14vh);
+    color: white;
+    text-shadow: 0 2px 4px #100e22;
 }
 #inspiration {
     font:
-        700 clamp(14px, 1.4vw, 20px) system-ui,
+        650 clamp(14px, 1.3vw, 20px)/1.25 system-ui,
         sans-serif;
     letter-spacing: 0.04em;
-    margin-bottom: 3px;
+    margin-bottom: 0.6vh;
+    color: #e6e1ee;
 }
 #inspiration cite {
-    color: var(--gold);
+    color: var(--paper);
     font-style: normal;
 }
 #hook {
-    margin: 0;
+    margin: 0 auto;
     font:
-        700 clamp(34px, min(4.9vw, 8vh), 74px)/1.15 Pixel,
-        system-ui;
-    letter-spacing: -0.03em;
-    color: #fff7e3;
-    -webkit-text-stroke: 0.07em #171124;
-    paint-order: stroke fill;
+        850 clamp(26px, min(4.6vw, 7.3vh), 82px)/1.07 system-ui,
+        sans-serif;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
 }
-#hook strong {
-    color: #ff6757;
+#hook span {
+    display: block;
 }
+#hook strong,
 #hook em {
-    color: var(--gold);
+    font-weight: inherit;
     font-style: normal;
 }
-#challenge {
-    margin-top: 9px;
-    font-size: clamp(20px, 2.1vw, 32px);
-    color: #fff1d3;
+#hook strong {
+    color: #ffdb76;
+}
+#hook em {
+    color: #ff8677;
 }
 .intro #quote {
-    font-size: clamp(22px, 2vw, 32px);
+    font-size: clamp(20px, 1.85vw, 30px);
     max-width: 430px;
     box-shadow:
         inset 0 -4px #e9c18e,
         0 4px #261d3277;
-}
-#quote {
-    font-size: 21px;
 }
 .nameplate {
     position: fixed;
@@ -850,7 +858,9 @@ dialog p.mute {
     left: 50%;
     translate: -50%;
     text-align: center;
-    font-size: 21px;
+    font:
+        800 20px system-ui,
+        sans-serif;
     color: var(--gold);
     padding: 10px 22px 15px;
     white-space: nowrap;
@@ -870,13 +880,10 @@ dialog p.mute {
         padding-top: max(144px, 20vh);
     }
     #hook {
-        font-size: 7.6vw;
-    }
-    #challenge {
-        font-size: 19px;
+        font-size: 5.7vw;
     }
     .intro #quote {
-        font-size: 19px;
+        font-size: 18px;
         max-width: 240px;
     }
     #change {
@@ -887,38 +894,17 @@ dialog p.mute {
         font-size: 17px;
     }
 }
-@media (max-height: 620px) {
-    #opening {
-        padding-top: 80px;
-    }
-    #hook {
-        font-size: min(7vw, 7vh);
-    }
-    #challenge {
-        font-size: 17px;
-        margin-top: 3px;
-    }
-    .intro #quote {
-        font-size: 17px;
-    }
-}
-
-.intro header {
-    z-index: 1;
-}
-@media (max-width: 720px) {
-    #hook {
-        font-size: 7vw;
-    }
-    #challenge {
-        font-size: 17px;
-    }
-}
-@media (max-height: 670px) and (max-width: 720px) {
+@media (max-height: 690px) {
     .intro #clock {
         display: none;
     }
     #opening {
-        padding-top: 85px;
+        padding-top: 80px;
+    }
+    #hook {
+        font-size: min(5.7vw, 6.8vh);
+    }
+    .intro #quote {
+        font-size: 17px;
     }
 }
