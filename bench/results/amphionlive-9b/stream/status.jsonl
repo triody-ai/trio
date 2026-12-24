@@ -1,0 +1,6 @@
+{"source": "after.json", "capacity": 36, "active_sessions": 0, "refused": 0, "closed_with_error": 0, "shed_overloaded": 0, "header_replays": 286, "vad_batches": 5559, "vad_rows": 25957, "ready": true}
+{"source": "post-repeat.json", "capacity": 36, "active_sessions": 0, "refused": 0, "closed_with_error": 0, "shed_overloaded": 0, "header_replays": 343, "vad_batches": 6948, "vad_rows": 30934, "ready": true}
+{"source": "after-mix.json", "capacity": 36, "active_sessions": 0, "refused": 0, "closed_with_error": 0, "shed_overloaded": 0, "header_replays": 176, "vad_batches": 2932, "vad_rows": 14705, "ready": true}
+{"source": "post-long.json", "capacity": 36, "active_sessions": 0, "refused": 0, "closed_with_error": 0, "shed_overloaded": 0, "header_replays": 232, "vad_batches": 4309, "vad_rows": 19661, "ready": true}
+{"source": "after-native.json", "capacity": 36, "active_sessions": 0, "refused": 0, "closed_with_error": 0, "shed_overloaded": 0, "ready": true}
+{"source": "after-native6b.json", "capacity": 36, "active_sessions": 0, "refused": 0, "closed_with_error": 0, "shed_overloaded": 0, "ready": true}

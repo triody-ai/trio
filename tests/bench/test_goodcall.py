@@ -19,6 +19,23 @@ from trio_engine.bench import arrivals, goodcall
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_microphones_follow_global_call_indices_across_workers(tmp_path):
+    from trio_engine.bench.caller import WIRES, prepare_packets
+
+    wire = WIRES["trio-amphionlive"]
+    calls = [(i, arrivals.Call(0.0, seconds, True)) for i, seconds in [(1, 0.16), (3, 0.24)]]
+    for i, _ in calls:
+        with wave.open(str(tmp_path / f"{i}.wav"), "wb") as wav:
+            wav.setparams((1, 2, wire.rate, 0, "NONE", ""))
+            wav.writeframes(np.full(wire.packet, i, dtype="<i2").tobytes())
+    packets = prepare_packets(wire, str(tmp_path), calls)
+    assert [len(packets[i]) for i, _ in calls] == [2, 3]
+    assert packets[1][0] != packets[3][0]
+    shared = prepare_packets(wire, str(tmp_path / "3.wav"), calls)
+    assert shared[1] is shared[3]
+    assert shared[1] == packets[3]
+
+
 def test_a_calls_mean_length_is_exact():
     d = arrivals.Durations()
     rng = random.Random(7)

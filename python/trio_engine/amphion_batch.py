@@ -1,8 +1,10 @@
 """Batch the 80 ms microphone side of AmphionLive before the first GPU operation."""
 
 import copy
+import os
 import time
 from collections import deque
+from contextlib import contextmanager
 from queue import Empty
 
 import numpy as np
@@ -244,9 +246,10 @@ def round_worker(original):
     def worker(
         cfg, checkpoint, voice_ref, eos_threshold, optimize, warmup_patches, inbox, outbox, cpu_threads, device, options
     ):
-        if options.get("thread") and options.get("batched_dots"):
+        if options.get("batched_dots"):
             inbox = TalkerRounds(inbox)
-            # The low-priority CUDA stream already yields to the Thinker.
+            # Only the thread worker has a pause event. Its low-priority
+            # CUDA stream already yields to the Thinker.
             # A 200 ms CPU pause per cycle can starve all speakers.
             options = dict(options, max_pause=0.0)
         return original(
@@ -362,3 +365,40 @@ class PatchClock:
         if plan is not None and not self.run_ahead_frames and f % 2:
             return None, events
         return plan, events
+
+
+@contextmanager
+def talker_kernels():
+    """Install the paired Turn and Step in the interpreter that runs Dots."""
+    from amphionlive1 import batched_dit, batched_dots, talker
+
+    from .amphion_dit import packed_dit
+
+    worker, body = talker.TalkerWorker, talker._pool_body
+    dit = batched_dit.BatchedDiT
+    dots = batched_dots.BatchedTurn, batched_dots.BatchedDotsStep
+    try:
+        if os.environ.get("TRIO_AMPHION_PATCH_CLOCK") == "1":
+
+            class ClockedTalker(PatchClock, worker):
+                pass
+
+            talker.TalkerWorker = ClockedTalker
+        if os.environ.get("TRIO_AMPHION_PACKED_DIT") == "1":
+            batched_dit.BatchedDiT = packed_dit(dit)
+        batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = batched_vocoder(*dots)
+        talker._pool_body = round_worker(body)
+        yield
+    finally:
+        talker.TalkerWorker, talker._pool_body = worker, body
+        batched_dit.BatchedDiT = dit
+        batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = dots
+
+
+def spawned_talker(*args):
+    # A spawn target must be importable by name. The child imports the
+    # original upstream entry point, including its parent-death guard.
+    from amphionlive1 import talker
+
+    with talker_kernels():
+        return talker._pool_main(*args)
