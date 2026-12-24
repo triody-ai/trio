@@ -10,7 +10,7 @@ const cases = {
     },
     durant: {
         audio: true,
-        prompt: 'Call each big play once like a live NBA commentator. Stay silent between plays.',
+        prompt: 'Call each big play once in this Kevin Durant highlight for the Brooklyn Nets. Stay silent between plays.',
         caption: 'Brooklyn vs. Milwaukee · Game 7 · June 19, 2021 · Replay',
         source: 'https://streamable.com/p51i5k',
     },

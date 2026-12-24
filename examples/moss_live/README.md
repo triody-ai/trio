@@ -90,7 +90,9 @@ score, labels or a reference answer to the model.
    To enable this case, run `./prepare.sh /absolute/path/to/replay.mp4`
    with an authorized local copy starting at the same point. The script
    uses the full 39.5 seconds, including the original audio track.
-   Commentary is generated as text without a script or score feed.
+   The editable prompt identifies Kevin Durant and the Brooklyn Nets.
+   The model supplies the commentary without a script or score feed.
+   Evaluate the action it describes separately from the supplied identity.
 
 ## What is measured
 
