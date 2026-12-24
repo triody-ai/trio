@@ -1,0 +1,36 @@
+{
+ "table": {
+  "kind": "cohort",
+  "load": 128,
+  "until": 40.0,
+  "path": "runs/trio-haru-main--128.json",
+  "calls": 128,
+  "measured": 128
+ },
+ "wire": "trio-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:9000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "NATF2",
+ "persona": "You are Haru, a friendly English speaker.",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 128,
+ "workers": 8,
+ "note": {
+  "config": "main"
+ },
+ "started": 1797955706.405697,
+ "exit": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "ended": 1797955717.6216655
+}

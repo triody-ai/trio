@@ -147,6 +147,13 @@ COMPONENTS = (
         ("tests/serving/",),
     ),
     Component(
+        "haru",
+        "Haru-4B frame graphs and the duplex server",
+        modules("haru", "haru_batch", "haru_cuda", "haru_prefill"),
+        ("structures", "kernels", "engine", "serving"),
+        ("tests/serving/test_haru_server.py",),
+    ),
+    Component(
         "videos",
         "the video servers, MiniMax-H3's and Self-Forcing's, on the same front",
         modules("videos", "live"),

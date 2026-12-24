@@ -1,0 +1,45 @@
+{
+ "table": {
+  "kind": "waves",
+  "load": 256,
+  "until": 50.0,
+  "path": "runs/custom-256-isolated.json",
+  "calls": 256,
+  "measured": 256
+ },
+ "wire": "trio-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:9000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "",
+ "persona": "",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 256,
+ "workers": 15,
+ "note": {
+  "config": "custom",
+  "wave": "16",
+  "gap": "0.26666666666666666"
+ },
+ "started": 1798029909.2608569,
+ "exit": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "ended": 1798029929.3550365
+}

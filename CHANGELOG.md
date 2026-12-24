@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Serve Haru-4B on a single GPU with `python -m trio_engine.haru` and compare paced calls with vLLM-Omni.
+
 AmphionLive 1.0 9B accepts instructions, reference voices, typed turns,
 function tools and results on `/v1/realtime`. The same call can return
 transcripts, switch voices, stop playback on interruption and finish speech

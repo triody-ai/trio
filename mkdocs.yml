@@ -46,6 +46,7 @@ nav:
       - AmphionLive 1.0 9B, full duplex with tools: cookbook/amphionlive.md
       - PersonaPlex, full duplex: cookbook/personaplex.md
       - Moshi, full duplex: cookbook/moshi.md
+      - Haru-4B, full duplex: cookbook/haru.md
       - Hibiki-Zero, translation: cookbook/hibiki-zero.md
       - MiniCPM-o, full duplex: cookbook/minicpm-o.md
       - Realtime-Venus, full duplex with tasks: cookbook/realtime-venus.md

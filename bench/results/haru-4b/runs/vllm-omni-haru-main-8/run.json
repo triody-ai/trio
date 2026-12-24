@@ -1,0 +1,30 @@
+{
+ "table": {
+  "kind": "poisson",
+  "load": 8,
+  "until": 77.037,
+  "path": "runs/vllm-omni-haru-main-8.json",
+  "calls": 48,
+  "measured": 26
+ },
+ "wire": "vllm-omni-haru",
+ "packet": 3200,
+ "url": "ws://127.0.0.1:8000/v1/realtime",
+ "clip": "jfk.wav",
+ "voice": "NATF2",
+ "persona": "You are Haru, a friendly English speaker.",
+ "drain": 2.0,
+ "task": null,
+ "camera": null,
+ "peak": 15,
+ "workers": 2,
+ "note": {
+  "config": "main"
+ },
+ "started": 1797956856.019712,
+ "exit": [
+  0,
+  0
+ ],
+ "ended": 1797956918.0102267
+}

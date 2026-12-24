@@ -205,6 +205,37 @@ class VllmOmni(Wire):
         return [dumps({"type": "session.close"})]
 
 
+class Haru(VllmOmni):
+    """Both servers return frame zero in response to a discarded first append."""
+
+    model = "higurashi-ai/Haru-4B"
+
+    def hello(self, voice, persona):
+        session = {
+            "model": self.model,
+            "modalities": ["audio", "text"],
+            "input_audio_format": "pcm_f32le",
+            "output_audio_format": "pcm16",
+            "instructions": persona,
+            "turn_detection": None,
+            "temperature": 0.7,
+            "extra_body": {"auto_response": True, "dry": False, "top_k": 25},
+        }
+        return [dumps({"type": "session.update", "session": session})]
+
+    async def prime(self, ws, parse):
+        await ws.send(self.append(0, np.zeros(self.frame, dtype="<i2")), text=True)
+        while True:
+            event = parse(await ws.recv())
+            if why := self.refused(event):
+                raise ValueError(why)
+            heard = self.heard(event)
+            if heard and heard[0] == "audio":
+                if heard[1] != self.frame:
+                    raise ValueError("expected one Haru frame at startup")
+                return
+
+
 class SglangOmni(Wire):
     """SGLang-Omni's /v1/realtime for MiniCPM-o (its benchmarks/duplex/client.py at ae65c7c): every event has an
     `event_id`, audio is PCM16 at 16 kHz in packets numbered and dated (`sglang.seq`, `t_start_ms`),
@@ -309,6 +340,12 @@ PERSONAPLEX = dict(rate=24_000, packet=round(24_000 * PACKET_S), paced=True, fra
 MINICPM_O = dict(rate=16_000, packet=round(16_000 * PACKET_S), paced=False, frame=0, unit=1.0)
 AMPHION = dict(rate=16_000, packet=1280, paced=False, frame=0, unit=0.080)
 WIRES: dict[str, Wire] = {
+    **{
+        name: Haru(
+            name, f"?duplex=1&model={Haru.model}&autostart=0", rate=24000, packet=3200, paced=True, frame=3200, unit=0.0
+        )
+        for name in ("trio-haru", "vllm-omni-haru")
+    },
     "trio-amphionlive": SglangAmphion("trio-amphionlive", "", **AMPHION),
     "sglang-amphionlive": SglangAmphion("sglang-amphionlive", "", **AMPHION),
     "trio": Trio("trio", "", **PERSONAPLEX),
@@ -387,6 +424,10 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                         return
                     if wire.picked(ev):
                         break
+                if isinstance(wire, Haru):
+                    # Include prompt latency in ringing, not the steady-state p99.
+                    rec["created"] = r4(t())
+                    await wire.prime(ws, parse)
             picked = time.monotonic()
             rec["picked"] = r4(picked - plan.start)
             if wire.skips:  # the frames it lets go, said as a server that says so would
@@ -606,9 +647,9 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     amphion = args.wire.endswith("-amphionlive")
     if args.voice is None:
-        args.voice = "serena" if amphion else "NATF2"
+        args.voice = "" if args.wire.endswith("-haru") else ("serena" if amphion else "NATF2")
     if args.persona is None:
-        args.persona = "" if amphion else "You are a concise and helpful assistant."
+        args.persona = "" if amphion or args.wire.endswith("-haru") else "You are a concise and helpful assistant."
     sys.exit(run(args))
 
 
