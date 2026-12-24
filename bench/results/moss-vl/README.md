@@ -5,7 +5,7 @@ An image can arrive between two words. The stream keeps the last sample pending
 and consumes it together with the next event. Text and image KV have separate
 capacities. Only the marker and later tokens can see the new image.
 
-[Replay the shell game](../../../examples/shell_game/README.md) to compare 10 and 26 FPS on the same shuffle, with and without a visual tracker.
+[Open the live video demo](../../../examples/moss_live/README.md) to watch a clip, change the opening prompt, ask follow-up questions and inspect frame timing.
 
 ## Try it
 

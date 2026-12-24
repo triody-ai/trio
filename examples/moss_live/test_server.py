@@ -1,0 +1,87 @@
+"""Exercise the local protocol without a checkpoint."""
+
+import io
+import struct
+from unittest.mock import patch
+
+import server
+from aiohttp import WSServerHandshakeError
+from aiohttp.test_utils import AioHTTPTestCase
+from PIL import Image
+
+
+class RecordingStream:
+    silence = 0
+
+    def __init__(self):
+        self.model = self.tokenizer = self
+        self.events = []
+
+    def start(self, system, question):
+        self.events.append(question)
+        return 0
+
+    def step(self, frame=None, timestamp=None, prompt=None):
+        self.events.append(prompt or timestamp)
+        return 1 if prompt == "follow up" else 0
+
+    def decode(self, ids, **kwargs):
+        return str(ids)
+
+    def close(self):
+        self.events.append("closed")
+
+
+class LiveTest(AioHTTPTestCase):
+    async def get_application(self):
+        self.stream = RecordingStream()
+        mock = patch.object(server, "load", return_value=self.stream)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return server.application("checkpoint", None)
+
+    async def connect(self):
+        return await self.client.ws_connect("/live", origin="http://127.0.0.1:8765")
+
+    async def test_session(self):
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", text="edited"))
+            self.assertEqual((await ws.receive_json())["type"], "start")
+            async with await self.connect() as other:
+                self.assertEqual((await other.receive_json())["type"], "error")
+            image = io.BytesIO()
+            Image.new("RGB", (320, 192)).save(image, "JPEG")
+            await ws.send_bytes(struct.pack(">Id", 3, 0.5) + image.getvalue())
+            self.assertEqual((await ws.receive_json())["id"], 3)
+            await ws.send_json(dict(type="ask", text="follow up"))
+            self.assertEqual((await ws.receive_json())["type"], "ask")
+            self.assertEqual((await ws.receive_json())["text"], "[1]")
+            await ws.send_json(dict(type="end"))
+            self.assertEqual((await ws.receive_json())["type"], "end")
+            await ws.send_json(dict(type="ask", text="after"))
+            self.assertEqual((await ws.receive_json())["type"], "ask")
+            self.assertEqual(self.stream.events, ["edited", 0.5, "follow up", None, "[Video ended]", "after"])
+
+    async def test_wait_for_end_still_accepts_questions(self):
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", text="opening", wait=True))
+            self.assertEqual((await ws.receive_json())["type"], "start")
+            self.assertEqual(self.stream.pending, self.stream.silence)
+            await ws.send_json(dict(type="ask", text="follow up"))
+            self.assertEqual((await ws.receive_json())["type"], "ask")
+            self.assertEqual((await ws.receive_json())["text"], "[1]")
+            await ws.send_json(dict(type="end"))
+            self.assertEqual((await ws.receive_json())["type"], "end")
+            self.assertEqual(self.stream.events.count("opening"), 1)
+            self.assertEqual(self.stream.events[-1], "[Video ended] Please answer the opening question now.")
+
+    async def test_origin(self):
+        with self.assertRaises(WSServerHandshakeError):
+            await self.client.ws_connect("/live", origin="https://example.com")
+
+    async def test_malformed_frame(self):
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", text="opening"))
+            await ws.receive_json()
+            await ws.send_bytes(b"short")
+            self.assertEqual((await ws.receive_json())["type"], "error")

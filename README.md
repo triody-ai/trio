@@ -98,7 +98,8 @@ has the other extras, the Docker image and building from source.
 
 [MOSS-VL-Realtime](bench/results/moss-vl/README.md) watches one stream of
 timestamped frames with `python -m trio_engine.moss`. A frame can carry a
-question or arrive while the model is answering.
+question or arrive while the model is answering. [Try the video playground](examples/moss_live/README.md)
+to chat during playback and see frame latency in your browser.
 
 [AmphionLive 1.0 9B](docs/cookbook/amphionlive.md) has a dedicated server
 for the native AmphionLive clients and `/v1/realtime`. It streams speech,

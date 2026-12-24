@@ -1,0 +1,207 @@
+"""One GPU, one live stream. The page can also run locally with a forwarded model port."""
+
+import argparse
+import asyncio
+import io
+import struct
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from aiohttp import WSMsgType, web
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent
+SYSTEM = (
+    "You are watching a live video. Follow the user's request. Output <|silence|> while waiting. "
+    "Answer follow-up questions briefly. [Video ended] is a playback event."
+)
+
+
+def load(checkpoint):
+    from trio_engine.moss import MossVL, Stream
+
+    stream = Stream(MossVL.load(checkpoint, text=12288, vision=36864))
+    # Capture common graph shapes outside the viewer's session.
+    try:
+        stream.start(SYSTEM, "Watch silently.")
+        stream.step(Image.new("RGB", (320, 192)), timestamp=0)
+    finally:
+        stream.close()
+    return stream
+
+
+def step(stream, event, listen):
+    start = time.perf_counter()
+    if event is None:
+        token = stream.step()
+    elif event["type"] == "start":
+        token = stream.start(SYSTEM, event["text"])
+    elif event["type"] == "frame":
+        with Image.open(io.BytesIO(event["jpeg"]), formats=["JPEG"]) as image:
+            if image.size != (320, 192):
+                raise ValueError("Expected a 320 × 192 frame")
+            token = stream.step(image, timestamp=event["time"])
+    else:
+        token = stream.step(prompt=event["text"])
+    if listen:
+        # Turn-taking only. Commit a silence token instead of starting an
+        # unsolicited utterance. Never substitute an answer or alter a frame.
+        token = stream.model.pending = stream.model.silence
+    return token, round((time.perf_counter() - start) * 1000, 2)
+
+
+def parse(msg):
+    if msg.type == WSMsgType.BINARY:
+        seq, timestamp = struct.unpack_from(">Id", msg.data)
+        return dict(type="frame", id=seq, time=timestamp, jpeg=msg.data[12:])
+    data = msg.json()
+    kind = data["type"]
+    if kind == "end":
+        return dict(type=kind, text="[Video ended]")
+    if kind not in ("start", "ask") or not 0 < len(data["text"].strip()) <= 1000:
+        raise ValueError("Send a prompt of 1–1000 characters")
+    return dict(type=kind, text=data["text"].strip(), wait=data.get("wait") is True)
+
+
+async def session(ws, stream, call):
+    queue = deque()
+    awake = asyncio.Event()
+
+    async def receive():
+        try:
+            async for msg in ws:
+                event = parse(msg)
+                # Bound staleness, without moving a question ahead of an earlier frame.
+                if event["type"] == "frame" and len(queue) >= 4 and queue[-1]["type"] == "frame":
+                    await ws.send_json(dict(type="drop", id=queue.pop()["id"]))
+                if len(queue) >= 24:
+                    raise ValueError("Too many pending messages")
+                queue.append(event)
+                awake.set()
+        finally:
+            awake.set()
+
+    opening = parse(await ws.receive(timeout=15))
+    if opening["type"] != "start":
+        raise ValueError("Send an opening prompt first")
+    queue.append(opening)
+    reader = asyncio.create_task(receive())
+    ids = []
+    turn = 0
+    try:
+        while not reader.done():
+            if not queue and not ids:
+                awake.clear()
+                await asyncio.wait_for(awake.wait(), timeout=180)
+                continue
+            # Finish a short phrase before changing the visual context. Interleaving a
+            # frame between every two tokens at 26 Hz can repeatedly restart a word.
+            decode = ids and len(ids) % 16 and queue and queue[0]["type"] == "frame"
+            event = queue.popleft() if queue and not decode else None
+            if event and event["type"] == "end" and opening["wait"]:
+                event["text"] += " Please answer the opening question now."
+            if event and event["type"] in ("ask", "start", "end"):
+                ids.clear()
+            listen = opening["wait"] and not ids and event is not None and event["type"] in ("start", "frame")
+            token, ms = await call(step, stream, event, listen)
+            if event:
+                await ws.send_json(dict(type=event["type"], id=event.get("id"), ms=ms))
+            if token == stream.model.silence:
+                ids.clear()
+            else:
+                if not ids:
+                    turn += 1
+                ids.append(token)
+                if len(ids) > 512:
+                    raise ValueError("Reply limit reached. Start a new session.")
+                text = stream.model.tokenizer.decode(ids, skip_special_tokens=True).rstrip("\ufffd")
+                if text:
+                    await ws.send_json(dict(type="reply", turn=turn, text=text))
+        await reader
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+
+
+def application(checkpoint, model_port):
+    pool = ThreadPoolExecutor(max_workers=1)
+    stream = None
+    busy = False
+
+    async def call(fn, *args):
+        return await asyncio.get_running_loop().run_in_executor(pool, fn, *args)
+
+    async def startup(app):
+        nonlocal stream
+        if checkpoint:
+            stream = await call(load, checkpoint)
+
+    async def cleanup(app):
+        pool.shutdown()
+
+    async def live(request):
+        nonlocal busy
+        origin = urlsplit(request.headers.get("Origin", ""))
+        if origin.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise web.HTTPForbidden()
+        ws = web.WebSocketResponse(max_msg_size=128 * 1024, heartbeat=25)
+        await ws.prepare(request)
+        if stream is None or busy:
+            await ws.send_json(dict(type="error", text="Model busy." if busy else "Model offline."))
+            await ws.close()
+            return ws
+        busy = True
+        try:
+            await session(ws, stream, call)
+        except ConnectionError:
+            pass
+        except (
+            TimeoutError,
+            asyncio.TimeoutError,
+            ValueError,
+            RuntimeError,
+            OverflowError,
+            OSError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            struct.error,
+        ) as exc:
+            if not ws.closed:
+                await ws.send_json(dict(type="error", text=str(exc) or "Session expired."))
+        finally:
+            await call(stream.close)
+            busy = False
+            await ws.close()
+        return ws
+
+    async def asset(request):
+        name = request.match_info["file"] or "index.html"
+        if name not in {"index.html", "live.js", "style.css", "cups.mp4", "durant.mp4"}:
+            raise web.HTTPNotFound()
+        return web.FileResponse(ROOT / name)
+
+    async def config(request):
+        return web.json_response(
+            dict(port=model_port, cases=[s for s in ("cups", "durant") if (ROOT / f"{s}.mp4").is_file()])
+        )
+
+    app = web.Application()
+    app.on_startup.append(startup)
+    app.on_cleanup.append(cleanup)
+    app.router.add_get("/live", live)
+    app.router.add_get("/config", config)
+    app.router.add_get("/{file:.*}", asset)
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint", nargs="?", help="Trusted local checkpoint. Omit for a separate frontend.")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--model-port", type=int, help="Forwarded localhost WebSocket port")
+    args = parser.parse_args()
+    web.run_app(application(args.checkpoint, args.model_port), host="127.0.0.1", port=args.port)

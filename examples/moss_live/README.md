@@ -1,0 +1,97 @@
+# Live video playground
+
+Run MOSS-VL-Realtime on one clip at a time. Select a case, edit its opening
+prompt, set a target FPS and press **Start demo**. The player starts when
+the model accepts the prompt. Ask questions while it plays, while paused or
+after the last frame. **End demo** closes the session. Switching cases closes
+the session and loads the new default prompt. The play button alone previews
+the silent video without connecting to the GPU.
+
+**Reply at end** is on by default for Shell game. The player supplies the
+end-of-video signal. While the video plays, the server commits silence on
+unprompted steps and allows normal replies to questions. Uncheck this for
+spontaneous speech, the default for Game 7. The opening prompt is sent once.
+Timing in this mode does not measure autonomous detection of the end of a game.
+
+![Live conversation in Chrome](session.jpg)
+
+## Run locally
+
+Use Python 3.12, Chrome and FFmpeg with libx264. Follow the
+[Trio installation and pinned checkpoint instructions](../../bench/results/moss-vl/README.md#try-it)
+on a CUDA host. The checkpoint executes custom Python. Only use a trusted copy.
+
+From this directory on the machine serving the page:
+
+```sh
+python -m pip install 'aiohttp>=3.10,<4' pillow
+./prepare.sh
+python server.py /path/to/model
+```
+
+Open [127.0.0.1:8765](http://127.0.0.1:8765). The service binds to loopback
+and admits one active session. It has no public authentication. Keep it private.
+
+### Local clips with a remote GPU
+
+The GPU only needs the Trio checkout, checkpoint, aiohttp and Pillow.
+On the GPU, from this directory:
+
+```sh
+python server.py /path/to/model --port 8766
+```
+
+On the laptop, prepare the clips as above. Run these in separate terminals:
+
+```sh
+ssh -N -L 127.0.0.1:8766:127.0.0.1:8766 your-gpu-host
+python server.py --model-port 8766
+```
+
+The page and previews work without a GPU. A missing backend reports an
+offline error on Start. No answers or performance numbers are simulated.
+To run the protocol tests without a checkpoint, use `python -m unittest`
+in this directory.
+
+## Video sources
+
+The MP4s stay local. The page does not send the case name, source URL,
+score, labels or a reference answer to the model.
+
+1. [Shell game, Pexels 7061381](https://www.pexels.com/video/a-person-playing-the-shell-game-7061381/).
+   The prop is a small green shamrock. The original opens with the cups
+   already down. The preparation script reverses the reveal and shuffle,
+   cuts out a spectator pointing and holds the last frame for one second.
+   The object is visible at the start. This is a prediction exercise with
+   no automatic grading.
+2. [Game 7 replay](https://streamable.com/p51i5k) of
+   [Brooklyn vs. Milwaukee](https://www.nba.com/nets/news/feature/2021/07/06/brooklyn-nets-top-10-plays).
+   To enable this case, run `./prepare.sh /absolute/path/to/replay.mp4`
+   with an authorized local copy starting at the same point. The script
+   uses the first 18 seconds, including the close-up of the shot. This
+   is text commentary on a replay. There is no automatic score feed.
+
+## What is measured
+
+Chrome samples displayed frames on the video clock up to the selected rate.
+It sends 320 × 192 JPEGs with a sequence number and media timestamp over a
+WebSocket. Playback never waits for an inference acknowledgment. At most
+14 frames are in flight. Under pressure the browser skips captures and the
+server replaces stale queued frames, preserving the order of chat messages.
+At EOF the server sends `[Video ended]` to the model as text. In **Reply
+at end** mode it appends `Please answer the opening question now.`
+Every answer comes from the live model. No tracker or frame annotation is used. Model replies may be wrong or silent.
+
+- **Sent / processed** count uploads and acknowledged frame steps in the last
+  second as seen by the browser. On completion the averages use clip seconds.
+  These rates depend on the source, browser, network and inference load.
+- **Model step** times the latest frame on the server from JPEG decode through
+  one model token. **Round trip** runs from the video callback to its acknowledgment,
+  including JPEG encoding, transport and queueing. The chart shows recent round
+  trips with an adaptive scale. Neither value times a full text response.
+- **Dropped** counts captures skipped under backpressure and frames explicitly
+  discarded by the server. It excludes intentional sampling and video callbacks
+  missed by the browser. Keep the tab visible.
+- The time on a follow-up measures submission to acknowledgment of its first
+  model step, which can return silence. Cache capacity is finite. Restart the
+  session if it fills. Idle sessions time out after three minutes.
