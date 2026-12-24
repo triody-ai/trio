@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="icon" href="data:," />
+        <title>Lights out · MOSS-VL on Trio</title>
+        <link rel="stylesheet" href="style.css" />
+        <link rel="stylesheet" href="lights.css" />
+        <script type="module" src="lights.js"></script>
+    </head>
+    <body>
+        <header>
+            <div class="wrap bar">
+                <span class="brand"><canvas id="mark" height="24" width="24"></canvas>Triody</span>
+                <span class="crumb">/</span> <span>Trio Engine</span> <a href="/">← Video demos</a
+                ><button id="theme" aria-label="Toggle color theme" title="Toggle color theme">☼</button>
+            </div>
+        </header>
+        <main class="wrap">
+            <div class="title">
+                <h1>Lights <em>out</em></h1>
+                <div class="config">
+                    <div class="cases" role="group" aria-label="Model frame rate">
+                        <button data-rate="10" aria-pressed="false">10 FPS</button>
+                        <button data-rate="26" aria-pressed="true">26 FPS</button>
+                    </div>
+                    <button id="sound" aria-pressed="true" aria-label="Countdown sound">
+                        <svg
+                            width="18"
+                            height="18"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.7"
+                            aria-hidden="true"
+                        >
+                            <path d="M3 9h4l5-4v14l-5-4H3Z" />
+                            <path class="waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+                            <path class="cross" d="m16 9 6 6m0-6-6 6" />
+                        </svg>
+                        <span>Sound on</span>
+                    </button>
+                </div>
+            </div>
+            <div class="board">
+                <section id="track" aria-label="Five start lights">
+                    <div class="strip">
+                        <span><i></i> STARTING GRID</span><span id="round">READY</span>
+                    </div>
+                    <div class="rack" aria-hidden="true">
+                        <div></div>
+                        <div></div>
+                        <div></div>
+                        <div></div>
+                        <div></div>
+                    </div>
+                    <div class="call">
+                        <p id="note" aria-live="polite">Press as soon as all five red lights go out.</p>
+                        <button id="pedal" disabled>Start race <kbd>Space</kbd></button>
+                    </div>
+                </section>
+                <section class="scores">
+                    <div class="strip"><strong>Reaction time</strong><span>ms</span></div>
+                    <div class="lane">
+                        <div><strong>You</strong><small>Browser input</small></div>
+                        <output id="you">—</output>
+                    </div>
+                    <div class="lane model">
+                        <div><strong>MOSS-VL</strong><small id="modelInfo">Trio Engine</small></div>
+                        <output id="model">—</output>
+                    </div>
+                    <div class="credit">
+                        <a href="https://github.com/OpenMOSS/MOSS-VL" target="_blank" rel="noopener"
+                            >OpenMOSS / MOSS-VL-Realtime ↗</a
+                        >
+                        <p class="footnote" id="mode"></p>
+                    </div>
+                </section>
+            </div>
+            <div class="below"><span id="status"></span><span id="saved"></span></div>
+            <div class="reports">
+                <section class="benchmarks" aria-labelledby="engineTitle">
+                    <div class="strip">
+                        <h2 id="engineTitle">Engine benchmarks</h2>
+                        <span>Recorded · A100</span>
+                    </div>
+                    <div class="switches">
+                        <div class="cases" role="group" aria-label="Benchmark">
+                            <button data-view="lights" aria-pressed="true">Lights out</button>
+                            <button data-view="frame" aria-pressed="false">One frame</button>
+                            <button data-view="sweep" aria-pressed="false">FPS sweep</button>
+                        </div>
+                        <select id="policy" aria-label="Frame policy">
+                            <option value="latest">Latest frame</option>
+                            <option value="all">Every frame</option>
+                        </select>
+                    </div>
+                    <div id="plot"></div>
+                    <p class="caption" id="method"></p>
+                    <details>
+                        <summary>Test conditions &amp; sources</summary>
+                        <p>
+                            Single stream, BF16, MOSS-VL-Realtime. Trio and OpenMOSS’s SGLang-Omni ran on one
+                            A100 SXM 80 GB. We ran the official Transformers reference on a second A100 of the
+                            same type. These figures exclude the browser and network.
+                        </p>
+                        <p>
+                            Lights out uses the same five blackout times. Latest frame skips stale samples.
+                            Every frame waits for each decision, so queueing can dominate. One frame measures
+                            40 updates at 640 × 360. The separate FPS sweep uses moving squares, with one
+                            decision per image.
+                        </p>
+                        <a
+                            href="https://github.com/triody-ai/trio-engine/tree/moss-vl-realtime/bench/results/moss-vl"
+                            target="_blank"
+                            rel="noopener"
+                            >Traces and method ↗</a
+                        >
+                        <a
+                            href="https://github.com/OpenMOSS/MOSS-VL/blob/ca4768a17e3aa9bc2e2f60f46f31e00b8c377c24/third_party/sglang-omni/deployment/moss_vl_realtime/semantic_tf.py"
+                            target="_blank"
+                            rel="noopener"
+                            >OpenMOSS reference ↗</a
+                        >
+                    </details>
+                </section>
+                <section class="log" aria-labelledby="logTitle">
+                    <div class="strip">
+                        <h2 id="logTitle">Race history</h2>
+                        <select id="filter" aria-label="History group"></select>
+                    </div>
+                    <table class="summary" aria-label="Reaction statistics in milliseconds">
+                        <thead>
+                            <tr>
+                                <th>ms</th>
+                                <th>Mean</th>
+                                <th>Median</th>
+                                <th>Best</th>
+                                <th>Valid</th>
+                            </tr>
+                        </thead>
+                        <tbody id="summary"></tbody>
+                    </table>
+                    <p id="compare" class="caption"></p>
+                    <div class="scroll">
+                        <table aria-label="Round results in milliseconds">
+                            <thead>
+                                <tr>
+                                    <th>Round</th>
+                                    <th>You</th>
+                                    <th id="opponent">MOSS-VL</th>
+                                    <th>Faster by</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history"></tbody>
+                        </table>
+                    </div>
+                    <p id="empty">Finish your first start to see it here.</p>
+                    <div class="tools">
+                        <span id="countRaces"></span><button id="export">Save CSV ↓</button
+                        ><button id="clear">Clear</button>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </body>
+</html>

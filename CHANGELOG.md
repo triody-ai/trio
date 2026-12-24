@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Stream timestamped frames and questions through MOSS-VL-Realtime on one GPU with `python -m trio_engine.moss`.
+
 Serve Haru-4B on a single GPU with `python -m trio_engine.haru` and compare paced calls with vLLM-Omni.
 
 AmphionLive 1.0 9B accepts instructions, reference voices, typed turns,

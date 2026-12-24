@@ -1,0 +1,841 @@
+{
+  "prompt": "Say \"GO\" once when there are no red circles visible. Otherwise stay silent.",
+  "all": {
+    "10": {
+      "trials": [
+        {
+          "blackout": 5.881,
+          "trio": {
+            "status": "go",
+            "ms": 64.683,
+            "calls": 1,
+            "processed": 68,
+            "offered": 68,
+            "frame": 19.0,
+            "queue": 0.058,
+            "infer": 45.625
+          },
+          "so": {
+            "status": "go",
+            "ms": 114.796,
+            "calls": 1,
+            "processed": 68,
+            "offered": 68,
+            "frame": 19.0,
+            "queue": 0.057,
+            "infer": 95.739
+          },
+          "hf": {
+            "status": "go",
+            "ms": 153.923,
+            "calls": 1,
+            "processed": 68,
+            "offered": 68,
+            "frame": 19.0,
+            "queue": 0.066,
+            "infer": 134.857
+          }
+        },
+        {
+          "blackout": 6.72,
+          "trio": {
+            "status": "go",
+            "ms": 126.155,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 80.0,
+            "queue": 0.058,
+            "infer": 46.097
+          },
+          "so": {
+            "status": "go",
+            "ms": 176.67,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 80.0,
+            "queue": 0.058,
+            "infer": 96.613
+          },
+          "hf": {
+            "status": "go",
+            "ms": 225.184,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 80.0,
+            "queue": 0.066,
+            "infer": 145.118
+          }
+        },
+        {
+          "blackout": 5.276,
+          "trio": {
+            "status": "go",
+            "ms": 71.367,
+            "calls": 1,
+            "processed": 62,
+            "offered": 62,
+            "frame": 24.0,
+            "queue": 0.063,
+            "infer": 47.304
+          },
+          "so": {
+            "status": "go",
+            "ms": 119.031,
+            "calls": 1,
+            "processed": 62,
+            "offered": 62,
+            "frame": 24.0,
+            "queue": 0.058,
+            "infer": 94.973
+          },
+          "hf": {
+            "status": "go",
+            "ms": 158.576,
+            "calls": 1,
+            "processed": 62,
+            "offered": 62,
+            "frame": 24.0,
+            "queue": 0.069,
+            "infer": 134.507
+          }
+        },
+        {
+          "blackout": 6.644,
+          "trio": {
+            "status": "go",
+            "ms": 102.053,
+            "calls": 1,
+            "processed": 75,
+            "offered": 75,
+            "frame": 56.0,
+            "queue": 0.058,
+            "infer": 45.995
+          },
+          "so": {
+            "status": "go",
+            "ms": 151.66,
+            "calls": 1,
+            "processed": 75,
+            "offered": 75,
+            "frame": 56.0,
+            "queue": 0.058,
+            "infer": 95.602
+          },
+          "hf": {
+            "status": "go",
+            "ms": 190.394,
+            "calls": 1,
+            "processed": 75,
+            "offered": 75,
+            "frame": 56.0,
+            "queue": 0.061,
+            "infer": 134.333
+          }
+        },
+        {
+          "blackout": 6.741,
+          "trio": {
+            "status": "go",
+            "ms": 104.945,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 59.0,
+            "queue": 0.062,
+            "infer": 45.883
+          },
+          "so": {
+            "status": "go",
+            "ms": 155.119,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 59.0,
+            "queue": 0.059,
+            "infer": 96.06
+          },
+          "hf": {
+            "status": "go",
+            "ms": 193.586,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 59.0,
+            "queue": 0.077,
+            "infer": 134.509
+          }
+        }
+      ],
+      "control": {
+        "blackout": null,
+        "trio": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 75,
+          "offered": 75
+        },
+        "so": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 75,
+          "offered": 75
+        },
+        "hf": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 75,
+          "offered": 75
+        }
+      }
+    },
+    "26": {
+      "trials": [
+        {
+          "blackout": 5.881,
+          "trio": {
+            "status": "go",
+            "ms": 48.667,
+            "calls": 1,
+            "processed": 176,
+            "offered": 176,
+            "frame": 3.615,
+            "queue": 0.06,
+            "infer": 44.992
+          },
+          "so": {
+            "status": "go",
+            "ms": 6400.9,
+            "calls": 1,
+            "processed": 176,
+            "offered": 176,
+            "frame": 3.615,
+            "queue": 6292.993,
+            "infer": 104.291
+          },
+          "hf": {
+            "status": "go",
+            "ms": 7385.152,
+            "calls": 1,
+            "processed": 176,
+            "offered": 176,
+            "frame": 3.615,
+            "queue": 7247.106,
+            "infer": 134.43
+          }
+        },
+        {
+          "blackout": 6.72,
+          "trio": {
+            "status": "go",
+            "ms": 56.692,
+            "calls": 1,
+            "processed": 197,
+            "offered": 197,
+            "frame": 10.769,
+            "queue": 0.06,
+            "infer": 45.863
+          },
+          "so": {
+            "status": "go",
+            "ms": 7374.563,
+            "calls": 1,
+            "processed": 197,
+            "offered": 197,
+            "frame": 10.769,
+            "queue": 7257.479,
+            "infer": 106.314
+          },
+          "hf": {
+            "status": "go",
+            "ms": 7849.129,
+            "calls": 1,
+            "processed": 197,
+            "offered": 197,
+            "frame": 10.769,
+            "queue": 7705.418,
+            "infer": 132.942
+          }
+        },
+        {
+          "blackout": 5.276,
+          "trio": {
+            "status": "go",
+            "ms": 76.163,
+            "calls": 1,
+            "processed": 160,
+            "offered": 160,
+            "frame": 31.692,
+            "queue": 0.058,
+            "infer": 44.412
+          },
+          "so": {
+            "status": "go",
+            "ms": 5533.362,
+            "calls": 1,
+            "processed": 160,
+            "offered": 160,
+            "frame": 31.692,
+            "queue": 5399.948,
+            "infer": 101.721
+          },
+          "hf": {
+            "status": "go",
+            "ms": 6015.587,
+            "calls": 1,
+            "processed": 160,
+            "offered": 160,
+            "frame": 31.692,
+            "queue": 5851.149,
+            "infer": 132.746
+          }
+        },
+        {
+          "blackout": 6.644,
+          "trio": {
+            "status": "go",
+            "ms": 55.483,
+            "calls": 1,
+            "processed": 195,
+            "offered": 195,
+            "frame": 9.846,
+            "queue": 0.059,
+            "infer": 45.578
+          },
+          "so": {
+            "status": "go",
+            "ms": 7252.224,
+            "calls": 1,
+            "processed": 195,
+            "offered": 195,
+            "frame": 9.846,
+            "queue": 7136.054,
+            "infer": 106.323
+          },
+          "hf": {
+            "status": "go",
+            "ms": 7692.727,
+            "calls": 1,
+            "processed": 195,
+            "offered": 195,
+            "frame": 9.846,
+            "queue": 7543.541,
+            "infer": 139.34
+          }
+        },
+        {
+          "blackout": 6.741,
+          "trio": {
+            "status": "go",
+            "ms": 73.999,
+            "calls": 1,
+            "processed": 198,
+            "offered": 198,
+            "frame": 28.231,
+            "queue": 0.059,
+            "infer": 45.709
+          },
+          "so": {
+            "status": "go",
+            "ms": 7397.295,
+            "calls": 1,
+            "processed": 198,
+            "offered": 198,
+            "frame": 28.231,
+            "queue": 7262.675,
+            "infer": 106.389
+          },
+          "hf": {
+            "status": "go",
+            "ms": 8242.763,
+            "calls": 1,
+            "processed": 198,
+            "offered": 198,
+            "frame": 28.231,
+            "queue": 8069.254,
+            "infer": 145.278
+          }
+        }
+      ],
+      "control": {
+        "blackout": null,
+        "trio": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 195,
+          "offered": 195
+        },
+        "so": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 195,
+          "offered": 195
+        },
+        "hf": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 195,
+          "offered": 195
+        }
+      }
+    }
+  },
+  "latest": {
+    "10": {
+      "trials": [
+        {
+          "blackout": 5.881,
+          "trio": {
+            "status": "go",
+            "ms": 64.817,
+            "calls": 1,
+            "processed": 68,
+            "offered": 68,
+            "frame": 19.0,
+            "queue": 0.06,
+            "infer": 45.758
+          },
+          "so": {
+            "status": "go",
+            "ms": 114.434,
+            "calls": 1,
+            "processed": 68,
+            "offered": 68,
+            "frame": 19.0,
+            "queue": 0.104,
+            "infer": 95.331
+          },
+          "hf": {
+            "status": "go",
+            "ms": 154.002,
+            "calls": 1,
+            "processed": 68,
+            "offered": 68,
+            "frame": 19.0,
+            "queue": 0.066,
+            "infer": 134.937
+          }
+        },
+        {
+          "blackout": 6.72,
+          "trio": {
+            "status": "go",
+            "ms": 126.441,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 80.0,
+            "queue": 0.059,
+            "infer": 46.382
+          },
+          "so": {
+            "status": "go",
+            "ms": 174.178,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 80.0,
+            "queue": 0.058,
+            "infer": 94.12
+          },
+          "hf": {
+            "status": "go",
+            "ms": 213.764,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 80.0,
+            "queue": 0.068,
+            "infer": 133.696
+          }
+        },
+        {
+          "blackout": 5.276,
+          "trio": {
+            "status": "go",
+            "ms": 69.44,
+            "calls": 1,
+            "processed": 62,
+            "offered": 62,
+            "frame": 24.0,
+            "queue": 0.057,
+            "infer": 45.383
+          },
+          "so": {
+            "status": "go",
+            "ms": 117.893,
+            "calls": 1,
+            "processed": 62,
+            "offered": 62,
+            "frame": 24.0,
+            "queue": 0.057,
+            "infer": 93.837
+          },
+          "hf": {
+            "status": "go",
+            "ms": 156.182,
+            "calls": 1,
+            "processed": 62,
+            "offered": 62,
+            "frame": 24.0,
+            "queue": 0.075,
+            "infer": 132.108
+          }
+        },
+        {
+          "blackout": 6.644,
+          "trio": {
+            "status": "go",
+            "ms": 101.925,
+            "calls": 1,
+            "processed": 75,
+            "offered": 75,
+            "frame": 56.0,
+            "queue": 0.057,
+            "infer": 45.867
+          },
+          "so": {
+            "status": "go",
+            "ms": 151.704,
+            "calls": 1,
+            "processed": 75,
+            "offered": 75,
+            "frame": 56.0,
+            "queue": 0.115,
+            "infer": 95.589
+          },
+          "hf": {
+            "status": "go",
+            "ms": 187.718,
+            "calls": 1,
+            "processed": 75,
+            "offered": 75,
+            "frame": 56.0,
+            "queue": 0.074,
+            "infer": 131.644
+          }
+        },
+        {
+          "blackout": 6.741,
+          "trio": {
+            "status": "go",
+            "ms": 105.259,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 59.0,
+            "queue": 0.059,
+            "infer": 46.2
+          },
+          "so": {
+            "status": "go",
+            "ms": 153.904,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 59.0,
+            "queue": 0.058,
+            "infer": 94.846
+          },
+          "hf": {
+            "status": "go",
+            "ms": 192.504,
+            "calls": 1,
+            "processed": 76,
+            "offered": 76,
+            "frame": 59.0,
+            "queue": 0.072,
+            "infer": 133.432
+          }
+        }
+      ],
+      "control": {
+        "blackout": null,
+        "trio": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 75,
+          "offered": 75
+        },
+        "so": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 75,
+          "offered": 75
+        },
+        "hf": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 75,
+          "offered": 75
+        }
+      }
+    },
+    "26": {
+      "trials": [
+        {
+          "blackout": 5.881,
+          "trio": {
+            "status": "go",
+            "ms": 48.623,
+            "calls": 1,
+            "processed": 176,
+            "offered": 176,
+            "frame": 3.615,
+            "queue": 0.059,
+            "infer": 44.948
+          },
+          "so": {
+            "status": "go",
+            "ms": 114.197,
+            "calls": 1,
+            "processed": 91,
+            "offered": 176,
+            "frame": 3.615,
+            "queue": 14.769,
+            "infer": 95.813
+          },
+          "hf": {
+            "status": "go",
+            "ms": 171.652,
+            "calls": 1,
+            "processed": 82,
+            "offered": 176,
+            "frame": 3.615,
+            "queue": 31.163,
+            "infer": 136.874
+          }
+        },
+        {
+          "blackout": 6.72,
+          "trio": {
+            "status": "go",
+            "ms": 56.511,
+            "calls": 1,
+            "processed": 197,
+            "offered": 197,
+            "frame": 10.769,
+            "queue": 0.058,
+            "infer": 45.684
+          },
+          "so": {
+            "status": "go",
+            "ms": 115.288,
+            "calls": 1,
+            "processed": 101,
+            "offered": 197,
+            "frame": 10.769,
+            "queue": 7.414,
+            "infer": 97.106
+          },
+          "hf": {
+            "status": "go",
+            "ms": 167.901,
+            "calls": 1,
+            "processed": 93,
+            "offered": 197,
+            "frame": 10.769,
+            "queue": 25.321,
+            "infer": 131.811
+          }
+        },
+        {
+          "blackout": 5.276,
+          "trio": {
+            "status": "go",
+            "ms": 76.261,
+            "calls": 1,
+            "processed": 160,
+            "offered": 160,
+            "frame": 31.692,
+            "queue": 0.059,
+            "infer": 44.51
+          },
+          "so": {
+            "status": "go",
+            "ms": 154.994,
+            "calls": 1,
+            "processed": 83,
+            "offered": 160,
+            "frame": 31.692,
+            "queue": 22.656,
+            "infer": 100.646
+          },
+          "hf": {
+            "status": "go",
+            "ms": 173.532,
+            "calls": 1,
+            "processed": 76,
+            "offered": 160,
+            "frame": 31.692,
+            "queue": 7.83,
+            "infer": 134.01
+          }
+        },
+        {
+          "blackout": 6.644,
+          "trio": {
+            "status": "go",
+            "ms": 55.434,
+            "calls": 1,
+            "processed": 195,
+            "offered": 195,
+            "frame": 9.846,
+            "queue": 0.058,
+            "infer": 45.53
+          },
+          "so": {
+            "status": "go",
+            "ms": 119.645,
+            "calls": 1,
+            "processed": 100,
+            "offered": 195,
+            "frame": 9.846,
+            "queue": 12.669,
+            "infer": 97.13
+          },
+          "hf": {
+            "status": "go",
+            "ms": 154.545,
+            "calls": 1,
+            "processed": 91,
+            "offered": 195,
+            "frame": 9.846,
+            "queue": 11.951,
+            "infer": 132.748
+          }
+        },
+        {
+          "blackout": 6.741,
+          "trio": {
+            "status": "go",
+            "ms": 74.041,
+            "calls": 1,
+            "processed": 198,
+            "offered": 198,
+            "frame": 28.231,
+            "queue": 0.059,
+            "infer": 45.751
+          },
+          "so": {
+            "status": "go",
+            "ms": 163.661,
+            "calls": 1,
+            "processed": 102,
+            "offered": 198,
+            "frame": 28.231,
+            "queue": 37.931,
+            "infer": 97.5
+          },
+          "hf": {
+            "status": "go",
+            "ms": 230.62,
+            "calls": 1,
+            "processed": 94,
+            "offered": 198,
+            "frame": 66.692,
+            "queue": 32.774,
+            "infer": 131.154
+          }
+        }
+      ],
+      "control": {
+        "blackout": null,
+        "trio": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 195,
+          "offered": 195
+        },
+        "so": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 100,
+          "offered": 195
+        },
+        "hf": {
+          "status": "quiet",
+          "ms": null,
+          "calls": 0,
+          "processed": 94,
+          "offered": 195
+        }
+      }
+    }
+  },
+  "frameMs": {
+    "trio": 39.77,
+    "so": 78.56,
+    "hf": 92.77
+  },
+  "p95": [
+    {
+      "fps": 1,
+      "trio": 27.86,
+      "so": 81.43
+    },
+    {
+      "fps": 5,
+      "trio": 63.13,
+      "so": 129.94
+    },
+    {
+      "fps": 10,
+      "trio": 29.31,
+      "so": 93.36
+    },
+    {
+      "fps": 11,
+      "trio": 29.33,
+      "so": 99.06
+    },
+    {
+      "fps": 12,
+      "trio": 29.49,
+      "so": 109.8
+    },
+    {
+      "fps": 16,
+      "trio": 27.72,
+      "so": 1938.03
+    },
+    {
+      "fps": 20,
+      "trio": 28.62,
+      "so": 3523.12
+    },
+    {
+      "fps": 24,
+      "trio": 29.83,
+      "so": 5974.56
+    },
+    {
+      "fps": 26,
+      "trio": 32.74,
+      "so": 6913.44
+    },
+    {
+      "fps": 28,
+      "trio": 37.6,
+      "so": 7839.22
+    },
+    {
+      "fps": 30,
+      "trio": 45.54,
+      "so": 9275.12
+    }
+  ]
+}

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="icon" href="data:," />
+        <title>Live video · Triody</title>
+        <link rel="stylesheet" href="style.css" />
+        <script type="module" src="live.js"></script>
+    </head>
+    <body>
+        <header>
+            <div class="wrap bar">
+                <span class="brand"><canvas id="mark" height="24" width="24"></canvas>Triody</span>
+                <span class="crumb">/</span> <span>Trio Engine</span>
+                <a href="https://github.com/triody-ai/trio-engine" target="_blank" rel="noopener">GitHub ↗</a>
+                <button id="theme" aria-label="Toggle color theme" title="Toggle theme">☼</button>
+            </div>
+        </header>
+        <main class="wrap">
+            <div class="title">
+                <h1>Live video <em>playground</em></h1>
+                <div class="cases" aria-label="Choose a video">
+                    <button id="cups"><b>01</b> Shell game</button
+                    ><button id="durant"><b>02</b> Game 7</button>
+                    <a href="lights.html"><b>03</b> Lights out ↗</a>
+                </div>
+            </div>
+            <div class="workspace">
+                <div class="media">
+                    <button id="reveal" hidden>Reveal answer →</button>
+                    <dialog id="answer">
+                        <div class="top">
+                            <strong>Shell game · Reveal</strong><button id="closeReveal">Close ×</button>
+                        </div>
+                        <video id="lift" playsinline controls aria-label="Cup reveal"></video>
+                    </dialog>
+                    <video id="video" playsinline preload="auto" aria-label="Selected clip"></video>
+                    <div class="controls">
+                        <button id="play" aria-label="Preview video">▶</button>
+                        <span id="clock">00:00</span><progress id="progress" value="0" max="1"></progress>
+                        <span id="duration">00:00</span>
+                        <button
+                            id="audio"
+                            type="button"
+                            aria-label="Original sound"
+                            aria-pressed="false"
+                            disabled
+                        >
+                            <svg
+                                width="18"
+                                height="18"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.7"
+                                aria-hidden="true"
+                            >
+                                <path d="M3 9h4l5-4v14l-5-4H3Z" />
+                                <path class="waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+                                <path class="cross" d="m16 9 6 6m0-6-6 6" />
+                            </svg>
+                            <span id="sound">No audio</span>
+                        </button>
+                        <button id="full" aria-label="Full screen">⛶</button>
+                    </div>
+                </div>
+                <aside>
+                    <div class="top">
+                        <span class="lamp"></span><strong>MOSS-VL-Realtime</strong
+                        ><span id="state">Idle</span>
+                    </div>
+                    <div id="intro">
+                        <label for="prompt">Opening prompt</label>
+                        <textarea id="prompt" rows="5" maxlength="1000" spellcheck="false"></textarea>
+                        <div class="row">
+                            <label class="wait"><input type="checkbox" id="wait" />Reply at end</label
+                            ><button id="reset">Reset prompt</button>
+                        </div>
+                        <div class="row time-mode">
+                            <label for="timeMode">Model time</label>
+                            <select id="timeMode" title="Only changes the timestamps sent to the model">
+                                <option value="media">Video time</option>
+                                <option value="index">1 s per frame</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="messages" role="log" aria-label="Conversation" hidden></div>
+                    <p id="error" role="alert" hidden></p>
+                    <form hidden>
+                        <input
+                            id="question"
+                            autocomplete="off"
+                            placeholder="Ask about the video…"
+                            aria-label="Follow-up"
+                            maxlength="1000"
+                        />
+                        <button aria-label="Send question">↑</button>
+                    </form>
+                    <div class="actions">
+                        <label for="fps">Input FPS</label>
+                        <select id="fps">
+                            <option>1</option>
+                            <option>5</option>
+                            <option>10</option>
+                            <option>15</option>
+                            <option>20</option>
+                            <option>24</option>
+                            <option selected>26</option>
+                            <option>30</option>
+                        </select>
+                        <button id="start">Start demo <span>→</span></button>
+                    </div>
+                </aside>
+                <section class="metrics" aria-label="Live measurements">
+                    <div title="Frames sent in the last second">
+                        <label id="sentLabel">Sent</label><strong id="sent">—</strong> fps
+                    </div>
+                    <div title="Frame steps completed in the last second, observed in this tab">
+                        <label id="rateLabel">Processed</label><strong id="rate">—</strong> fps
+                    </div>
+                    <div title="Latest server frame step including JPEG decode, through one token">
+                        <label>Model step</label><strong id="step">—</strong> ms
+                    </div>
+                    <div title="Latest capture to acknowledgment, including network and queue">
+                        <label>Round trip</label><strong id="rtt">—</strong> ms
+                    </div>
+                    <div title="Frames skipped under load on the client or server">
+                        <label>Dropped</label><strong id="lost">—</strong> fr
+                    </div>
+                    <canvas id="chart" aria-label="Recent round-trip times" width="460" height="104"></canvas>
+                </section>
+            </div>
+            <footer>
+                <span id="caption"></span><a id="source" target="_blank" rel="noopener">Source ↗</a
+                ><span id="count"></span>
+            </footer>
+        </main>
+    </body>
+</html>
