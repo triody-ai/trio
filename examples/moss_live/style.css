@@ -452,10 +452,64 @@ footer a {
     color: var(--ink);
     font-size: 12px;
 }
-#wait { width: 15px; height: 15px; margin: 0; accent-color: var(--pine); }
+#wait {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--pine);
+}
 form:focus-within {
     border-color: var(--pine);
 }
 form input:focus-visible {
     outline: none;
+}
+
+#audio {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+#audio[aria-pressed='true'] .cross,
+#audio[aria-pressed='false'] .waves {
+    display: none;
+}
+@media (max-width: 500px) {
+    .controls {
+        gap: 8px;
+        padding: 0 10px;
+    }
+    #audio:not(:disabled) span {
+        display: none;
+    }
+}
+.media {
+    position: relative;
+}
+#reveal {
+    position: absolute;
+    z-index: 1;
+    bottom: 64px;
+    right: 18px;
+    padding: 12px 18px;
+    background: #c1432c;
+    color: white;
+    font-weight: 550;
+}
+#reveal:hover {
+    background: #ad3926;
+}
+#answer {
+    color: var(--ink);
+    background: var(--card);
+    border: 1px solid var(--line);
+    padding: 0;
+    width: min(90vw, 900px, 135vh);
+}
+#answer::backdrop {
+    background: #08090ad9;
+}
+#closeReveal {
+    margin-left: auto;
 }

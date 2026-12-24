@@ -23,7 +23,9 @@ SYSTEM = (
 def load(checkpoint):
     from trio_engine.moss import MossVL, Stream
 
-    stream = Stream(MossVL.load(checkpoint, text=12288, vision=36864))
+    # 40 seconds at 30 FPS: 60 merged patches plus one separator per frame.
+    # Include timestamp tokens and leave text space for commentary and follow-ups.
+    stream = Stream(MossVL.load(checkpoint, text=24576, vision=76800))
     # Capture common graph shapes outside the viewer's session.
     try:
         stream.start(SYSTEM, "Watch silently.")
@@ -50,6 +52,10 @@ def step(stream, event, listen):
         # Turn-taking only. Commit a silence token instead of starting an
         # unsolicited utterance. Never substitute an answer or alter a frame.
         token = stream.model.pending = stream.model.silence
+    elif event and event.get("answer") and token == stream.model.silence:
+        # Reply at end requests an explicit speaking turn. This is a control
+        # token only. The checkpoint still generates every word of the reply.
+        token = stream.model.pending = stream.model.tokenizer.convert_tokens_to_ids("<|response|>")
     return token, round((time.perf_counter() - start) * 1000, 2)
 
 
@@ -103,6 +109,7 @@ async def session(ws, stream, call):
             event = queue.popleft() if queue and not decode else None
             if event and event["type"] == "end" and opening["wait"]:
                 event["text"] += " Please answer the opening question now."
+                event["answer"] = True
             if event and event["type"] in ("ask", "start", "end"):
                 ids.clear()
             listen = opening["wait"] and not ids and event is not None and event["type"] in ("start", "frame")
@@ -180,7 +187,7 @@ def application(checkpoint, model_port):
 
     async def asset(request):
         name = request.match_info["file"] or "index.html"
-        if name not in {"index.html", "live.js", "style.css", "cups.mp4", "durant.mp4"}:
+        if name not in {"index.html", "live.js", "style.css", "cups.mp4", "reveal.mp4", "durant.mp4"}:
             raise web.HTTPNotFound()
         return web.FileResponse(ROOT / name)
 

@@ -12,6 +12,7 @@ from PIL import Image
 
 class RecordingStream:
     silence = 0
+    pending = None
 
     def __init__(self):
         self.model = self.tokenizer = self
@@ -23,10 +24,18 @@ class RecordingStream:
 
     def step(self, frame=None, timestamp=None, prompt=None):
         self.events.append(prompt or timestamp)
+        if self.pending == 2:
+            self.pending = 3
+            return 3
         return 1 if prompt == "follow up" else 0
 
+    def convert_tokens_to_ids(self, token):
+        assert token == "<|response|>"
+        return 2
+
     def decode(self, ids, **kwargs):
-        return str(ids)
+        visible = [i for i in ids if i != 2]
+        return str(visible) if visible else ""
 
     def close(self):
         self.events.append("closed")
@@ -73,7 +82,8 @@ class LiveTest(AioHTTPTestCase):
             await ws.send_json(dict(type="end"))
             self.assertEqual((await ws.receive_json())["type"], "end")
             self.assertEqual(self.stream.events.count("opening"), 1)
-            self.assertEqual(self.stream.events[-1], "[Video ended] Please answer the opening question now.")
+            self.assertIn("[Video ended] Please answer the opening question now.", self.stream.events)
+            self.assertEqual((await ws.receive_json(timeout=2))["text"], "[3]")
 
     async def test_origin(self):
         with self.assertRaises(WSServerHandshakeError):

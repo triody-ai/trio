@@ -5,13 +5,18 @@ prompt, set a target FPS and press **Start demo**. The player starts when
 the model accepts the prompt. Ask questions while it plays, while paused or
 after the last frame. **End demo** closes the session. Switching cases closes
 the session and loads the new default prompt. The play button alone previews
-the silent video without connecting to the GPU.
+the video without connecting to the GPU. Game 7 plays its original broadcast
+audio by default. Toggle the speaker in the playback controls to mute or
+restore it. If the browser blocks audible playback, use the speaker to unmute.
+Only the browser plays audio. The model receives no sound.
 
 **Reply at end** is on by default for Shell game. The player supplies the
 end-of-video signal. While the video plays, the server commits silence on
 unprompted steps and allows normal replies to questions. Uncheck this for
 spontaneous speech, the default for Game 7. The opening prompt is sent once.
-Timing in this mode does not measure autonomous detection of the end of a game.
+The first reply shows the time from the browser's video end event to the
+first visible text received, including transport and any remaining frames.
+This measures response to a playback signal, not autonomous game-end detection.
 
 ![Live conversation in Chrome](session.jpg)
 
@@ -59,17 +64,20 @@ The MP4s stay local. The page does not send the case name, source URL,
 score, labels or a reference answer to the model.
 
 1. [Shell game, Pexels 7061381](https://www.pexels.com/video/a-person-playing-the-shell-game-7061381/).
-   The prop is a small green shamrock. The original opens with the cups
-   already down. The preparation script reverses the reveal and shuffle,
-   cuts out a spectator pointing and holds the last frame for one second.
-   The object is visible at the start. This is a prediction exercise with
-   no automatic grading.
+   The source has no audio and opens with the cups already down. The
+   opening prompt gives the starting position, inferred by following
+   the cups backwards from the lift. The player holds the first frame for
+   0.8 s and shows the forward shuffle from 6.78 to 14.40 s, stopping
+   before the spectator points. The prompt allows an uncertain answer.
+   **Reveal answer** loads a separate clip starting at 16.90 s on demand.
+   Its player never participates in frame capture. Compare the answer
+   yourself. A single trial cannot establish a minimum tracking rate.
 2. [Game 7 replay](https://streamable.com/p51i5k) of
    [Brooklyn vs. Milwaukee](https://www.nba.com/nets/news/feature/2021/07/06/brooklyn-nets-top-10-plays).
    To enable this case, run `./prepare.sh /absolute/path/to/replay.mp4`
    with an authorized local copy starting at the same point. The script
-   uses the first 18 seconds, including the close-up of the shot. This
-   is text commentary on a replay. There is no automatic score feed.
+   uses the full 39.5 seconds, including the original audio track.
+   Commentary is generated as text without a script or score feed.
 
 ## What is measured
 
@@ -80,6 +88,8 @@ WebSocket. Playback never waits for an inference acknowledgment. At most
 server replaces stale queued frames, preserving the order of chat messages.
 At EOF the server sends `[Video ended]` to the model as text. In **Reply
 at end** mode it appends `Please answer the opening question now.`
+If this step selects silence, the server opens one speaking turn with
+the checkpoint's `<|response|>` token. This does not supply answer text.
 Every answer comes from the live model. No tracker or frame annotation is used. Model replies may be wrong or silent.
 
 - **Sent / processed** count uploads and acknowledged frame steps in the last

@@ -27,11 +27,40 @@
             </div>
             <div class="workspace">
                 <div class="media">
-                    <video id="video" playsinline muted preload="auto" aria-label="Selected clip"></video>
+                    <button id="reveal" hidden>Reveal answer →</button>
+                    <dialog id="answer">
+                        <div class="top">
+                            <strong>Shell game · Reveal</strong><button id="closeReveal">Close ×</button>
+                        </div>
+                        <video id="lift" playsinline controls aria-label="Cup reveal"></video>
+                    </dialog>
+                    <video id="video" playsinline preload="auto" aria-label="Selected clip"></video>
                     <div class="controls">
                         <button id="play" aria-label="Preview video">▶</button>
                         <span id="clock">00:00</span><progress id="progress" value="0" max="1"></progress>
                         <span id="duration">00:00</span>
+                        <button
+                            id="audio"
+                            type="button"
+                            aria-label="Original sound"
+                            aria-pressed="false"
+                            disabled
+                        >
+                            <svg
+                                width="18"
+                                height="18"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.7"
+                                aria-hidden="true"
+                            >
+                                <path d="M3 9h4l5-4v14l-5-4H3Z" />
+                                <path class="waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+                                <path class="cross" d="m16 9 6 6m0-6-6 6" />
+                            </svg>
+                            <span id="sound">No audio</span>
+                        </button>
                         <button id="full" aria-label="Full screen">⛶</button>
                     </div>
                 </div>
@@ -44,7 +73,8 @@
                         <label for="prompt">Opening prompt</label>
                         <textarea id="prompt" rows="5" maxlength="1000" spellcheck="false"></textarea>
                         <div class="row">
-                            <label class="wait"><input type="checkbox" id="wait" />Reply at end</label><button id="reset">Reset prompt</button>
+                            <label class="wait"><input type="checkbox" id="wait" />Reply at end</label
+                            ><button id="reset">Reset prompt</button>
                         </div>
                     </div>
                     <div id="messages" role="log" aria-label="Conversation" hidden></div>

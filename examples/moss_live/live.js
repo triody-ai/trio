@@ -4,12 +4,13 @@ const video = $('video'),
 const config = await (await fetch('/config')).json();
 const cases = {
     cups: {
-        prompt: 'Track the cup covering the green token. When the game ends, predict its position even though the token is hidden. Reply left, middle or right.',
-        caption: 'Shell game · Pexels · Reversed shuffle',
+        prompt: 'Track the green token starting under the left cup. When the game ends, reply left, middle or right. If unsure, say “I don’t know” instead of staying silent.',
+        caption: 'Shell game · Pexels · Find the green token',
         source: 'https://www.pexels.com/video/a-person-playing-the-shell-game-7061381/',
     },
     durant: {
-        prompt: 'Call the play when Kevin Durant shoots. On the replay, check his feet against the three-point line. One short sentence per event. Stay silent otherwise.',
+        audio: true,
+        prompt: 'Call each big play once like a live NBA commentator. Stay silent between plays.',
         caption: 'Brooklyn vs. Milwaukee · Game 7 · June 19, 2021 · Replay',
         source: 'https://streamable.com/p51i5k',
     },
@@ -63,10 +64,42 @@ video.onpause = () => {
     $('play').ariaLabel = 'Play';
 };
 video.onplay = () => {
+    $('reveal').hidden = true;
     $('play').textContent = 'Ⅱ';
     $('play').ariaLabel = 'Pause';
 };
-$('play').onclick = () => (video.paused ? video.play() : video.pause());
+function updateAudio() {
+    const available = !!cases[active]?.audio && config.cases.includes(active);
+    const enabled = available && !video.muted && video.volume > 0;
+    $('audio').disabled = !available;
+    $('audio').ariaPressed = String(enabled);
+    $('audio').title = !available
+        ? 'This clip has no audio track'
+        : enabled
+          ? 'Mute original sound'
+          : 'Play original sound';
+    $('sound').textContent = !available ? 'No audio' : enabled ? 'Sound on' : 'Sound off';
+}
+video.onvolumechange = updateAudio;
+$('audio').onclick = () => {
+    const enable = video.muted || !video.volume;
+    if (enable && !video.volume) video.volume = 1;
+    video.muted = !enable;
+    updateAudio();
+};
+async function play() {
+    try {
+        await video.play();
+    } catch (e) {
+        if (e.name === 'AbortError') return;
+        if (e.name === 'NotAllowedError' && !video.muted) {
+            video.muted = true;
+            return play();
+        }
+        error('Press play to resume.');
+    }
+}
+$('play').onclick = () => (video.paused ? play() : video.pause());
 $('full').onclick = () => video.requestFullscreen();
 $('reset').onclick = () => {
     $('prompt').value = cases[active].prompt;
@@ -87,6 +120,7 @@ function select(key) {
     if (key === active) return;
     stop();
     active = key;
+    updateAudio();
     for (const id of Object.keys(cases)) $(id).ariaPressed = String(id === key);
     $('reset').click();
     $('source').href = cases[key].source;
@@ -126,7 +160,24 @@ function line(role, text) {
     $('messages').scrollTop = $('messages').scrollHeight;
     return content;
 }
+function resetReveal() {
+    $('reveal').hidden = true;
+    $('answer').close();
+}
+$('reveal').onclick = () => {
+    if (active !== 'cups' || !video.ended || (run && !run.finished)) return;
+    // The model's capture callback is bound exclusively to the main player.
+    $('answer').showModal();
+    $('lift').src = 'reveal.mp4';
+    $('lift')
+        .play()
+        .catch(() => {}); // Native controls remain available.
+};
+$('closeReveal').onclick = () => $('answer').close();
+$('answer').onclose = () => $('lift').pause();
+
 function stop(message = '') {
+    resetReveal();
     video.pause();
     if (run) {
         clearInterval(run.timer);
@@ -192,12 +243,14 @@ function capture(r, now, meta) {
 }
 function end(r) {
     r.ended = true;
+    r.endedAt ??= performance.now();
     $('play').disabled = true;
-    $('state').textContent = 'Finishing';
+    $('state').textContent = $('wait').checked ? 'Answering' : 'Finishing';
     if (!r.encoding) r.ws.send(JSON.stringify({ type: 'end' }));
 }
 video.onended = () => {
     if (run) end(run);
+    else if (active === 'cups') $('reveal').hidden = false;
 };
 video.onerror = () => {
     if (video.getAttribute('src')) stop('Could not decode the clip. Check the media file.');
@@ -213,7 +266,7 @@ function receive(r, m) {
         $('play').disabled = form.hidden = false;
         r.timer = setInterval(() => stats(r), 200);
         r.callback = video.requestVideoFrameCallback((n, meta) => capture(r, n, meta));
-        video.play().catch(() => error('Press play to resume.'));
+        play();
     }
     if (m.type === 'frame' || m.type === 'drop') {
         const now = performance.now(),
@@ -232,9 +285,23 @@ function receive(r, m) {
     }
     if (m.type === 'end') {
         r.finished = true;
+        if (active === 'cups') $('reveal').hidden = false;
         stats(r);
         clearInterval(r.timer);
+        if ($('wait').checked) {
+            r.awaitingAnswer = true;
+            r.timeout = setTimeout(() => {
+                $('state').textContent = 'Chat';
+                error('No text received yet. You can ask a follow-up.');
+            }, 5000);
+        } else $('state').textContent = 'Chat';
+    }
+    const firstText = r.awaitingAnswer && m.type === 'reply';
+    if (firstText || (r.awaitingAnswer && m.type === 'ask')) {
+        clearTimeout(r.timeout);
         $('state').textContent = 'Chat';
+        error('');
+        r.awaitingAnswer = false;
     }
     if (m.type === 'ask') {
         const question = r.questions.shift();
@@ -246,6 +313,10 @@ function receive(r, m) {
         if (r.turn !== m.turn) {
             r.turn = m.turn;
             r.answer = line('MOSS-VL', '');
+            if (firstText) {
+                const elapsed = Math.round(performance.now() - r.endedAt);
+                r.answer.previousElementSibling.textContent += ' · ' + elapsed + ' ms after end';
+            }
         }
         r.answer.textContent = m.text;
         $('messages').scrollTop = $('messages').scrollHeight;
@@ -257,6 +328,7 @@ function start() {
     if (!prompt) return error('Enter an opening prompt first.');
     if (!video.requestVideoFrameCallback) return error('Use a browser with video frame callbacks.');
     video.pause();
+    resetReveal();
     video.currentTime = 0;
     clearStats();
     error('');
