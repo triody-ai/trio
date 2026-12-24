@@ -48,7 +48,10 @@ def step(stream, event, listen):
     if event is None:
         token = stream.step()
     elif event["type"] == "start":
-        token = stream.start(SYSTEM, event["text"])
+        system = (
+            "You watch a live video. Stay silent unless the requested event happens." if event.get("lights") else SYSTEM
+        )
+        token = stream.start(system, event["text"])
     elif event["type"] == "frame":
         with Image.open(io.BytesIO(event["jpeg"]), formats=["JPEG"]) as image:
             if image.size != (320, 192):
@@ -82,7 +85,12 @@ def parse(msg):
         mode = data.get("timeMode", "media")
         if mode not in ("media", "index"):
             raise ValueError("Unknown model time mode")
-        event.update(wait=data.get("wait") is True, timeMode=mode, commentary=data.get("commentary") is True)
+        event.update(
+            lights=data.get("lights") is True,
+            wait=data.get("wait") is True,
+            timeMode=mode,
+            commentary=data.get("commentary") is True,
+        )
     return event
 
 
@@ -111,6 +119,7 @@ async def session(ws, stream, call):
     reader = asyncio.create_task(receive())
     ids = []
     turn = 0
+    turn_frame = None
     frame_number = 0
     next_comment = 0.0
     try:
@@ -148,12 +157,13 @@ async def session(ws, stream, call):
             else:
                 if not ids:
                     turn += 1
+                    turn_frame = event.get("id") if event else None
                 ids.append(token)
                 if len(ids) > 512:
                     raise ValueError("Reply limit reached. Start a new session.")
                 text = stream.model.tokenizer.decode(ids, skip_special_tokens=True).rstrip("\ufffd")
                 if text:
-                    await ws.send_json(dict(type="reply", turn=turn, text=text))
+                    await ws.send_json(dict(type="reply", turn=turn, text=text, frame=turn_frame))
         await reader
     finally:
         reader.cancel()
@@ -223,6 +233,7 @@ def application(checkpoint, model_port):
             "lights.css",
             "lights.js",
             "starts.json",
+            "grid.wav",
             "cups.mp4",
             "reveal.mp4",
             "durant.mp4",
@@ -232,7 +243,11 @@ def application(checkpoint, model_port):
 
     async def config(request):
         return web.json_response(
-            dict(port=model_port, cases=[s for s in ("cups", "durant") if (ROOT / f"{s}.mp4").is_file()])
+            dict(
+                port=model_port,
+                model=stream is not None,
+                cases=[s for s in ("cups", "durant") if (ROOT / f"{s}.mp4").is_file()],
+            )
         )
 
     app = web.Application()

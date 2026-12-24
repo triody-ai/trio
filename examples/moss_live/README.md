@@ -35,27 +35,38 @@ This measures response to a playback signal, not autonomous game-end detection.
 
 ## Lights out
 
-Start a static server from the repository root with
-`python -m http.server 8765 --bind 127.0.0.1 --directory examples/moss_live`.
-Open [Lights out](http://127.0.0.1:8765/lights.html) or choose **03 Lights out**
-in the video playground. The existing playground server also serves this page.
+Choose **03 Lights out** or open [the starting grid](http://127.0.0.1:8765/lights.html).
+The two lanes show you and [OpenMOSS MOSS-VL-Realtime](https://github.com/OpenMOSS/MOSS-VL)
+running on Trio Engine. **Benchmark notes** opens a separate panel with
+[recorded trials](../../bench/results/moss-vl/README.md#five-start-lights)
+and the upstream frame processing figures. No other engine runs during a race.
 
-![Five lights before blackout at 26 FPS](lights.jpg)
+![Five lights before blackout](lights.jpg)
 
-Press **Space** once to start. Press it again the moment all five lights go
-dark. On a phone, tap the red button. Reacting early counts as a false start.
-Changing tabs cancels a race. Choose 10 or 26 FPS and a frame policy before
-starting. The default is **26 FPS** with **Latest frame**. The selected rate applies to the recorded model runs, independent
-of your display refresh rate.
+Choose 10 or 26 FPS and press **Space** to start. Tap the button on a phone.
+Each lamp lights one second after the previous one, with an optional short
+beep. After the fifth light, the page draws a fresh 0.4–3.0 second hold each
+round. This range is a game setting. There is no sound at blackout. React as
+soon as all five go out. Jumping early is a false start. Hiding the tab
+cancels the round.
 
-Your browser measures your input locally. The model lanes replay one of five
-[paired GPU measurements](../../bench/results/moss-vl/README.md#five-start-lights)
-with the same delay before blackout. No GPU is required to play. Results
-remain hidden until you react or time out. **Show results** skips the rest
-of the replay without changing any time. The breakdown shows when the model
-sampled the relevant frame, how long it waited in the queue and how long it
-took to generate GO. Your score includes device lag. The model times exclude
-the display and network.
+- **Live.** Start the model below. Each round opens a fresh session. The browser
+  sends 320 × 192 JPEGs of the same light sequence with simplified circles
+  and actual timestamps over the existing WebSocket. Only the opening prompt
+  and these images with timestamps reach the model. There is no blackout
+  message, answer trigger or detector. The selected FPS is an upload target.
+  Congestion can cause skipped frames.
+- Both clocks start on the browser animation frame that extinguishes the
+  lights. Your time ends at local input and includes device lag. The model
+  time ends when GO arrives in the browser, including network and queueing.
+  A reply to a still-red image counts as early even if received late.
+  Results stay hidden until you respond or the 2.5 s player timeout passes.
+  The browser sends up to one second of dark images and waits up to 3.5 s
+  from lights out for the model.
+- **Practice.** Run `python server.py` from this directory without a checkpoint
+  or forwarded port. Only your reaction is measured. The model lane shows a
+  labeled historical A100 median for the chosen rate with stale frames skipped.
+  It excludes network time and stays independent of the random hold.
 
 ## Run locally
 

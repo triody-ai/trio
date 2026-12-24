@@ -20,6 +20,7 @@ class RecordingStream:
         self.events = []
 
     def start(self, system, question):
+        self.system = system
         self.events.append(question)
         return 0
 
@@ -55,8 +56,8 @@ class LiveTest(AioHTTPTestCase):
     async def connect(self):
         return await self.client.ws_connect("/live", origin="http://127.0.0.1:8765")
 
-    async def test_lights_replay(self):
-        for path in ("lights.html", "lights.js", "lights.css", "brand.js", "style.css"):
+    async def test_lights_assets(self):
+        for path in ("lights.html", "lights.js", "lights.css", "brand.js", "style.css", "grid.wav"):
             async with self.client.get("/" + path) as response:
                 self.assertEqual(response.status, 200, path)
                 self.assertTrue(await response.read())
@@ -75,6 +76,22 @@ class LiveTest(AioHTTPTestCase):
                         if run["status"] == "go":
                             self.assertAlmostEqual(run["ms"], run["frame"] + run["queue"] + run["infer"], delta=0.003)
         self.assertEqual(self.stream.events, [])
+
+    async def test_lights_turn_identifies_the_source_frame(self):
+        self.stream.comment = True
+        image = io.BytesIO()
+        Image.new("RGB", (320, 192)).save(image, "JPEG")
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", lights=True, text="Watch"))
+            self.assertEqual((await ws.receive_json())["type"], "start")
+            self.assertEqual(
+                self.stream.system, "You watch a live video. Stay silent unless the requested event happens."
+            )
+            await ws.send_bytes(struct.pack(">Id", 27, 1.032) + image.getvalue())
+            self.assertEqual((await ws.receive_json())["id"], 27)
+            reply = await ws.receive_json(timeout=2)
+            self.assertEqual((reply["type"], reply["frame"]), ("reply", 27))
+            self.assertEqual(self.stream.events[:2], ["Watch", 1.032])
 
     async def test_session(self):
         async with await self.connect() as ws:

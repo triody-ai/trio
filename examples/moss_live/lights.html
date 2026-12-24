@@ -2,9 +2,9 @@
 <html lang="en">
     <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" href="data:," />
-        <title>Lights out · Triody</title>
+        <title>Lights out · MOSS-VL on Trio</title>
         <link rel="stylesheet" href="style.css" />
         <link rel="stylesheet" href="lights.css" />
         <script type="module" src="lights.js"></script>
@@ -14,21 +14,33 @@
             <div class="wrap bar">
                 <span class="brand"><canvas id="mark" height="24" width="24"></canvas>Triody</span>
                 <span class="crumb">/</span> <span>Trio Engine</span> <a href="/">← Video demos</a
-                ><button id="theme" aria-label="Toggle color theme">☼</button>
+                ><button id="theme" aria-label="Toggle color theme" title="Toggle color theme">☼</button>
             </div>
         </header>
         <main class="wrap">
             <div class="title">
                 <h1>Lights <em>out</em></h1>
                 <div class="config">
-                    <div class="cases" aria-label="Input rate">
-                        <button data-rate="10">10 FPS</button>
+                    <div class="cases" role="group" aria-label="Model frame rate">
+                        <button data-rate="10" aria-pressed="false">10 FPS</button>
                         <button data-rate="26" aria-pressed="true">26 FPS</button>
                     </div>
-                    <select id="policy" aria-label="Frame policy">
-                        <option value="all">Every frame</option>
-                        <option value="latest" selected>Latest frame</option>
-                    </select>
+                    <button id="sound" aria-pressed="true" aria-label="Countdown sound">
+                        <svg
+                            width="18"
+                            height="18"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.7"
+                            aria-hidden="true"
+                        >
+                            <path d="M3 9h4l5-4v14l-5-4H3Z" />
+                            <path class="waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+                            <path class="cross" d="m16 9 6 6m0-6-6 6" />
+                        </svg>
+                        <span>Sound on</span>
+                    </button>
                 </div>
             </div>
             <div class="board">
@@ -44,70 +56,63 @@
                         <div></div>
                     </div>
                     <div class="call">
-                        <p id="note" aria-live="polite">Press when all five red lights go out.</p>
+                        <p id="note" aria-live="polite">Press as soon as all five red lights go out.</p>
                         <button id="pedal" disabled>Start race <kbd>Space</kbd></button>
                     </div>
                 </section>
                 <section class="scores">
                     <div class="strip"><strong>Reaction time</strong><span>ms</span></div>
                     <div class="lane">
-                        <div><strong>You</strong><small id="youInfo">This browser</small></div>
+                        <div><strong>You</strong><small>Browser input</small></div>
                         <output id="you">—</output>
                     </div>
-                    <div class="lane trio">
-                        <div><strong>Trio</strong><small id="trioInfo">MOSS-VL</small></div>
-                        <output id="trio">—</output>
+                    <div class="lane model">
+                        <div><strong>MOSS-VL</strong><small id="modelInfo">Trio Engine</small></div>
+                        <output id="model">—</output>
                     </div>
-                    <div class="lane">
-                        <div><strong>SGLang-Omni</strong><small id="soInfo">MOSS-VL</small></div>
-                        <output id="so">—</output>
+                    <div class="credit">
+                        <a href="https://github.com/OpenMOSS/MOSS-VL" target="_blank" rel="noopener"
+                            >OpenMOSS / MOSS-VL-Realtime ↗</a
+                        >
+                        <p class="footnote" id="mode"></p>
                     </div>
-                    <p class="footnote">
-                        Your input is live. Model results replay paired A100 trials. Browser and network time
-                        are excluded from the model runs.
-                    </p>
                 </section>
             </div>
-            <section class="data">
+            <div class="below"><span id="status"></span><button id="bench">Benchmark notes ↗</button></div>
+            <dialog id="stats" aria-labelledby="benchTitle">
                 <div class="strip">
-                    <strong>Model trials</strong><span id="source">MOSS-VL-Realtime · 320 × 192</span>
+                    <h2 id="benchTitle">Benchmark notes</h2>
+                    <button id="close" aria-label="Close">×</button>
                 </div>
-                <div id="table"></div>
-                <div id="split" hidden>
-                    <div class="strip"><strong>Reaction breakdown</strong><span id="splitTrial"></span></div>
-                    <div class="splits">
-                        <span>ms</span><span>Frame</span><span>Queue</span><span>Inference</span
-                        ><span>Total</span>
-                    </div>
-                    <div id="stages"></div>
-                </div>
-                <details>
-                    <summary>How it works</summary>
-                    <p id="method"></p>
-                    <p>
-                        The lights turn on one at a time, one second apart. The last wait varies. The model
-                        sees rendered frames and timestamps only. The timer starts at the scheduled blackout
-                        and stops when the engine returns the first GO token. Frame measures the time until
-                        the image that prompted GO was sampled. Queue is the delay before processing that
-                        image. Inference includes loading the image and generating GO. Frame counts cover the
-                        entire trial.
-                    </p>
-                    <p>
-                        Each round pairs your reaction with a recorded trial using its original wait. A jump
-                        before blackout is a false start. A separate control keeps the lights on. The model
-                        saw simplified synthetic circles. Your browser renders the same sequence with styled
-                        lights and times your input from the animation frame that switches them off. Display
-                        and input lag affect your score.
-                    </p>
-                    <p id="prompt"></p>
-                    <a
-                        href="https://github.com/triody-ai/trio-engine/tree/moss-vl-realtime/bench/results/moss-vl"
-                        target="_blank"
-                        rel="noopener"
-                        >Benchmark source ↗</a
-                    >
-                </details>
-            </section>
+                <p>
+                    Recorded separately on an A100 SXM 80 GB. Five starts per setting. Median time from lights
+                    out to the first GO token, excluding the network and browser.
+                </p>
+                <div id="results"></div>
+                <p>
+                    Latest frame skips stale images. At 26 FPS, Trio processed 926 of 926 frames and
+                    SGLang-Omni processed 477. Every frame processes all images in order, including any time
+                    spent waiting in the queue.
+                </p>
+                <a
+                    href="https://github.com/triody-ai/trio-engine/tree/moss-vl-realtime/bench/results/moss-vl#five-start-lights"
+                    target="_blank"
+                    rel="noopener"
+                    >Trials and methodology ↗</a
+                >
+                <h3>OpenMOSS reference</h3>
+                <p>
+                    OpenMOSS reported a mean of <b>106.99 ms</b> with Transformers and <b>88.95 ms</b> with
+                    SGLang-Omni to extend one frame in its own test. This measures frame processing alone. It
+                    does not measure reaction to lights.
+                </p>
+                <a
+                    href="https://github.com/OpenMOSS/MOSS-VL/blob/ca4768a17e3aa9bc2e2f60f46f31e00b8c377c24/third_party/sglang-omni/deployment/moss_vl_realtime/README.md#L62-L76"
+                    target="_blank"
+                    rel="noopener"
+                    >OpenMOSS measurements ↗</a
+                >
+            </dialog>
         </main>
     </body>
 </html>
