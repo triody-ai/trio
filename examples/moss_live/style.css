@@ -140,6 +140,7 @@ em {
     padding: 4px;
     gap: 3px;
 }
+.cases a,
 .cases button {
     font-size: 14px;
     font-weight: 500;
@@ -390,7 +391,7 @@ footer a {
 }
 @media (max-width: 900px) {
     .workspace {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
     .title {
         margin-block: 22px;
@@ -421,6 +422,7 @@ footer a {
     .cases {
         width: 100%;
     }
+    .cases a,
     .cases button {
         flex: 1;
         padding-inline: 3px;
@@ -489,7 +491,13 @@ form input:focus-visible {
         gap: 8px;
         padding: 0 10px;
     }
-    #audio:not(:disabled) span {
+    .cases a,
+    .cases button {
+        font-size: 12px;
+        text-align: center;
+    }
+    .cases b,
+    #audio span {
         display: none;
     }
 }

@@ -214,7 +214,19 @@ def application(checkpoint, model_port):
 
     async def asset(request):
         name = request.match_info["file"] or "index.html"
-        if name not in {"index.html", "live.js", "style.css", "cups.mp4", "reveal.mp4", "durant.mp4"}:
+        if name not in {
+            "index.html",
+            "live.js",
+            "brand.js",
+            "style.css",
+            "lights.html",
+            "lights.css",
+            "lights.js",
+            "starts.json",
+            "cups.mp4",
+            "reveal.mp4",
+            "durant.mp4",
+        }:
             raise web.HTTPNotFound()
         return web.FileResponse(ROOT / name)
 

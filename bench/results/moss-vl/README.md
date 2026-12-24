@@ -97,6 +97,62 @@ Trio missed 24/288 frame deadlines on the first clip and 11/288 on the second. S
 - The additional 24 Hz probes use two new 12-second clips with shuffled 100, 150, 200, 300 and 500 ms pulses at jittered times, followed by an all-blue control. Event latency starts at the actual colour change, including time to the first sampled red frame, and ends at the silence after the correct answer. Misses are reported separately.
 - Timing is backend-local. Both sides process the full history. SO can combine queued frames under its normal serving policy. This comparison requires independent decisions and serializes events at the client. The speed of text generation, per-frame computation, and delay under overload answer different questions. These short clips do not establish indefinite streaming, multi-user capacity, or video QA quality at high rates.
 
+## Five start lights
+
+[Race the recorded model trials in Chrome](../../../examples/moss_live/README.md#lights-out).
+On one A100 SXM 80 GB we ran Trio, then OpenMOSS SGLang-Omni, in separate
+processes with the same checkpoint. Five simulated red lights appear one per
+second starting at time zero. After the fifth comes on, a variable hold ends
+with all five going dark. A sixth trial keeps them lit for 7.5 seconds.
+Each trial starts with fresh model history. Neither model gets a blackout
+timestamp, a colour detector, a forced reply or an end prompt.
+
+> Say "GO" once when there are no red circles visible. Otherwise stay silent.
+
+Median milliseconds from lights out to GO, five paired trials per row.
+Both engines gave exactly one GO in every start and stayed silent in all four
+lights-on controls each. Frame counts exclude the control.
+
+| FPS | Frame policy | Trio ms | SO ms | Trio frames | SO frames |
+|---:|---|---:|---:|---:|---:|
+| 10 | Every | 102.05 | 151.66 | 357/357 | 357/357 |
+| 26 | Every | 56.69 | 7,252.22 | 926/926 | 926/926 |
+| 10 | Latest | 101.92 | 151.70 | 357/357 | 357/357 |
+| 26 | Latest | 56.51 | 119.64 | 926/926 | 477/926 |
+
+At 26 FPS the ratio of median delays was **127.9×** with every frame required
+and **2.12×** with stale frames skipped. Queueing accounted for a median
+7,136.1 ms on SO in the first case. Processing the triggering image through
+GO took 45.6 ms on Trio and 106.3 ms on SO. The large delay ratio depends
+on sustained overload. On Trio, the wait for the triggering sample fell
+from a median 56.0 ms at 10 FPS to 10.8 ms at 26 FPS.
+
+The timer starts at the scheduled blackout and stops when the first GO token
+is ready locally. The timer includes sampling, queueing, image loading and
+inference. It excludes model warmup, browser rendering and network transport.
+A GO generated from a still-red frame is a false start even if it arrives
+after blackout. A run without a GO on the supplied frames is a miss. The
+stream offers another 850 ms of video after blackout and drains pending
+work. A late answer can therefore take longer than 850 ms.
+
+Both clients wait for silence after each update. Every frame sends every
+sample in order. Latest frame selects the most recent available sample
+after each decision. The latter changes how much history reaches the model.
+The former exposes queue buildup and differs from letting a server combine
+updates. All frames use the same six 320 × 192 synthetic images, rendered
+before timing. All runs use real video timestamps, with the model's normal
+rounding. These trials test one visual condition, not reaction to broadcast
+footage or general tracking ability.
+
+Prompt sensitivity mattered. In the [Trio pilot](lights/pilot-trio.json.gz),
+asking for GO when all five lights turned off triggered GO at the fifth
+light in all 12 runs, including both controls. We tried six prompt variants
+on a development sequence, then fixed the wording above and changed the
+random seed from 70491 to 91628 for both engines. The five held-out blackout
+times were 5.881, 6.720, 5.276, 6.644 and 6.741 seconds. The images stayed
+the same. See [stimulus and timer](lights.py), [Trio traces](lights/trio.json.gz)
+and [SGLang-Omni traces](lights/so.json.gz).
+
 ## Does one second per frame help?
 
 This checks the [shell game](../../../examples/moss_live/README.md) on a single
@@ -159,6 +215,12 @@ done
 for backend in so trio; do
   python -u "$B/compare.py" "$backend" "$PWD/model" "$SO" "target/moss/probe-$backend" --probe
 done
+for backend in trio so; do
+  python -u "$B/compare.py" "$backend" "$PWD/model" "$SO" "target/moss/lights-$backend" \
+    --lights --fps 10 26 --trials 5 --latest
+done
+python "$B/report_lights.py" target/moss/lights-trio target/moss/lights-so target/moss/starts.json \
+  --archive target/moss/lights
 python "$B/report.py" target/moss/so target/moss/trio --archive target/moss/runs
 python "$B/report.py" target/moss/probe-so target/moss/probe-trio --archive target/moss/probes
 ```
@@ -169,4 +231,6 @@ To check the included measurements without torch or a GPU:
 cd bench/results/moss-vl
 python report.py runs/so.json.gz runs/trio.json.gz
 python report.py probes/so.json.gz probes/trio.json.gz
+python report_lights.py lights/trio.json.gz lights/so.json.gz /tmp/starts.json
+cmp /tmp/starts.json ../../../examples/moss_live/starts.json
 ```

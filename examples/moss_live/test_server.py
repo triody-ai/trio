@@ -55,6 +55,27 @@ class LiveTest(AioHTTPTestCase):
     async def connect(self):
         return await self.client.ws_connect("/live", origin="http://127.0.0.1:8765")
 
+    async def test_lights_replay(self):
+        for path in ("lights.html", "lights.js", "lights.css", "brand.js", "style.css"):
+            async with self.client.get("/" + path) as response:
+                self.assertEqual(response.status, 200, path)
+                self.assertTrue(await response.read())
+        async with self.client.get("/starts.json") as response:
+            starts = await response.json()
+        for policy in ("all", "latest"):
+            for fps in ("10", "26"):
+                group = starts[policy][fps]
+                self.assertIsNone(group["control"]["blackout"])
+                self.assertEqual(len(group["trials"]), 5)
+                for trial in group["trials"]:
+                    self.assertGreater(trial["blackout"], 4)
+                    for engine in ("trio", "so"):
+                        run = trial[engine]
+                        self.assertLessEqual(run["processed"], run["offered"])
+                        if run["status"] == "go":
+                            self.assertAlmostEqual(run["ms"], run["frame"] + run["queue"] + run["infer"], delta=0.003)
+        self.assertEqual(self.stream.events, [])
+
     async def test_session(self):
         async with await self.connect() as ws:
             await ws.send_json(dict(type="start", text="edited"))

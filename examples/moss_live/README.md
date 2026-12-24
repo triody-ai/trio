@@ -33,6 +33,30 @@ This measures response to a playback signal, not autonomous game-end detection.
 
 ![Live conversation in Chrome](session.jpg)
 
+## Lights out
+
+Start a static server from the repository root with
+`python -m http.server 8765 --bind 127.0.0.1 --directory examples/moss_live`.
+Open [Lights out](http://127.0.0.1:8765/lights.html) or choose **03 Lights out**
+in the video playground. The existing playground server also serves this page.
+
+![Five lights before blackout at 26 FPS](lights.jpg)
+
+Press **Space** once to start. Press it again the moment all five lights go
+dark. On a phone, tap the red button. Reacting early counts as a false start.
+Changing tabs cancels a race. Choose 10 or 26 FPS and a frame policy before
+starting. The default is **26 FPS** with **Latest frame**. The selected rate applies to the recorded model runs, independent
+of your display refresh rate.
+
+Your browser measures your input locally. The model lanes replay one of five
+[paired GPU measurements](../../bench/results/moss-vl/README.md#five-start-lights)
+with the same delay before blackout. No GPU is required to play. Results
+remain hidden until you react or time out. **Show results** skips the rest
+of the replay without changing any time. The breakdown shows when the model
+sampled the relevant frame, how long it waited in the queue and how long it
+took to generate GO. Your score includes device lag. The model times exclude
+the display and network.
+
 ## Run locally
 
 Use Python 3.12, Chrome and FFmpeg with libx264. Follow the

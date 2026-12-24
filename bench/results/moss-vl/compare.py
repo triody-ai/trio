@@ -197,6 +197,8 @@ def main():
     p.add_argument("--duration", type=float, default=6.5)
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--probe", action="store_true", help="run the longer 24 Hz probes alone")
+    p.add_argument("--lights", action="store_true", help="measure five-light starts")
+    p.add_argument("--latest", action="store_true", help="also run the start-light test skipping stale frames")
     p.add_argument("--eager", action="store_true")
     args = p.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
@@ -237,6 +239,11 @@ def main():
 
         engine = Stream(MossVL.load(args.checkpoint, vision=24576, text=4096, graphs=not args.eager))
     try:
+        if args.lights:
+            from lights import benchmark
+
+            benchmark(engine, args.backend, save, args.fps, args.trials, args.latest)
+            return
         if args.probe:
             probe(engine, args.backend, save)
             return

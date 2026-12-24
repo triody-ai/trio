@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="icon" href="data:," />
+        <title>Lights out · Triody</title>
+        <link rel="stylesheet" href="style.css" />
+        <link rel="stylesheet" href="lights.css" />
+        <script type="module" src="lights.js"></script>
+    </head>
+    <body>
+        <header>
+            <div class="wrap bar">
+                <span class="brand"><canvas id="mark" height="24" width="24"></canvas>Triody</span>
+                <span class="crumb">/</span> <span>Trio Engine</span> <a href="/">← Video demos</a
+                ><button id="theme" aria-label="Toggle color theme">☼</button>
+            </div>
+        </header>
+        <main class="wrap">
+            <div class="title">
+                <h1>Lights <em>out</em></h1>
+                <div class="config">
+                    <div class="cases" aria-label="Input rate">
+                        <button data-rate="10">10 FPS</button>
+                        <button data-rate="26" aria-pressed="true">26 FPS</button>
+                    </div>
+                    <select id="policy" aria-label="Frame policy">
+                        <option value="all">Every frame</option>
+                        <option value="latest" selected>Latest frame</option>
+                    </select>
+                </div>
+            </div>
+            <div class="board">
+                <section id="track" aria-label="Five start lights">
+                    <div class="strip">
+                        <span><i></i> STARTING GRID</span><span id="round">READY</span>
+                    </div>
+                    <div class="rack" aria-hidden="true">
+                        <div></div>
+                        <div></div>
+                        <div></div>
+                        <div></div>
+                        <div></div>
+                    </div>
+                    <div class="call">
+                        <p id="note" aria-live="polite">Press when all five red lights go out.</p>
+                        <button id="pedal" disabled>Start race <kbd>Space</kbd></button>
+                    </div>
+                </section>
+                <section class="scores">
+                    <div class="strip"><strong>Reaction time</strong><span>ms</span></div>
+                    <div class="lane">
+                        <div><strong>You</strong><small id="youInfo">This browser</small></div>
+                        <output id="you">—</output>
+                    </div>
+                    <div class="lane trio">
+                        <div><strong>Trio</strong><small id="trioInfo">MOSS-VL</small></div>
+                        <output id="trio">—</output>
+                    </div>
+                    <div class="lane">
+                        <div><strong>SGLang-Omni</strong><small id="soInfo">MOSS-VL</small></div>
+                        <output id="so">—</output>
+                    </div>
+                    <p class="footnote">
+                        Your input is live. Model results replay paired A100 trials. Browser and network time
+                        are excluded from the model runs.
+                    </p>
+                </section>
+            </div>
+            <section class="data">
+                <div class="strip">
+                    <strong>Model trials</strong><span id="source">MOSS-VL-Realtime · 320 × 192</span>
+                </div>
+                <div id="table"></div>
+                <div id="split" hidden>
+                    <div class="strip"><strong>Reaction breakdown</strong><span id="splitTrial"></span></div>
+                    <div class="splits">
+                        <span>ms</span><span>Frame</span><span>Queue</span><span>Inference</span
+                        ><span>Total</span>
+                    </div>
+                    <div id="stages"></div>
+                </div>
+                <details>
+                    <summary>How it works</summary>
+                    <p id="method"></p>
+                    <p>
+                        The lights turn on one at a time, one second apart. The last wait varies. The model
+                        sees rendered frames and timestamps only. The timer starts at the scheduled blackout
+                        and stops when the engine returns the first GO token. Frame measures the time until
+                        the image that prompted GO was sampled. Queue is the delay before processing that
+                        image. Inference includes loading the image and generating GO. Frame counts cover the
+                        entire trial.
+                    </p>
+                    <p>
+                        Each round pairs your reaction with a recorded trial using its original wait. A jump
+                        before blackout is a false start. A separate control keeps the lights on. The model
+                        saw simplified synthetic circles. Your browser renders the same sequence with styled
+                        lights and times your input from the animation frame that switches them off. Display
+                        and input lag affect your score.
+                    </p>
+                    <p id="prompt"></p>
+                    <a
+                        href="https://github.com/triody-ai/trio-engine/tree/moss-vl-realtime/bench/results/moss-vl"
+                        target="_blank"
+                        rel="noopener"
+                        >Benchmark source ↗</a
+                    >
+                </details>
+            </section>
+        </main>
+    </body>
+</html>
