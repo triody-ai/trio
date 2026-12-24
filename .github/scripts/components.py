@@ -116,7 +116,7 @@ COMPONENTS = (
     Component(
         "catalog",
         "what is served: a row a pipeline, and what each row makes of a checkpoint",
-        modules("catalog", "assembly"),
+        modules("catalog", "assembly", "moss"),
         ("structures", "models", "engine"),
         ("tests/serving/test_catalog.py",),
     ),
