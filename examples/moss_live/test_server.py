@@ -13,6 +13,7 @@ from PIL import Image
 class RecordingStream:
     silence = 0
     pending = None
+    comment = False
 
     def __init__(self):
         self.model = self.tokenizer = self
@@ -27,6 +28,8 @@ class RecordingStream:
         if self.pending == 2:
             self.pending = 3
             return 3
+        if self.comment and frame is not None:
+            return 4
         return 1 if prompt == "follow up" else 0
 
     def convert_tokens_to_ids(self, token):
@@ -84,6 +87,41 @@ class LiveTest(AioHTTPTestCase):
             self.assertEqual(self.stream.events.count("opening"), 1)
             self.assertIn("[Video ended] Please answer the opening question now.", self.stream.events)
             self.assertEqual((await ws.receive_json(timeout=2))["text"], "[3]")
+
+    async def test_frame_clock(self):
+        image = io.BytesIO()
+        Image.new("RGB", (320, 192)).save(image, "JPEG")
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", text="opening", timeMode="index"))
+            await ws.receive_json()
+            for seq in (4, 9):
+                await ws.send_bytes(struct.pack(">Id", seq, seq / 30) + image.getvalue())
+                self.assertEqual((await ws.receive_json())["id"], seq)
+                await ws.send_json(dict(type="ask", text="question"))
+                self.assertEqual((await ws.receive_json())["type"], "ask")
+            self.assertEqual(self.stream.events, ["opening", 1, "question", 2, "question"])
+
+    async def test_commentary_uses_video_time_and_accepts_follow_ups(self):
+        self.stream.comment = True
+        image = io.BytesIO()
+        Image.new("RGB", (320, 192)).save(image, "JPEG")
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", text="opening", timeMode="index", commentary=True))
+            await ws.receive_json()
+            for seq, t in enumerate([0.0, 0.1, 0.2, 0.3, 2.5]):
+                await ws.send_bytes(struct.pack(">Id", seq, t) + image.getvalue())
+                self.assertEqual((await ws.receive_json())["id"], seq)
+                if t in (0.0, 2.5):
+                    self.assertEqual((await ws.receive_json(timeout=2))["text"], "[4]")
+                if t == 0.1:
+                    await ws.send_json(dict(type="ask", text="follow up"))
+                    self.assertEqual((await ws.receive_json())["type"], "ask")
+                    self.assertEqual((await ws.receive_json(timeout=2))["text"], "[1]")
+
+    async def test_invalid_clock(self):
+        async with await self.connect() as ws:
+            await ws.send_json(dict(type="start", text="opening", timeMode="unknown"))
+            self.assertEqual((await ws.receive_json())["type"], "error")
 
     async def test_origin(self):
         with self.assertRaises(WSServerHandshakeError):

@@ -271,6 +271,15 @@ textarea {
     justify-content: space-between;
     font-size: 11px;
 }
+.time-mode {
+    margin-top: 16px;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+}
+#timeMode {
+    padding: 5px 8px;
+    font-size: 12px;
+}
 #reset {
     color: var(--pine);
 }

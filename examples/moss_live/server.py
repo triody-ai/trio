@@ -14,6 +14,8 @@ from aiohttp import WSMsgType, web
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
+VIDEO_END = "[Video ended]"
+ANSWER_AT_END = VIDEO_END + " Please answer the opening question now."
 SYSTEM = (
     "You are watching a live video. Follow the user's request. Output <|silence|> while waiting. "
     "Answer follow-up questions briefly. [Video ended] is a playback event."
@@ -29,7 +31,13 @@ def load(checkpoint):
     # Capture common graph shapes outside the viewer's session.
     try:
         stream.start(SYSTEM, "Watch silently.")
-        stream.step(Image.new("RGB", (320, 192)), timestamp=0)
+        # Timestamp strings grow at 10, 100 and 1000. Each length can
+        # trigger a separate CUDA graph capture during real playback.
+        image = Image.new("RGB", (320, 192))
+        for timestamp in (0, 10, 100, 1000):
+            stream.step(image, timestamp=timestamp)
+        step(stream, dict(type="end", text=ANSWER_AT_END, answer=True), listen=False)
+        stream.step()  # First text decode, even when the warm-up preferred silence.
     finally:
         stream.close()
     return stream
@@ -66,10 +74,16 @@ def parse(msg):
     data = msg.json()
     kind = data["type"]
     if kind == "end":
-        return dict(type=kind, text="[Video ended]")
+        return dict(type=kind, text=VIDEO_END)
     if kind not in ("start", "ask") or not 0 < len(data["text"].strip()) <= 1000:
         raise ValueError("Send a prompt of 1–1000 characters")
-    return dict(type=kind, text=data["text"].strip(), wait=data.get("wait") is True)
+    event = dict(type=kind, text=data["text"].strip())
+    if kind == "start":
+        mode = data.get("timeMode", "media")
+        if mode not in ("media", "index"):
+            raise ValueError("Unknown model time mode")
+        event.update(wait=data.get("wait") is True, timeMode=mode, commentary=data.get("commentary") is True)
+    return event
 
 
 async def session(ws, stream, call):
@@ -97,6 +111,8 @@ async def session(ws, stream, call):
     reader = asyncio.create_task(receive())
     ids = []
     turn = 0
+    frame_number = 0
+    next_comment = 0.0
     try:
         while not reader.done():
             if not queue and not ids:
@@ -107,13 +123,24 @@ async def session(ws, stream, call):
             # frame between every two tokens at 26 Hz can repeatedly restart a word.
             decode = ids and len(ids) % 16 and queue and queue[0]["type"] == "frame"
             event = queue.popleft() if queue and not decode else None
+            frame_time = event["time"] if event and event["type"] == "frame" else None
+            if frame_time is not None and opening["timeMode"] == "index":
+                # Number only frames about to enter the model, after any queue drops.
+                frame_number += 1
+                event["time"] = frame_number
             if event and event["type"] == "end" and opening["wait"]:
-                event["text"] += " Please answer the opening question now."
+                event["text"] = ANSWER_AT_END
                 event["answer"] = True
             if event and event["type"] in ("ask", "start", "end"):
                 ids.clear()
-            listen = opening["wait"] and not ids and event is not None and event["type"] in ("start", "frame")
+            # Pace spontaneous comments on the playback clock, never user questions.
+            idle_frame = frame_time is not None and not ids
+            listen = (event is not None and event["type"] == "start" and opening["wait"]) or (
+                idle_frame and (opening["wait"] or frame_time < next_comment)
+            )
             token, ms = await call(step, stream, event, listen)
+            if idle_frame and opening["commentary"] and token != stream.model.silence:
+                next_comment = frame_time + 2.5
             if event:
                 await ws.send_json(dict(type=event["type"], id=event.get("id"), ms=ms))
             if token == stream.model.silence:

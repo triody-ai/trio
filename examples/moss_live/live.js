@@ -4,8 +4,8 @@ const video = $('video'),
 const config = await (await fetch('/config')).json();
 const cases = {
     cups: {
-        prompt: 'Track the green token starting under the left cup. When the game ends, reply left, middle or right. If unsure, say “I don’t know” instead of staying silent.',
-        caption: 'Shell game · Pexels · Find the green token',
+        prompt: 'Follow the leftmost cup through every swap, even when hidden. At the end, where is that same cup? If unsure, say I don’t know.',
+        caption: 'Shell game · Pexels · The token starts under the left cup',
         source: 'https://www.pexels.com/video/a-person-playing-the-shell-game-7061381/',
     },
     durant: {
@@ -120,6 +120,7 @@ function select(key) {
     if (key === active) return;
     stop();
     active = key;
+    $('timeMode').value = 'media';
     updateAudio();
     for (const id of Object.keys(cases)) $(id).ariaPressed = String(id === key);
     $('reset').click();
@@ -262,7 +263,10 @@ function receive(r, m) {
         clearTimeout(r.timeout);
         document.body.dataset.live = '';
         $('state').textContent = 'Live';
-        if ($('wait').checked) $('messages').firstChild.firstChild.textContent += ' · Reply at end';
+        const header = $('messages').firstChild.firstChild;
+        if ($('wait').checked) header.textContent += ' · Reply at end';
+        if (r.timeMode === 'index') header.textContent += ' · 1 s/frame';
+        if (r.commentary) header.textContent += ' · 2.5 s min gap';
         $('play').disabled = form.hidden = false;
         r.timer = setInterval(() => stats(r), 200);
         r.callback = video.requestVideoFrameCallback((n, meta) => capture(r, n, meta));
@@ -349,6 +353,8 @@ function start() {
         drops: 0,
         done: 0,
         fps: Number($('fps').value),
+        timeMode: $('timeMode').value,
+        commentary: active === 'durant' && !$('wait').checked,
         pending: new Map(),
         sent: [],
         rate: [],
@@ -357,7 +363,17 @@ function start() {
     });
     r.timeout = setTimeout(() => stop('Timed out connecting to the model.'), 30000);
     ws.onopen = () => {
-        if (run === r) ws.send(JSON.stringify({ type: 'start', text: prompt, wait: $('wait').checked }));
+        if (run === r) {
+            ws.send(
+                JSON.stringify({
+                    type: 'start',
+                    text: prompt,
+                    wait: $('wait').checked,
+                    timeMode: r.timeMode,
+                    commentary: r.commentary,
+                }),
+            );
+        }
     };
     ws.onmessage = (e) => receive(r, JSON.parse(e.data));
     ws.onclose = () => {

@@ -8,7 +8,20 @@ the session and loads the new default prompt. The play button alone previews
 the video without connecting to the GPU. Game 7 plays its original broadcast
 audio by default. Toggle the speaker in the playback controls to mute or
 restore it. If the browser blocks audible playback, use the speaker to unmute.
-Only the browser plays audio. The model receives no sound.
+Only the browser plays audio. The model receives no sound. For Game 7,
+automatic comments triggered by frames start at least 2.5 seconds of playback
+apart to limit repeated commentary. This interval does not apply to questions
+or change with the model timestamp setting.
+
+**Model time** controls the timestamp text seen by the checkpoint.
+**Video time** uses the original playback time rounded to tenths of a second.
+**1 s per frame** is experimental. It labels frames 1.0, 2.0, 3.0, … after
+queue drops, regardless of playback speed. This distorts elapsed time and
+speed estimates. The player, chat clock, upload rate and latency measurements
+still use real time. Switching clips restores video time. In a [matched
+replay](../../bench/results/moss-vl/README.md#does-one-second-per-frame-help)
+both modes gave the same wrong answer. The current prompt asks the model
+to acknowledge uncertainty. Use **Reveal answer** to check it yourself.
 
 **Reply at end** is on by default for Shell game. The player supplies the
 end-of-video signal. While the video plays, the server commits silence on

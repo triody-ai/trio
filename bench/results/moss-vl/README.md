@@ -97,6 +97,34 @@ Trio missed 24/288 frame deadlines on the first clip and 11/288 on the second. S
 - The additional 24 Hz probes use two new 12-second clips with shuffled 100, 150, 200, 300 and 500 ms pulses at jittered times, followed by an all-blue control. Event latency starts at the actual colour change, including time to the first sampled red frame, and ends at the silence after the correct answer. Misses are reported separately.
 - Timing is backend-local. Both sides process the full history. SO can combine queued frames under its normal serving policy. This comparison requires independent decisions and serializes events at the client. The speed of text generation, per-frame computation, and delay under overload answer different questions. These short clips do not establish indefinite streaming, multi-user capacity, or video QA quality at high rates.
 
+## Does one second per frame help?
+
+This checks the [shell game](../../../examples/moss_live/README.md) on a single
+A40 in BF16. Chrome captured 219 JPEGs at 320 × 192 with a target of 26 FPS.
+The clip ends before the reveal. The cup starts on the left and finishes on
+the right. Replaying identical JPEGs offline isolates timestamps from playback
+load. These runs measure answer behavior, not live throughput.
+
+| Timestamp shown to the model | Trio | OpenMOSS Transformers | Frame decisions in agreement |
+| --- | --- | --- | --- |
+| Video time, rounded to tenths | left | left | 214 / 219 |
+| Frame number in seconds, starting at 1 | left | left | 215 / 219 |
+
+Both used the original opening question in the [trace](runs/clock.json.gz),
+the same snapshot and greedy decoding. The reference uses OpenMOSS's
+[`MossVLRealtimeStepper`](https://github.com/OpenMOSS/MOSS-VL/blob/ca4768a17e3aa9bc2e2f60f46f31e00b8c377c24/third_party/sglang-omni/sglang_omni/models/moss_vl_realtime/model_step.py)
+with Transformers SDPA. Each backend recorded its next token before committing
+silence during playback. At EOF, both selected silence, then produced identical
+answer tokens when given a speaking turn. Disabling CUDA graphs on Trio left
+all 438 frame decisions and both replies unchanged. The shared wrong answer
+does not establish equivalence on other inputs.
+
+The compressed JSON contains frame times and JPEG digest prefixes, not the
+video. `response_frames` lists one-based indices where the unforced decision
+was to speak. The other frames selected silence. `first` is the raw decision
+on the end prompt. `ids` includes the speaking token. Shorter prefixes and
+prompt variants are diagnostic probes, not independent trials.
+
 ## Reproduce
 
 Use a fresh Python 3.12 environment with CUDA 13 and the OpenMOSS fork at

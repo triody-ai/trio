@@ -76,6 +76,13 @@
                             <label class="wait"><input type="checkbox" id="wait" />Reply at end</label
                             ><button id="reset">Reset prompt</button>
                         </div>
+                        <div class="row time-mode">
+                            <label for="timeMode">Model time</label>
+                            <select id="timeMode" title="Only changes the timestamps sent to the model">
+                                <option value="media">Video time</option>
+                                <option value="index">1 s per frame</option>
+                            </select>
+                        </div>
                     </div>
                     <div id="messages" role="log" aria-label="Conversation" hidden></div>
                     <p id="error" role="alert" hidden></p>
