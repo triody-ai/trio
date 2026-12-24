@@ -12,7 +12,7 @@ import json
 import sys
 from http import HTTPStatus
 
-from .amphion_wire import Realtime
+from .amphion_wire import InvalidHandshake, Realtime, capabilities
 from .engine import Engine
 from .pipeline import Pipeline
 from .recipe import START_STEPPER, Recipe
@@ -116,6 +116,12 @@ def configure_talker(args, argv):
     """Isolate runtime FX tracing from the encoder, including old short-warmup commands."""
     if not args.talker_procs or not args.dots_optimize:
         return
+    if args.warmup_patches < 499:
+        print(
+            "[trio] short Talker warmup can trigger live compilation during long replies. "
+            "Use --warmup-patches 499 for sustained calls.",
+            flush=True,
+        )
     explicit = any(arg.split("=", 1)[0] == "--talker-mode" for arg in argv)
     if args.talker_mode == "thread" and (not explicit or args.warmup_patches < 499):
         # FX installs process-wide Module.__call__ wrappers. A cache bucket first
@@ -139,6 +145,12 @@ class WorkerHealth:
         if error:
             body = dict(ready=False, capacity=0, draining=True, error=error)
             return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, json.dumps(body) + "\n")
+        if request.path.split("?")[0] == "/v1/realtime/capabilities":
+            body = capabilities(["audio", "text"])
+            response = connection.respond(HTTPStatus.OK, json.dumps(body) + "\n")
+            del response.headers["Content-Type"]
+            response.headers["Content-Type"] = "application/json"
+            return response
         return await super().process_request(connection, request)
 
     async def handle(self, ws):
@@ -160,19 +172,19 @@ class WorkerHealth:
         if ws.request.path.split("?")[0] == "/v1/realtime":
             wire = Realtime(ws)
             await wire.event("session.created", session={"id": wire.session_id})
-            await super().handle(wire)
+            try:
+                await super().handle(wire)
+            except InvalidHandshake:
+                return
         else:
             await super().handle(ws)
 
 
 def main():
-    import os
+    from amphionlive1 import batched_server, batched_thinker, talker
 
-    from amphionlive1 import batched_dit, batched_dots, batched_server, batched_thinker, talker
-
-    from .amphion_batch import Ingress, PatchClock, batched_vocoder, round_worker
+    from .amphion_batch import Ingress, spawned_talker, talker_kernels
     from .amphion_delta import delta
-    from .amphion_dit import packed_dit
     from .amphion_header import ReplyHeader
 
     class AmphionEngine(Ingress, Scheduled, batched_server.Engine):
@@ -203,32 +215,19 @@ def main():
             # idle optimization discards those frames and never receipts them.
             args.idle_pause = False
             configure_talker(args, sys.argv[1:])
+            if args.talker_mode == "process":
+                talker._pool_main = spawned_talker
             super().__init__(args, **kwargs)
 
     original = batched_server.Engine, batched_server.BatchedServer
-    original_talker = talker.TalkerWorker
-    original_dit = batched_dit.BatchedDiT
-    original_dots = batched_dots.BatchedTurn, batched_dots.BatchedDotsStep
-    original_delta, original_worker = batched_thinker._COMPILED, talker._pool_body
+    original_delta, original_pool = batched_thinker._COMPILED, talker._pool_main
     try:
-        if os.environ.get("TRIO_AMPHION_PATCH_CLOCK") == "1":
-
-            class ClockedTalker(PatchClock, original_talker):
-                pass
-
-            talker.TalkerWorker = ClockedTalker
-        if os.environ.get("TRIO_AMPHION_PACKED_DIT") == "1":
-            batched_dit.BatchedDiT = packed_dit(original_dit)
-        batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = batched_vocoder(*original_dots)
         batched_thinker._COMPILED = delta
-        talker._pool_body = round_worker(original_worker)
         batched_server.Engine, batched_server.BatchedServer = AmphionEngine, Server
-        batched_server.main()
+        with talker_kernels():
+            batched_server.main()
     finally:
-        talker.TalkerWorker = original_talker
-        batched_dit.BatchedDiT = original_dit
-        batched_dots.BatchedTurn, batched_dots.BatchedDotsStep = original_dots
-        batched_thinker._COMPILED, talker._pool_body = original_delta, original_worker
+        batched_thinker._COMPILED, talker._pool_main = original_delta, original_pool
         batched_server.Engine, batched_server.BatchedServer = original
 
 

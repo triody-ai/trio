@@ -1,0 +1,41 @@
+{
+ "table": {
+  "kind": "poisson",
+  "load": 4.0,
+  "rate": 0.36138295883382626,
+  "warm": 20.0,
+  "window": 50.0,
+  "seed": 1,
+  "durations": {
+   "median": 10.0,
+   "sigma": 0.6,
+   "shortest": 7.0,
+   "longest": 17.0
+  },
+  "until": 107.232,
+  "path": "tables/4.json",
+  "calls": 39,
+  "measured": 19
+ },
+ "wire": "sglang-amphionlive",
+ "packet": 1280,
+ "url": "ws://127.0.0.1:8080/v1/realtime",
+ "clip": "/root/mic.wav",
+ "voice": "serena",
+ "persona": "",
+ "drain": 5.0,
+ "task": null,
+ "camera": null,
+ "peak": 10,
+ "workers": 2,
+ "note": {
+  "system": "sglang",
+  "config": "sg-repeat"
+ },
+ "started": 1798039033.9180422,
+ "exit": [
+  0,
+  0
+ ],
+ "ended": 1798039134.77308
+}

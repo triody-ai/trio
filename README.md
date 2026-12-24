@@ -96,6 +96,13 @@ has the other extras, the Docker image and building from source.
 
 ## Models
 
+[AmphionLive 1.0 9B](docs/cookbook/amphionlive.md) has a dedicated server
+for the native AmphionLive clients and `/v1/realtime`. It streams speech,
+transcripts and tool calls. [Try it with a WAV](examples/amphionlive.py).
+On one A100 at 6 Erlangs, all 36 calls with distinct recordings received
+audio and met a 400 ms decision deadline. At 200 ms, 10 met it.
+[Compare three servers and replay the traces](bench/results/amphionlive-9b/stream/README.md).
+
 Each row is one `trio serve` away and has a page in the
 [cookbook](docs/cookbook/): what it needs, how to call it, and what a
 machine was measured to keep.

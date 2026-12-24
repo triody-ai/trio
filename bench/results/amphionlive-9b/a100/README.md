@@ -49,8 +49,9 @@ Current QA admission checks for an active transcriber instead. With
 idle pause and ASR disabled, check that `vad_batches` and `vad_rows`
 in `/status` increase under overlapping calls. The regression test
 uses the upstream engine queue, long-session manager and real Silero
-with a stub acoustic encoder. This change has no A100 capacity result
-yet. Use the pinned commits below to reproduce the measured curves.
+with a stub acoustic encoder. The later [process-mode runs](../stream/README.md) verify both
+counters and report absolute deadlines. Use the pinned commits below to
+reproduce these historical capacity curves.
 
 ## What changed
 

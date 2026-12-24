@@ -15,9 +15,10 @@ the legacy shared process use explicit `--talker-mode thread` with full
 warmup. New graphs in that mode still share the encoder's process.
 Use the pinned historical commits to reproduce the original GoodCall runs.
 
-Process mode uses upstream's spawned Dots worker, without the parent
-process's thread-only scheduling and kernel overrides. This costs CUDA
-context memory and can change throughput. If the engine thread or a
+Process mode now installs Trio's Dots batching and vocoder inside each
+spawned worker. The packed DiT and patch clock switches also reach that
+worker. Separate CUDA contexts still cost memory and can change throughput.
+If the engine thread or a
 Talker worker dies, the server rejects new requests with HTTP 503,
 reports zero capacity and closes existing sockets with code 1011.
 Restart the failed server before admitting new calls.
@@ -67,7 +68,30 @@ NeMo exception. Spawning a process for the trace let the layer run.
 Unit tests cover dead workers, admission, both WebSocket handshakes
 and the choice of worker mode.
 
-The A100 run stopped during warmup. There is no completed GPU long-call
-result for this patch. Two local synthetic GoodCall latency tests missed
-the caller timing or loopback p99 thresholds. Those tests use a fake
-server and do not exercise this worker implementation.
+The earlier A100 run stopped in warmup. On 2026-12-23 we ran the
+[process-mode server](../../../docs/cookbook/amphionlive.md) on an
+A100-SXM4-80GB with CUDA MPS. With `--warmup-patches 16` the first
+four-voice test failed about 28 seconds in. MPS reported a fatal error
+in the Talker process. Both processes reported an asynchronous CUDA
+launch failure, calls closed with 1011 and HTTP returned 503. Process
+isolation prevents cross-thread FX tracing but cannot isolate every
+GPU fault. The failing kernel remains unidentified.
+
+After restart with `--warmup-patches 499` the four-voice test and two
+redials passed. The [client log](stream/long.jsonl) records 1,124 of
+1,125 decisions per voice over 90 seconds and 124 of 125 on each
+10-second redial. These abrupt hangups leave one decision in flight
+per call. Each voice yielded ten times during the first call, produced
+nonzero PCM near hangup and crossed the 64-patch (10.24 s) pool length
+within a single reply. Every cycle ended with zero active sessions and
+zero new server errors. This is one successful replay, not proof that
+warmup was the sole cause of the original fault.
+
+For this specific replay use the 36-slot cookbook command and the
+[benchmark microphone](stream/README.md#how-to-reproduce) for all four
+inputs. This exercises concurrent playback and interruption with real
+recordings. It does not reproduce the original story prompts.
+
+```bash
+python "$HERE/../long_calls.py" mic.wav mic.wav mic.wav mic.wav --seconds 90 --redials 2
+```

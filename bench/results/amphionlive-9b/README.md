@@ -1,5 +1,10 @@
 # AmphionLive 1.0 9B on one A100-SXM4-80GB
 
+For the current process-mode server, see the
+[matched A100 comparison](stream/README.md). It includes the upstream
+batched server, SGLang-Omni, a different recording per call, a second
+arrival seed, a working tool round trip and a four-voice stress test.
+
 See the [36-slot follow-up](a100/README.md) for the optimized server,
 shared 45 ms floor, full load grid, audio coverage and reproducible
 layer measurements. The results below document earlier commits.
@@ -8,7 +13,7 @@ For sustained dialogue, see the [four-voice long-call test](long-calls.md) and t
 
 ## What ran
 
-This is an experimental QA server. Trio schedules single-step Thinker batches over
+These measurements used the original experimental QA server. Trio schedules single-step Thinker batches over
 the sessions ready at each upstream tick. AmphionLive owns admission, prefill,
 the pooled NeMo encoder, GPU buffers, CUDA graphs and Dots speech synthesis.
 Only readiness crosses the Trio arena. A receipt follows the Thinker advancing
@@ -33,8 +38,8 @@ OMP_NUM_THREADS=2 PYTHONPATH="$PWD:${PYTHONPATH:-}" python -m trio_engine.amphio
 Use /v1/realtime for the benchmark subset (default prompt, Serena, 16 kHz
 mono PCM16 input, 80 ms units, 48 kHz audio output). At end of input a short
 packet is padded for inference. Any open response is cut when the last decision
-arrives. This bridge does not implement full speech drain, custom prompts,
-delegation or the full SGLang API. The upstream binary endpoint is available at /.
+arrives. These historical runs predate instructions, delegation and optional
+post-input speech on the [current server](../../../docs/cookbook/amphionlive.md). The upstream binary endpoint is available at /.
 
 ## Replay
 

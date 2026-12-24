@@ -95,7 +95,7 @@ class Wire:
         raise NotImplementedError
 
     def packets(self, mic: np.ndarray, n: int) -> list[bytes]:
-        """The first `n` messages of microphone, the same for every call of a run: made once."""
+        """The first `n` microphone messages, prepared before the call starts."""
         return [self.append(k, mic[k * self.packet : (k + 1) * self.packet]) for k in range(n)]
 
     def listener(self):
@@ -531,16 +531,28 @@ async def stalls(plan: Plan, every: float, seen: list) -> None:
         seen.append(time.monotonic() - a - every)
 
 
+def prepare_packets(wire: Wire, clip: str, calls: list) -> dict[int, list[bytes]]:
+    """A single WAV is shared. A directory assigns <global call index>.wav before worker sharding."""
+
+    def encode(path, seconds):
+        mic = microphone(str(path), wire.rate)
+        if not len(mic):
+            raise SystemExit(f"{path}: empty microphone")
+        n = int(seconds * wire.rate) // wire.packet
+        return wire.packets(np.tile(mic, max(1, math.ceil(n * wire.packet / len(mic)))), n)
+
+    root = Path(clip)
+    if root.is_dir():
+        return {i: encode(root / f"{i}.wav", c.seconds) for i, c in calls}
+    shared = encode(root, max((c.seconds for _, c in calls), default=0.0))
+    return dict.fromkeys((i for i, _ in calls), shared)
+
+
 def worker(plan: Plan) -> None:
     import uvloop
 
     wire = WIRES[plan.wire]
-    mic = microphone(plan.clip, wire.rate)
-    longest = max((c.seconds for _, c in plan.calls), default=0.0)
-    n = int(longest * wire.rate) // wire.packet
-    reps = math.ceil(n * wire.packet / len(mic)) if len(mic) else 1
-    mic = np.tile(mic, max(1, reps))
-    packets = wire.packets(mic, n)
+    packets = prepare_packets(wire, plan.clip, plan.calls)
     gc.collect()
     gc.freeze()
     gc.disable()
@@ -549,7 +561,7 @@ def worker(plan: Plan) -> None:
         late: list[float] = []
         watch = asyncio.ensure_future(stalls(plan, 0.01, late))
         with open(plan.out, "wb") as out:
-            calls = [asyncio.ensure_future(dial(plan, wire, packets, i, c, out)) for i, c in plan.calls]
+            calls = [asyncio.ensure_future(dial(plan, wire, packets[i], i, c, out)) for i, c in plan.calls]
             _, left = await asyncio.wait(calls, timeout=max(0.0, plan.start + plan.until - time.monotonic()))
             for task in left:
                 task.cancel()
@@ -617,7 +629,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--wire", choices=sorted(WIRES), required=True)
     p.add_argument("--url", required=True, help="ws://host:port/v1/realtime")
     p.add_argument("--table", required=True, help="arrivals.py's table")
-    p.add_argument("--clip", required=True, help="the microphone: mono PCM16 wav at the wire's rate, looped")
+    p.add_argument(
+        "--clip",
+        required=True,
+        help="the microphone: looped mono PCM16 at the wire's rate, one WAV or a directory of <call index>.wav",
+    )
     p.add_argument("--voice")
     p.add_argument("--persona")
     p.add_argument("--drain", type=float, default=5.0, help="seconds a call waits for what it is owed")
