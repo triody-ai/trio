@@ -37,9 +37,9 @@ This measures response to a playback signal, not autonomous game-end detection.
 
 Choose **03 Lights out** or open [the starting grid](http://127.0.0.1:8765/lights.html).
 The two lanes show you and [OpenMOSS MOSS-VL-Realtime](https://github.com/OpenMOSS/MOSS-VL)
-running on Trio Engine. **Benchmark notes** opens a separate panel with
-[recorded trials](../../bench/results/moss-vl/README.md#five-start-lights)
-and the upstream frame processing figures. No other engine runs during a race.
+running on Trio Engine. The charts below the starting grid use
+[recorded trials](../../bench/results/moss-vl/README.md#five-start-lights).
+No other engine runs during a race.
 
 ![Five lights before blackout](lights.jpg)
 
@@ -67,6 +67,29 @@ cancels the round.
   or forwarded port. Only your reaction is measured. The model lane shows a
   labeled historical A100 median for the chosen rate with stale frames skipped.
   It excludes network time and stays independent of the random hold.
+
+### Race history
+
+Results are saved in this browser's local storage, separated by mode and
+frame rate. The history menu selects a group. **Save CSV** exports its
+rounds with UTC timestamps. **Clear** asks before removing that group.
+Storage is local to the page origin. If unavailable, results last until
+the page closes or reloads.
+
+Mean, median and best use valid reactions for each participant. Early starts
+and timeouts stay in the log. A dash means no result was collected. Cancelled
+and disconnected rounds are discarded. Practice shows statistics from the
+five recorded Trio starts and compares each player time with their median.
+Live rows contain the two reactions from that round.
+
+### Engine benchmarks
+
+- **Lights out** shows the median time to GO. Switch between skipping stale
+  frames and processing every sample, including any queueing delay.
+- **One frame** compares average processing time for identical updates.
+- **FPS sweep** plots the median of three P95 frame delays at each tested
+  input rate on a logarithmic scale. Move over the chart or pick an FPS to
+  inspect it. This separate test includes Trio and SGLang-Omni only.
 
 ## Run locally
 

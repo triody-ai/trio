@@ -57,12 +57,18 @@ class LiveTest(AioHTTPTestCase):
         return await self.client.ws_connect("/live", origin="http://127.0.0.1:8765")
 
     async def test_lights_assets(self):
-        for path in ("lights.html", "lights.js", "lights.css", "brand.js", "style.css", "grid.wav"):
+        for path in ("lights.html", "lights.js", "results.js", "lights.css", "brand.js", "style.css", "grid.wav"):
             async with self.client.get("/" + path) as response:
                 self.assertEqual(response.status, 200, path)
                 self.assertTrue(await response.read())
         async with self.client.get("/starts.json") as response:
             starts = await response.json()
+        engines = {"trio", "so", "hf"}
+        self.assertEqual(starts["frameMs"].keys(), engines)
+        self.assertTrue(all(ms > 0 for ms in starts["frameMs"].values()))
+        self.assertEqual([item["fps"] for item in starts["p95"]], [1, 5, 10, 11, 12, 16, 20, 24, 26, 28, 30])
+        for item in starts["p95"]:
+            self.assertGreater(min(item["trio"], item["so"]), 0)
         for policy in ("all", "latest"):
             for fps in ("10", "26"):
                 group = starts[policy][fps]
@@ -70,7 +76,7 @@ class LiveTest(AioHTTPTestCase):
                 self.assertEqual(len(group["trials"]), 5)
                 for trial in group["trials"]:
                     self.assertGreater(trial["blackout"], 4)
-                    for engine in ("trio", "so"):
+                    for engine in engines:
                         run = trial[engine]
                         self.assertLessEqual(run["processed"], run["offered"])
                         if run["status"] == "go":

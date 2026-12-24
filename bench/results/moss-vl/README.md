@@ -153,6 +153,29 @@ times were 5.881, 6.720, 5.276, 6.644 and 6.741 seconds. The images stayed
 the same. See [stimulus and timer](lights.py), [Trio traces](lights/trio.json.gz)
 and [SGLang-Omni traces](lights/so.json.gz).
 
+### OpenMOSS Transformers reference
+
+We ran the [upstream Transformers implementation](https://github.com/OpenMOSS/MOSS-VL/blob/ca4768a17e3aa9bc2e2f60f46f31e00b8c377c24/third_party/sglang-omni/deployment/moss_vl_realtime/semantic_tf.py)
+on a second A100 SXM 80 GB using the same BF16 checkpoint, torch version,
+five blackout times, controls, prompts and input schedules. We used the
+upstream Reference class with its default eager attention. Each sample is
+timed when its token ID becomes available on the CPU. These are our
+[measurements](lights/hf.json.gz). Upstream's published timings come from
+a separate test.
+
+| FPS | Frame policy | Transformers median ms | Frames processed |
+|---:|---|---:|---:|
+| 10 | Every | 190.39 | 357/357 |
+| 26 | Every | 7,692.73 | 926/926 |
+| 10 | Latest | 187.72 | 357/357 |
+| 26 | Latest | 171.65 | 436/926 |
+
+All 20 starts produced one GO and all four controls stayed silent. On
+the separate 640 × 360 fixed workload, the reference averaged **92.77 ms**
+per frame across 40 measured updates. The export checks image hashes,
+encoder and decoder lengths, and the forced token against the original
+Trio run. The 11-rate moving-square sweep above covers Trio and SO only.
+
 ## Does one second per frame help?
 
 This checks the [shell game](../../../examples/moss_live/README.md) on a single
@@ -215,13 +238,13 @@ done
 for backend in so trio; do
   python -u "$B/compare.py" "$backend" "$PWD/model" "$SO" "target/moss/probe-$backend" --probe
 done
-for backend in trio so; do
+for backend in trio so hf; do
   python -u "$B/compare.py" "$backend" "$PWD/model" "$SO" "target/moss/lights-$backend" \
     --lights --fps 10 26 --trials 5 --latest
 done
-python "$B/report_lights.py" target/moss/lights-trio target/moss/lights-so target/moss/starts.json \
-  --archive target/moss/lights
 python "$B/report.py" target/moss/so target/moss/trio --archive target/moss/runs
+python "$B/report_lights.py" target/moss/lights-trio target/moss/lights-so target/moss/starts.json \
+  --hf target/moss/lights-hf --sweep-dir target/moss/runs --archive target/moss/lights
 python "$B/report.py" target/moss/probe-so target/moss/probe-trio --archive target/moss/probes
 ```
 
@@ -231,6 +254,6 @@ To check the included measurements without torch or a GPU:
 cd bench/results/moss-vl
 python report.py runs/so.json.gz runs/trio.json.gz
 python report.py probes/so.json.gz probes/trio.json.gz
-python report_lights.py lights/trio.json.gz lights/so.json.gz /tmp/starts.json
+python report_lights.py lights/trio.json.gz lights/so.json.gz /tmp/starts.json --hf lights/hf.json.gz --sweep-dir runs
 cmp /tmp/starts.json ../../../examples/moss_live/starts.json
 ```

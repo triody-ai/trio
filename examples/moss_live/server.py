@@ -232,6 +232,7 @@ def application(checkpoint, model_port):
             "lights.html",
             "lights.css",
             "lights.js",
+            "results.js",
             "starts.json",
             "grid.wav",
             "cups.mp4",

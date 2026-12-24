@@ -320,14 +320,7 @@ dialog a {
     align-items: center;
     justify-content: space-between;
     gap: 15px;
-    padding: 20px 0 38px;
-}
-#bench {
-    white-space: nowrap;
-    color: var(--ink);
-}
-#bench:hover {
-    color: var(--pine);
+    padding: 14px 0 24px;
 }
 #sound {
     display: flex;
@@ -349,63 +342,12 @@ dialog a {
 #pedal:hover {
     background: #ab3925;
 }
-dialog {
-    width: min(94vw, 620px);
-    background: var(--card);
-    color: var(--ink);
-    padding: clamp(16px, 4vw, 32px);
-    border: 1px solid var(--line);
-    font-size: 14px;
-    line-height: 1.5;
-}
-dialog::backdrop {
-    background: #030609b8;
-}
-dialog h2 {
-    margin: 0;
-    letter-spacing: -0.04em;
-    font-size: 26px;
-    font-weight: 520;
-}
-dialog h3 {
-    font-size: 18px;
-    font-weight: 540;
-    margin: 22px 0 0;
-    padding-top: 16px;
-    border-top: 1px solid var(--line);
-}
-dialog p {
-    color: var(--dim);
-}
-#close {
-    padding: 0 6px;
-    font-size: 25px;
-}
-#results table {
-    width: 100%;
-    border-collapse: collapse;
-    font: 12px/1.6 var(--mono);
-    text-align: right;
-}
-#results td,
-#results th {
-    padding: 8px 0;
-    border-bottom: 1px solid var(--line);
-    font-weight: 400;
-}
-#results th {
-    color: var(--dim);
-}
-#results :is(th, td):first-child {
-    text-align: left;
-}
 @media (max-width: 585px) {
     #sound {
         min-width: 108px;
         font-size: 12px;
     }
-    .below,
-    #results table {
+    .below {
         font-size: 10px;
     }
     .model strong {
@@ -419,5 +361,259 @@ dialog p {
     }
     .credit p {
         min-height: 0;
+    }
+}
+
+.reports {
+    --trio: var(--pine);
+    --so: #d97657;
+    --hf: #aba592;
+    display: grid;
+    grid-template-columns: 1.22fr 1fr;
+    gap: clamp(20px, 3.3vw, 42px);
+    padding-bottom: 54px;
+}
+.light .reports {
+    --so: #b44831;
+    --hf: #817862;
+}
+.reports section {
+    min-width: 0;
+    border-top: 1px solid var(--line);
+}
+.reports .strip {
+    height: 72px;
+}
+.reports h2 {
+    font-size: clamp(20px, 2vw, 25px);
+    font-weight: 530;
+    letter-spacing: -0.055em;
+    margin: 0;
+}
+.reports h3 {
+    font: 500 13px var(--mono);
+    margin: 4px 0 16px;
+}
+.reports select {
+    height: 34px;
+    padding: 0 8px;
+    font: 12px var(--mono);
+    max-width: 100%;
+}
+.switches,
+.legend,
+.tools {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+}
+.switches .cases {
+    width: auto;
+    padding: 3px;
+}
+.switches .cases button {
+    flex: none;
+    padding: 7px 12px;
+    font-size: 13px;
+    white-space: nowrap;
+    color: var(--dim);
+}
+.switches .cases [aria-pressed='true'] {
+    color: var(--ink);
+}
+#plot {
+    margin: 22px 0;
+    display: flex;
+    gap: clamp(24px, 3vw, 44px);
+}
+.bars,
+.curve {
+    flex: 1;
+    min-width: 0;
+}
+.bar.trio,
+.legend .trio {
+    --accent: var(--trio);
+    color: var(--trio);
+}
+.bar.so,
+.legend .so {
+    --accent: var(--so);
+}
+.bar.hf {
+    --accent: var(--hf);
+}
+.bars .bar {
+    display: grid;
+    height: auto;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 6px 2px;
+    font-size: 13px;
+    margin-top: 13px;
+}
+.bars b {
+    font: 500 12px var(--mono);
+}
+.track {
+    height: 8px;
+    grid-column: 1/-1;
+    background: var(--fill);
+}
+.track div {
+    background: var(--accent);
+    height: 100%;
+}
+.curve svg {
+    display: block;
+    width: 100%;
+    font: 11px var(--mono);
+    fill: var(--dim);
+    margin-top: 12px;
+}
+.legend {
+    font: 12px var(--mono);
+    flex-wrap: wrap;
+}
+.legend span:before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: var(--accent);
+    border-radius: 50%;
+    margin-right: 7px;
+}
+.caption,
+.reports details,
+#empty {
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--dim);
+    margin: 15px 0;
+}
+.reports details summary {
+    color: var(--ink);
+    cursor: pointer;
+    width: fit-content;
+}
+.reports details a {
+    display: inline-block;
+    margin-right: 16px;
+    color: var(--pine);
+}
+.log table {
+    width: 100%;
+    border-collapse: collapse;
+    font: 12px/1.5 var(--mono);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.log th,
+.log td {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+}
+.log :is(th, td):first-child {
+    text-align: left;
+}
+.log th {
+    color: var(--dim);
+    font-weight: 400;
+}
+.log .summary tbody tr:nth-child(2) {
+    color: var(--pine);
+}
+.log .summary td {
+    font-size: 14px;
+}
+.scroll {
+    max-height: 229px;
+    overflow: auto;
+}
+.scroll th {
+    position: sticky;
+    top: 0;
+    background: var(--paper);
+}
+#empty {
+    margin: 0;
+    text-align: center;
+    padding: 25px 0;
+    border-bottom: 1px solid var(--line);
+}
+.tools {
+    font-size: 12px;
+    margin-top: 14px;
+    color: var(--dim);
+    gap: 18px;
+}
+.tools span {
+    margin-right: auto;
+}
+.tools button:not(:disabled) {
+    color: var(--ink);
+}
+.tools button:hover:not(:disabled) {
+    color: var(--seal);
+}
+@media (max-width: 1050px) {
+    .reports {
+        grid-template-columns: 1fr;
+    }
+    .log {
+        order: -1;
+    }
+}
+@media (max-width: 585px) {
+    .reports .strip {
+        height: 58px;
+    }
+    .reports .strip span,
+    .reports select,
+    .log table,
+    .tools {
+        font-size: 11px;
+    }
+    .switches {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .switches .cases button {
+        padding: 6px;
+        font-size: 11px;
+    }
+    .log .summary td {
+        font-size: 12px;
+    }
+    .reports select {
+        padding: 0 3px;
+    }
+    .bars .bar {
+        font-size: 11px;
+    }
+    .bars b {
+        font-size: 10px;
+    }
+    #plot {
+        gap: 17px;
+        margin: 14px 0;
+    }
+    .legend {
+        font-size: 10px;
+    }
+    .bars h3 {
+        font-size: 12px;
+    }
+}
+@media (max-width: 440px) {
+    .bars .bar {
+        grid-template-columns: 1fr;
+        gap: 3px;
+    }
+    .bars .bar b {
+        font-size: 12px;
     }
 }

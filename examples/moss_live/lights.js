@@ -1,4 +1,6 @@
 import './brand.js';
+import { benchmarks, raceLog, reference } from './results.js';
+let log;
 
 const $ = (id) => document.getElementById(id);
 const pedal = $('pedal'),
@@ -50,40 +52,9 @@ function score(id, value) {
     $(id).classList.toggle('word', typeof value === 'string' && value !== '—');
     $(id).textContent = typeof value === 'number' ? Math.round(value) : value;
 }
-function median(group, id) {
-    const values = group.trials
-        .map((t) => t[id])
-        .filter((r) => r.status === 'go')
-        .map((r) => r.ms)
-        .sort((a, b) => a - b);
-    if (!values.length) return '—';
-    return Math.round((values[Math.floor(values.length / 2)] + values[Math.ceil(values.length / 2) - 1]) / 2);
-}
-function benchmarks() {
-    const table = document.createElement('table');
-    const head = table.createTHead().insertRow();
-    for (const name of ['Policy', 'FPS', 'Trio · ms', 'SGLang-Omni · ms']) {
-        const cell = document.createElement('th');
-        cell.textContent = name;
-        head.append(cell);
-    }
-    const body = table.createTBody();
-    for (const [policy, title] of [
-        ['latest', 'Latest'],
-        ['all', 'Every'],
-    ]) {
-        for (const fps of [10, 26]) {
-            const group = data[policy][fps];
-            const row = body.insertRow();
-            for (const value of [title, fps, median(group, 'trio'), median(group, 'so')])
-                row.insertCell().textContent = value;
-        }
-    }
-    $('results').replaceChildren(table);
-}
 function ready() {
     score('you', '—');
-    score('model', endpoint ? '—' : median(data.latest[rate], 'trio'));
+    score('model', endpoint ? '—' : reference(data, rate));
     $('modelInfo').textContent = endpoint ? 'Trio Engine · Live' : 'Trio Engine · Median';
     $('mode').textContent = endpoint
         ? 'Live reaction includes video upload and the return trip to this browser.'
@@ -92,10 +63,11 @@ function ready() {
     $('round').textContent = 'READY';
     $('note').textContent = 'Press as soon as all five red lights go out.';
     label(endpoint ? 'Start race' : 'Start practice');
+    log.select(rate);
     pedal.disabled = false;
 }
 function lock(value) {
-    for (const b of [...rates, $('bench')]) b.disabled = value;
+    for (const b of rates) b.disabled = value;
 }
 function end(title, message) {
     const r = round;
@@ -202,6 +174,7 @@ function tick(r) {
                 score('model', r.answer ?? 'Miss');
                 $('status').textContent = r.processed + ' frames processed · ' + rate + ' FPS target';
             }
+            log.record(rate, r.hit, r.answer ?? 'Miss');
             return end(
                 'FINISH',
                 r.hit === 'Miss'
@@ -213,7 +186,7 @@ function tick(r) {
     requestAnimationFrame(() => tick(r));
 }
 async function press() {
-    if (pedal.disabled || $('stats').open) return;
+    if (pedal.disabled) return;
     if (!round) {
         ready();
         lock(true);
@@ -230,6 +203,7 @@ async function press() {
         end('CANCELLED', 'Press to start a new round.');
     } else if (round.blackout == null) {
         score('you', 'Early');
+        log.record(rate, 'Early', round.answer ?? null);
         end('FALSE START', 'Too soon. Wait for all five lights to go out.');
     } else if (round.hit == null) {
         round.hit = performance.now() - round.blackout;
@@ -244,8 +218,7 @@ pedal.addEventListener('click', (e) => {
     if (!e.detail) press();
 });
 document.addEventListener('keydown', (e) => {
-    if (e.code !== 'Space' || $('stats').open || (e.target !== pedal && e.target.tagName === 'BUTTON'))
-        return;
+    if (e.code !== 'Space' || (e.target !== pedal && e.target.matches('button,select,summary,a'))) return;
     e.preventDefault();
     if (!e.repeat) press();
 });
@@ -259,9 +232,6 @@ for (const b of rates)
         ready();
         pedal.focus({ preventScroll: true });
     };
-$('bench').onclick = () => $('stats').showModal();
-$('close').onclick = () => $('stats').close();
-$('stats').onclose = () => pedal.focus({ preventScroll: true });
 try {
     data = await (await fetch('starts.json')).json();
     const config =
@@ -275,7 +245,8 @@ try {
         endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         if (config.port) endpoint.port = config.port;
     }
-    benchmarks();
+    benchmarks(data);
+    log = raceLog(data, Boolean(endpoint));
     ready();
 } catch {
     $('note').textContent = 'Failed to load the race. Reload this page.';

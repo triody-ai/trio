@@ -78,41 +78,91 @@
                     </div>
                 </section>
             </div>
-            <div class="below"><span id="status"></span><button id="bench">Benchmark notes ↗</button></div>
-            <dialog id="stats" aria-labelledby="benchTitle">
-                <div class="strip">
-                    <h2 id="benchTitle">Benchmark notes</h2>
-                    <button id="close" aria-label="Close">×</button>
-                </div>
-                <p>
-                    Recorded separately on an A100 SXM 80 GB. Five starts per setting. Median time from lights
-                    out to the first GO token, excluding the network and browser.
-                </p>
-                <div id="results"></div>
-                <p>
-                    Latest frame skips stale images. At 26 FPS, Trio processed 926 of 926 frames and
-                    SGLang-Omni processed 477. Every frame processes all images in order, including any time
-                    spent waiting in the queue.
-                </p>
-                <a
-                    href="https://github.com/triody-ai/trio-engine/tree/moss-vl-realtime/bench/results/moss-vl#five-start-lights"
-                    target="_blank"
-                    rel="noopener"
-                    >Trials and methodology ↗</a
-                >
-                <h3>OpenMOSS reference</h3>
-                <p>
-                    OpenMOSS reported a mean of <b>106.99 ms</b> with Transformers and <b>88.95 ms</b> with
-                    SGLang-Omni to extend one frame in its own test. This measures frame processing alone. It
-                    does not measure reaction to lights.
-                </p>
-                <a
-                    href="https://github.com/OpenMOSS/MOSS-VL/blob/ca4768a17e3aa9bc2e2f60f46f31e00b8c377c24/third_party/sglang-omni/deployment/moss_vl_realtime/README.md#L62-L76"
-                    target="_blank"
-                    rel="noopener"
-                    >OpenMOSS measurements ↗</a
-                >
-            </dialog>
+            <div class="below"><span id="status"></span><span id="saved"></span></div>
+            <div class="reports">
+                <section class="benchmarks" aria-labelledby="engineTitle">
+                    <div class="strip">
+                        <h2 id="engineTitle">Engine benchmarks</h2>
+                        <span>Recorded · A100</span>
+                    </div>
+                    <div class="switches">
+                        <div class="cases" role="group" aria-label="Benchmark">
+                            <button data-view="lights" aria-pressed="true">Lights out</button>
+                            <button data-view="frame" aria-pressed="false">One frame</button>
+                            <button data-view="sweep" aria-pressed="false">FPS sweep</button>
+                        </div>
+                        <select id="policy" aria-label="Frame policy">
+                            <option value="latest">Latest frame</option>
+                            <option value="all">Every frame</option>
+                        </select>
+                    </div>
+                    <div id="plot"></div>
+                    <p class="caption" id="method"></p>
+                    <details>
+                        <summary>Test conditions &amp; sources</summary>
+                        <p>
+                            Single stream, BF16, MOSS-VL-Realtime. Trio and OpenMOSS’s SGLang-Omni ran on one
+                            A100 SXM 80 GB. We ran the official Transformers reference on a second A100 of the
+                            same type. These figures exclude the browser and network.
+                        </p>
+                        <p>
+                            Lights out uses the same five blackout times. Latest frame skips stale samples.
+                            Every frame waits for each decision, so queueing can dominate. One frame measures
+                            40 updates at 640 × 360. The separate FPS sweep uses moving squares, with one
+                            decision per image.
+                        </p>
+                        <a
+                            href="https://github.com/triody-ai/trio-engine/tree/moss-vl-realtime/bench/results/moss-vl"
+                            target="_blank"
+                            rel="noopener"
+                            >Traces and method ↗</a
+                        >
+                        <a
+                            href="https://github.com/OpenMOSS/MOSS-VL/blob/ca4768a17e3aa9bc2e2f60f46f31e00b8c377c24/third_party/sglang-omni/deployment/moss_vl_realtime/semantic_tf.py"
+                            target="_blank"
+                            rel="noopener"
+                            >OpenMOSS reference ↗</a
+                        >
+                    </details>
+                </section>
+                <section class="log" aria-labelledby="logTitle">
+                    <div class="strip">
+                        <h2 id="logTitle">Race history</h2>
+                        <select id="filter" aria-label="History group"></select>
+                    </div>
+                    <table class="summary" aria-label="Reaction statistics in milliseconds">
+                        <thead>
+                            <tr>
+                                <th>ms</th>
+                                <th>Mean</th>
+                                <th>Median</th>
+                                <th>Best</th>
+                                <th>Valid</th>
+                            </tr>
+                        </thead>
+                        <tbody id="summary"></tbody>
+                    </table>
+                    <p id="compare" class="caption"></p>
+                    <div class="scroll">
+                        <table aria-label="Round results in milliseconds">
+                            <thead>
+                                <tr>
+                                    <th>Round</th>
+                                    <th>You</th>
+                                    <th id="opponent">MOSS-VL</th>
+                                    <th>Faster by</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history"></tbody>
+                        </table>
+                    </div>
+                    <p id="empty">Finish your first start to see it here.</p>
+                    <div class="tools">
+                        <span id="countRaces"></span><button id="export">Save CSV ↓</button
+                        ><button id="clear">Clear</button>
+                    </div>
+                </section>
+            </div>
         </main>
     </body>
 </html>

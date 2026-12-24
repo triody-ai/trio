@@ -1,4 +1,4 @@
-"""Verify the two five-light runs and export the browser replay. No GPU required."""
+"""Verify five-light runs and export the browser benchmarks. No GPU required."""
 
 import argparse
 import gzip
@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from statistics import median
 
-from report import load
+from report import check, fixed, load
 
 
 def verify(run, fps, off, latest, prompt):
@@ -54,13 +54,42 @@ def verify(run, fps, off, latest, prompt):
     )
 
 
-def replay(trio, so):
-    a, b = trio["environment"], so["environment"]
-    assert a["args"]["backend"] == "trio" and b["args"]["backend"] == "so"
-    for key in ("gpu", "torch"):
-        assert a[key] == b[key]
-    for key in ("checkpoint", "trials", "fps", "lights", "latest"):
-        assert a["args"][key] == b["args"][key]
+def charts(runs, sweep_dir):
+    sweep = {name: load(sweep_dir / f"{name}.json.gz") for name in ("trio", "so")}
+    check(sweep["so"], sweep["trio"])
+    fixed_runs = dict(sweep)
+    if "hf" in runs:
+        fixed_runs["hf"] = runs["hf"]
+    signature = sweep["trio"]["fixed"][0]["signature"]
+    frame_ms = {}
+    for name, run in fixed_runs.items():
+        assert run["environment"]["gpu"] == runs["trio"]["environment"]["gpu"]
+        assert all(r["signature"] == signature for r in run["fixed"])
+        frame = fixed(run["fixed"])["frame_seconds"]
+        assert frame["n"] == 40
+        frame_ms[name] = round(frame["mean_ms"], 2)
+    p95 = []
+    for fps in sweep["trio"]["environment"]["args"]["fps"]:
+        point = {"fps": fps}
+        for name, run in sweep.items():
+            assert run["environment"]["args"]["trials"] == 3
+            point[name] = round(1000 * median(run[f"pulse-{fps}-{i}"]["p95"] for i in range(3)), 2)
+        p95.append(point)
+    return dict(frameMs=frame_ms, p95=p95)
+
+
+def replay(trio, so, hf=None):
+    engines = dict(trio=trio, so=so)
+    if hf is not None:
+        engines["hf"] = hf
+    a = trio["environment"]
+    for name, run in engines.items():
+        env = run["environment"]
+        assert env["args"]["backend"] == name
+        for key in ("gpu", "torch"):
+            assert a[key] == env[key]
+        for key in ("checkpoint", "trials", "fps", "lights", "latest"):
+            assert a["args"][key] == env["args"][key]
     assert a["args"]["lights"] and a["args"]["latest"]
     n = a["args"]["trials"]
     prompt = trio["start-10-0"]["prompt"]
@@ -73,12 +102,12 @@ def replay(trio, so):
             for i, off in enumerate([*starts, None]):
                 key = f"{prefix}-{fps}-{i}"
                 pair = {"blackout": off}
-                for name, runs in (("trio", trio), ("so", so)):
+                for name, runs in engines.items():
                     pair[name] = verify(runs[key], fps, off, policy == "latest", prompt)
                 pairs.append(pair)
             control = pairs.pop()
             data[policy][fps] = dict(trials=pairs, control=control)
-            for name in ("trio", "so"):
+            for name in engines:
                 valid = [p[name]["ms"] for p in pairs if p[name]["status"] == "go"]
                 kept = sum(p[name]["processed"] for p in pairs)
                 offered = sum(p[name]["offered"] for p in pairs)
@@ -102,9 +131,15 @@ if __name__ == "__main__":
     cli.add_argument("so", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--archive", type=Path)
+    cli.add_argument("--hf", type=Path)
+    cli.add_argument("--sweep-dir", type=Path)
     args = cli.parse_args()
     runs = {"trio": load(args.trio), "so": load(args.so)}
+    if args.hf:
+        runs["hf"] = load(args.hf)
     summary = replay(**runs)
+    if args.sweep_dir:
+        summary.update(charts(runs, args.sweep_dir))
     if args.archive:
         args.archive.mkdir(parents=True, exist_ok=True)
         for backend, run in runs.items():

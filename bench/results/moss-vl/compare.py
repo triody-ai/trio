@@ -188,7 +188,7 @@ def probe(engine, backend, save):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("backend", choices=["so", "trio"])
+    p.add_argument("backend", choices=["so", "trio", "hf"])
     p.add_argument("checkpoint", type=Path)
     p.add_argument("so", type=Path)
     p.add_argument("out", type=Path)
@@ -201,6 +201,8 @@ def main():
     p.add_argument("--latest", action="store_true", help="also run the start-light test skipping stale frames")
     p.add_argument("--eager", action="store_true")
     args = p.parse_args()
+    if args.backend == "hf" and not args.lights:
+        p.error("The Transformers comparison requires --lights")
     args.out.mkdir(exist_ok=True, parents=True)
     directory = args.so.resolve() / "deployment/moss_vl_realtime"
     sys.path[:0] = [str(directory), str(args.so.resolve())]
@@ -219,7 +221,9 @@ def main():
         dict(
             gpu=torch.cuda.get_device_name(),
             torch=str(torch.__version__),
-            capacity=dict(text=4096, vision=24576) if args.backend == "trio" else dict(context=28672),
+            capacity={"trio": dict(text=4096, vision=24576), "so": dict(context=28672), "hf": dict(attention="eager")}[
+                args.backend
+            ],
             args=vars(args) | {k: str(v) for k, v in vars(args).items() if isinstance(v, Path)},
         ),
     )
@@ -234,6 +238,10 @@ def main():
                 prefill_attention_backend="flashinfer", decode_attention_backend="flashinfer", enable_fp32_lm_head=False
             ),
         )
+    elif args.backend == "hf":
+        from semantic_tf import Reference
+
+        engine = Reference(args.checkpoint)
     else:
         from trio_engine.moss import MossVL, Stream
 
@@ -242,6 +250,8 @@ def main():
         if args.lights:
             from lights import benchmark
 
+            if args.backend == "hf":
+                save("fixed", engine.performance(case, args.repeats))
             benchmark(engine, args.backend, save, args.fps, args.trials, args.latest)
             return
         if args.probe:

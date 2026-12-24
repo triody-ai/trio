@@ -30,12 +30,30 @@ def schedule(fps, blackout, duration):
         yield i, t, 0 if blackout is not None and t >= blackout else min(5, 1 + int(t))
 
 
+def reference_turn(reference, state, event):
+    """Match the upstream Reference.semantic loop, timestamping each synchronized sample."""
+    if event is not None:
+        reference.extend(state, {"type": "frame", **event})
+    tokens = []
+    for _ in range(64):
+        token = int(reference.stepper.sample_next_token(state).item())
+        tokens.append((token, time.perf_counter()))
+        if token == reference.silence:
+            return tokens
+        reference.stepper.commit_pending_tokens(state)
+    raise RuntimeError("No turn boundary within 64 tokens")
+
+
 def race(engine, backend, paths, fps, blackout, latest, prompt=PROMPT, duration=None):
     case = dict(system_prompt=SYSTEM, initial_prompt=prompt)
     so = backend == "so"
+    hf = backend == "hf"
     if so:
         rid = engine.new(case)
         records = engine.streams[rid]["records"]
+        tokenizer = engine.tokenizer
+    elif hf:
+        state = engine.initial(case)
         tokenizer = engine.tokenizer
     else:
         tokenizer = engine.model.tokenizer
@@ -43,6 +61,8 @@ def race(engine, backend, paths, fps, blackout, latest, prompt=PROMPT, duration=
     start = None
 
     def infer(event):
+        if hf:
+            return reference_turn(engine, state, event)
         if so:
             offset = len(records)
             if event is not None:
@@ -95,6 +115,8 @@ def race(engine, backend, paths, fps, blackout, latest, prompt=PROMPT, duration=
         if so:
             if not engine.recover([rid]):
                 raise RuntimeError("SO failed to recover the session")
+        elif hf:
+            del state
         else:
             engine.close()
     calls = [r for r in rows if r["go"] is not None]
