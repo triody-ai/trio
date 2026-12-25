@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Awakening · Trio</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./town.css">
+</head>
+<body>
+    <canvas id="scene" aria-label="Town map. Drag to move, scroll to zoom."></canvas>
+    <div id="shade"></div>
+    <header>
+        <button id="brand" class="box" data-action="guide">
+            <i data-icon="eye"></i>
+            <span>AWAKENING<small>TRIO <b>✦</b> <span id="mode">LOCAL PREVIEW</span></small></span>
+        </button>
+        <div id="clock" class="box">
+            <i id="celestial" data-icon="sun"></i>
+            <div><strong id="date"></strong><span id="hour"></span><div id="track"><div></div></div></div>
+        </div>
+        <div id="tools" class="row">
+            <button data-action="guide"><i data-icon="help"></i></button>
+            <button data-action="reset"><i data-icon="reset"></i></button>
+            <button data-action="full"><i data-icon="full"></i></button>
+        </div>
+    </header>
+    <div id="opening" hidden>
+        <div id="inspiration">Inspired by <cite>The Truman Show</cite></div>
+        <h1 id="hook">Can <em>one AI</em> convince <strong>128 others</strong>
+            <span>their world isn’t real?</span></h1>
+    </div>
+    <div id="change" class="box" hidden aria-live="polite"></div>
+    <div id="leftName" class="nameplate" hidden></div>
+    <div id="rightName" class="nameplate" hidden></div>
+    <button id="quote"></button>
+    <div id="label"></div>
+    <aside id="inspect" class="box" hidden>
+        <button class="close" data-action="close"><i data-icon="x"></i></button>
+        <div id="profile"><div id="avatar"></div><div><small id="identity"></small><h2 id="who"></h2><div id="details"></div></div></div>
+        <div id="belief"></div>
+        <div class="row tabs">
+            <button data-action="talk">Dialogue</button>
+            <button data-action="memories">Memories</button>
+        </div>
+        <div id="story"></div>
+        <button id="listenAgain" data-action="replayPair" hidden>↻ Replay this pair</button>
+        <button id="partner" data-action="partner"></button>
+    </aside>
+    <section id="night" hidden class="box" aria-live="polite"></section>
+    <section class="box" id="legend"><b>128 pairs</b><p>Awakened</p><p>Reverted</p></section>
+    <div id="camera">
+        <button data-action="plus"><i data-icon="plus"></i></button>
+        <button data-action="minus"><i data-icon="minus"></i></button>
+        <button data-action="home"><i data-icon="focus"></i></button>
+    </div>
+    <div id="audioStatus" hidden></div>
+    <footer>
+        <button id="tally" class="box" data-action="results">
+            <span class="row"><i data-icon="eye"></i><span>Awake</span>
+                <span class="numbers"><strong id="count"></strong> / 256</span>
+            </span>
+            <span id="bar"><span></span></span>
+        </button>
+        <div id="playback" class="row box">
+            <button id="play" class="gold" data-action="play"></button>
+            <button id="speed" data-action="speed">1×</button>
+            <button data-action="skip"><i data-icon="skip"></i></button>
+        </div>
+        <button id="lens" data-action="lens" aria-pressed="false">
+            <i data-icon="lens"></i><span>Truth view</span><kbd>V</kbd>
+        </button>
+    </footer>
+    <dialog class="box" id="dialog">
+        <button class="close" data-action="dismiss"><i data-icon="x"></i></button>
+        <div id="content"></div>
+    </dialog>
+    <script type="module" src="./app.mjs"></script>
+</body>
+</html>
