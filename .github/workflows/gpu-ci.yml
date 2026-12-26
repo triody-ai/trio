@@ -39,7 +39,7 @@ jobs:
       gpu_pool: ${{ steps.gate.outputs.gpu_pool }}
       sha: ${{ steps.gate.outputs.sha || inputs.sha }}
     steps:
-      - uses: actions/checkout@v4  # the base branch: the rules as they are merged
+      - uses: actions/checkout@v7  # the base branch: the rules as they are merged
         with:
           persist-credentials: false
       - id: gate
@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 50
     environment: gpu-ci  # where RUNPOD_API_KEY is kept
     steps:
-      - uses: actions/checkout@v4  # the base branch again: the script that rents is not the pull request's
+      - uses: actions/checkout@v7  # the base branch again: the script that rents is not the pull request's
         with:
           persist-credentials: false
       - name: runpodctl

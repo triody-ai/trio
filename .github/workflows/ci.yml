@@ -36,7 +36,7 @@ jobs:
       run_unit_test: ${{ steps.gate.outputs.run_unit_test }}
       whole: ${{ steps.gate.outputs.whole }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: gate
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0  # the base branch too: what the change touched is what differs from it
